@@ -173,6 +173,10 @@ Falls Garmin einen **Bestätigungscode** schickt (E-Mail):
 
 Danach merkt sich der Sync die Anmeldung.
 
+Mit Passwort meldet sich Puls nur beim allerersten Lauf oder auf deinen ausdrücklichen Wunsch an
+(Run workflow, im Feld „source“: `login`). Automatische Läufe tun das nie – so schickt Garmin keine
+ungewollten Codes und sperrt dein Konto nicht.
+
 ### 5. App auf den Home-Bildschirm
 
 1. In **Safari** <https://marcosthn01.github.io/puls/> öffnen.
@@ -263,8 +267,11 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
 |---|---|
 | App zeigt „Noch keine Daten“ | Ist der erste Sync durchgelaufen (Actions-Tab, grüner Haken)? Ist Pages auf „GitHub Actions“ gestellt? |
 | Sync rot: „DATA_PASSPHRASE fehlt“ | Secret anlegen (Schritt 2), mind. 10 Zeichen. |
-| Sync rot: „Garmin-Login fehlgeschlagen“ | E-Mail und Passwort in den Secrets prüfen. Bei „zu viele Versuche“ 30 Min. warten. |
+| Sync rot: „Garmin-Login fehlgeschlagen“ | E-Mail und Passwort in den Secrets prüfen. Danach pausiert Puls neue Logins 6 Std. (Schutz vor einer Kontosperre), dann Run workflow mit `login` im Feld „source“. |
 | Sync rot: „Bestätigungscode“ | Run workflow mit dem Code aus der Garmin-E-Mail (oder in der App unter Mehr). |
+| Sync rot: „Anmeldung abgelaufen“ | Run workflow mit `login` im Feld „source“ – Puls meldet sich dann mit E-Mail und Passwort neu an. |
+| Sync rot: „Bisherige Daten nicht ladbar“ | Puls überschreibt dann nichts und veröffentlicht nichts. Meist klappt der nächste Lauf. Nach einem Wechsel von `DATA_PASSPHRASE`: das alte wieder eintragen – oder bewusst neu anfangen mit Run workflow und Haken bei „Alle Tage neu von Garmin laden“ (der bisherige Verlauf ist dann weg). |
+| Sync rot: „SICHERHEITSNETZ“ | Die neuen Daten hätten viel Verlauf verloren – Puls hat sie nicht gespeichert. Der alte Stand bleibt online. |
 | App fragt plötzlich wieder nach dem Passwort | `DATA_PASSPHRASE` wurde geändert – neues Passwort eingeben. |
 | Werte wirken falsch | Unter **Mehr** Max-Puls, Schlafbedarf und Weckzeit prüfen bzw. selbst setzen. |
 | Alles neu laden | Run workflow mit Haken bei „Alle Tage neu von Garmin laden“. |

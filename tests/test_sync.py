@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
+import io
 import json
 import re
 import sys
 import types
+import urllib.error
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -15,6 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sync"))
 
 import crypto_box  # noqa: E402
+import garmin_auth  # noqa: E402
 import garmin_data as gd  # noqa: E402
 import puls_sync  # noqa: E402
 
@@ -197,7 +201,8 @@ def test_all_activities_are_fetched_again_once(tmp_path):
 def test_dates_to_fetch():
     today = dt.date(2026, 11, 9)
     assert len(puls_sync.dates_to_fetch({"days": {}}, today, 90, False)) == 90
-    store = {"days": {(today - dt.timedelta(days=i)).isoformat(): {"x": 1} for i in range(40)}}
+    full = {"sleep": {"dur": 1}, "hrv": {"avg": 50}}
+    store = {"days": {(today - dt.timedelta(days=i)).isoformat(): dict(full) for i in range(40)}}
     assert puls_sync.dates_to_fetch(store, today, 90, False) == [today - dt.timedelta(days=i) for i in (2, 1, 0)]
     del store["days"][(today - dt.timedelta(days=10)).isoformat()]
     assert today - dt.timedelta(days=10) in puls_sync.dates_to_fetch(store, today, 90, False)
@@ -214,7 +219,7 @@ class AuthError(Exception):
     pass
 
 
-def fake_module(needs_mfa=False, valid_tokens=("tok-1",), first_day=None, gap=None):
+def fake_module(needs_mfa=False, valid_tokens=("tok-1",), first_day=None, gap=None, login_error=None):
     def off(d):  # an diesem Tag hat die Uhr nichts gemessen
         d = dt.date.fromisoformat(d) if isinstance(d, str) else d
         return bool((first_day and d < first_day) or (gap and gap[0] <= d <= gap[1]))
@@ -241,6 +246,8 @@ def fake_module(needs_mfa=False, valid_tokens=("tok-1",), first_day=None, gap=No
                     raise AuthError("bad token")
                 self.client.token = tok
                 return None, None
+            if login_error:
+                raise login_error
             if needs_mfa:
                 return "needs_mfa", {"cookie": "x"}
             self.client.token = "tok-1"
@@ -298,18 +305,22 @@ def fake_module(needs_mfa=False, valid_tokens=("tok-1",), first_day=None, gap=No
     return mod, calls
 
 
-def run(tmp_path, mod, inputs=None, event="schedule", **env):
+NOW = dt.datetime(2026, 11, 9, 7, 30, tzinfo=TZ)
+
+
+def run(tmp_path, mod, inputs=None, event="schedule", now=None, site_url=None, waits=None, **env):
     base_env = {"DATA_PASSPHRASE": PASS, "GITHUB_EVENT_NAME": event, "BACKFILL_DAYS": "5"}
     base_env.update(env)
     return puls_sync.run(
         garmin_module=mod,
         cache_dir=tmp_path / "cache",
-        site_url=None,
+        site_url=site_url,
         out_dir=tmp_path / "site",
         env=base_env,
         inputs=inputs or {},
-        now=dt.datetime(2026, 11, 9, 7, 30, tzinfo=TZ),
+        now=now or NOW,
         pause=0,
+        sleep=waits.append if waits is not None else (lambda _s: None),
     )
 
 
@@ -343,8 +354,10 @@ def test_mfa_flow(tmp_path):
     assert read_store(tmp_path)["status"]["auth"] == "mfa"
 
     calls.clear()
-    assert run(tmp_path, mod, event="schedule", **creds) == 1  # geplante Läufe lösen keine Code-Mails aus
+    # Der halbe Login wartet noch auf den Code: kein neuer Login (der würde nur eine neue Code-Mail auslösen)
+    assert run(tmp_path, mod, event="schedule", **creds) == 3
     assert calls == []
+    assert read_store(tmp_path)["status"]["auth"] == "mfa"
 
     assert run(tmp_path, mod, inputs={"mfa_code": "123456"}, event="workflow_dispatch", **creds) == 0
     assert read_store(tmp_path)["status"]["auth"] == "ok"
@@ -552,3 +565,468 @@ def test_exercises_keep_subcategory_and_drop_empty_unknown():
                                       {"category": "UNKNOWN", "reps": 0, "sets": 1}, {"category": "UNKNOWN", "reps": 10, "sets": 1}]}
     _, act = gd.normalize_activity(raw)
     assert act["ex"] == [{"c": "PULL_UP", "sc": "LAT_PULLDOWN", "s": 10, "r": 50}, {"c": "UNKNOWN", "s": 1, "r": 10}]
+
+
+# --- Ausfallsicherheit: kein leerer Speicher, kein falsches „ok“, keine gelöschten Nächte ----------
+
+CREDS = {"GARMIN_EMAIL": "a@b.de", "GARMIN_PASSWORD": "pw"}
+SITE = "https://beispiel.example/puls/"
+DATA_CALLS = ["get_sleep_data", "get_hrv_data", "get_stats", "get_heart_rates", "get_stress_data", "get_steps_data",
+              "get_activities_by_date"]
+
+
+class Boom(Exception):
+    pass
+
+
+def github_output(tmp_path, monkeypatch):
+    out = tmp_path / "github_output"
+    out.write_text("")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    return out
+
+
+def outputs(path):
+    return dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
+
+
+def fake_site(monkeypatch, answer):
+    """Veröffentlichte Seite als Attrappe: Text, HTTP-Status (Zahl) oder Ausnahme."""
+    calls = []
+
+    def urlopen(url, timeout=None):
+        calls.append(url)
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(url, answer, "Fehler", {}, None)
+        if isinstance(answer, BaseException):
+            raise answer
+        return io.BytesIO(answer.encode())
+
+    monkeypatch.setattr(puls_sync.urllib.request, "urlopen", urlopen)
+    return calls
+
+
+def break_calls(monkeypatch, mod, names, exc=None):
+    for name in names:
+        def boom(self, *args, _e=exc):
+            raise _e or Boom("503")
+        monkeypatch.setattr(mod.Garmin, name, boom)
+
+
+@pytest.mark.parametrize("answer", [urllib.error.URLError("weg"), 503, "{kaputt"])
+def test_store_not_loadable_without_cache_writes_nothing(tmp_path, monkeypatch, answer):
+    out = github_output(tmp_path, monkeypatch)
+    site_calls = fake_site(monkeypatch, answer)
+    mod, calls = fake_module()
+    waits = []
+    assert run(tmp_path, mod, site_url=SITE, waits=waits, **CREDS) == 1
+    assert len(site_calls) == 3 and waits == [10, 30]  # 3 Versuche mit wachsender Pause
+    assert not (tmp_path / "cache" / "data.enc.json").exists() and not (tmp_path / "site").exists()
+    assert calls == []  # Garmin wird gar nicht erst gefragt
+    assert outputs(out)["publish"] == "false"  # der Workflow veröffentlicht dann nichts
+
+
+def test_site_404_without_cache_is_a_fresh_start(tmp_path, monkeypatch):
+    out = github_output(tmp_path, monkeypatch)
+    fake_site(monkeypatch, 404)
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, site_url=SITE, **CREDS) == 0
+    assert len(read_store(tmp_path)["days"]) == 5 and outputs(out)["publish"] == "true"
+
+
+def test_cache_missing_loads_the_site_and_keeps_everything(tmp_path, monkeypatch):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, inputs={"labels": json.dumps({"7": "push"})}, BACKFILL_DAYS="20", **CREDS) == 0
+    before = read_store(tmp_path)
+    (tmp_path / "cache" / "data.enc.json").unlink()
+    fake_site(monkeypatch, (tmp_path / "site" / "data.enc.json").read_text())
+    assert run(tmp_path, mod, site_url=SITE, now=NOW + dt.timedelta(hours=1)) == 0
+    after = read_store(tmp_path)
+    assert after["labels"] == {"7": "push"} and after["importKey"] == before["importKey"]
+    assert len(after["days"]) >= 20  # nichts verloren (die Reparatur holt ältere Tage dazu)
+
+
+def test_other_passphrase_stops_until_full_refresh(tmp_path, monkeypatch):
+    out = github_output(tmp_path, monkeypatch)
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    cache = tmp_path / "cache" / "data.enc.json"
+    before = cache.read_text()
+    new_pass = "ein-ganz-neues-passwort"
+    waits = []
+    assert run(tmp_path, mod, waits=waits, DATA_PASSPHRASE=new_pass, **CREDS) == 1
+    assert cache.read_text() == before and outputs(out)["publish"] == "false"
+    assert waits == []  # ein anderes Passwort wird durch Warten nicht richtig
+    # Nach einem Passwort-Wechsel bewusst neu anfangen: Haken „Alle Tage neu laden“
+    assert run(tmp_path, mod, inputs={"full_refresh": "true"}, DATA_PASSPHRASE=new_pass, **CREDS) == 0
+    assert len(crypto_box.decrypt_json(json.loads(cache.read_text()), new_pass)["days"]) == 5
+
+
+def test_garmin_down_is_not_ok_and_keeps_the_timestamps(tmp_path, monkeypatch, capsys):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    before = read_store(tmp_path)
+    assert before["garminAt"] == before["generated"] == NOW.isoformat(timespec="seconds")
+    break_calls(monkeypatch, mod, DATA_CALLS + ["get_user_profile"])
+    capsys.readouterr()
+    later = NOW + dt.timedelta(hours=5)
+    assert run(tmp_path, mod, inputs={"walk": WALK}, event="workflow_dispatch", now=later) == 0
+    after = read_store(tmp_path)
+    assert after["status"]["sync"] == "garmin_down" and after["status"]["checked"] == later.isoformat(timespec="seconds")
+    assert after["generated"] == before["generated"] and after["garminAt"] == before["garminAt"]
+    assert after["days"]["2026-11-08"]["sleep"] == before["days"]["2026-11-08"]["sleep"]
+    assert after["days"]["2026-11-09"]["pad"]["total"] == 3800  # Walking-Pad kommt trotzdem an
+    assert re.search(r"Garmin antwortet nicht – (\d+) von \1 Abfragen ohne Antwort", capsys.readouterr().out)
+
+
+def test_garmin_braking_from_the_first_call_counts_as_down(tmp_path, monkeypatch):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    break_calls(monkeypatch, mod, ["get_user_profile"], TooMany("429"))
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=1)) == 0
+    st = read_store(tmp_path)
+    assert st["status"]["sync"] == "garmin_down" and st["generated"] == NOW.isoformat(timespec="seconds")
+
+
+def test_some_answers_are_a_real_garmin_state(tmp_path, monkeypatch):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    break_calls(monkeypatch, mod, ["get_hrv_data", "get_heart_rates"])
+    later = NOW + dt.timedelta(hours=2)
+    assert run(tmp_path, mod, now=later) == 0
+    st = read_store(tmp_path)
+    assert st["status"]["sync"] == "ok" and st["garminAt"] == st["generated"] == later.isoformat(timespec="seconds")
+
+
+def test_empty_or_incomplete_answer_keeps_a_past_day(tmp_path, monkeypatch):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    before = read_store(tmp_path)["days"]
+    old = "2026-11-07"
+    sleep, hrv, stats = mod.Garmin.get_sleep_data, mod.Garmin.get_hrv_data, mod.Garmin.get_stats
+    monkeypatch.setattr(mod.Garmin, "get_sleep_data", lambda self, d: {} if d in (old, "2026-11-09") else sleep(self, d))
+    monkeypatch.setattr(mod.Garmin, "get_hrv_data", lambda self, d: {} if d == old else hrv(self, d))
+    monkeypatch.setattr(mod.Garmin, "get_stats", lambda self, d: {"dailyStepGoal": 8000} if d == old else stats(self, d))
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=2)) == 0
+    after = read_store(tmp_path)["days"]
+    assert after[old]["sleep"] == before[old]["sleep"] and after[old]["hrv"] == before[old]["hrv"]
+    assert after[old]["stats"]["steps"] == 9000 and after[old]["stats"]["stepGoal"] == 8000  # ergänzt, nichts gelöscht
+    assert "sleep" not in after["2026-11-09"]  # für heute gilt Garmins aktuelle Antwort
+
+
+def test_repair_fetches_lost_nights_five_per_run(tmp_path):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, BACKFILL_DAYS="30", **CREDS) == 0
+    cache = tmp_path / "cache" / "data.enc.json"
+    box = json.loads(cache.read_text())
+    store = crypto_box.decrypt_json(box, PASS)
+    lost = [(NOW.date() - dt.timedelta(days=i)).isoformat() for i in range(5, 13)]  # früher gelöschte Nächte
+    for k in lost:
+        del store["days"][k]["sleep"], store["days"][k]["hrv"]
+    cache.write_text(json.dumps(crypto_box.encrypt_json(store, PASS, salt=crypto_box.box_salt(box))))
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=1)) == 0
+    assert sum("sleep" in read_store(tmp_path)["days"][k] for k in lost) == 5
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=2)) == 0
+    days = read_store(tmp_path)["days"]
+    assert all("sleep" in days[k] and "hrv" in days[k] for k in lost)
+    assert "repair" not in read_store(tmp_path)
+
+
+def test_repair_gives_up_on_a_day_after_three_tries():
+    today = dt.date(2026, 11, 9)
+    full = {"sleep": {"dur": 1}, "hrv": {"avg": 50}}
+    store = {"days": {(today - dt.timedelta(days=i)).isoformat(): dict(full) for i in range(30)}}
+    off = today - dt.timedelta(days=6)  # Uhr nicht getragen: diese Nacht kommt nie
+    store["days"][off.isoformat()] = {"stats": {"steps": 100}}
+    for _ in range(puls_sync.REPAIR_TRIES):
+        days = puls_sync.dates_to_fetch(store, today, 90, False)
+        assert off in days
+        puls_sync.note_repairs(store, days, today)
+    assert off not in puls_sync.dates_to_fetch(store, today, 90, False)
+    assert store["repair"] == {off.isoformat(): puls_sync.REPAIR_TRIES}
+
+
+def drop_nights(tmp_path, days):
+    """Nächte (Schlaf + HRV) im Zwischenspeicher löschen – wie früher durch eine leere Antwort."""
+    cache = tmp_path / "cache" / "data.enc.json"
+    box = json.loads(cache.read_text())
+    store = crypto_box.decrypt_json(box, PASS)
+    for k in days:
+        store["days"][k].pop("sleep", None)
+        store["days"][k].pop("hrv", None)
+    cache.write_text(json.dumps(crypto_box.encrypt_json(store, PASS, salt=crypto_box.box_salt(box))))
+
+
+def test_repair_tries_are_not_used_up_while_garmin_is_down(tmp_path, monkeypatch):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, BACKFILL_DAYS="30", **CREDS) == 0
+    lost = [(NOW.date() - dt.timedelta(days=i)).isoformat() for i in (5, 6)]
+    drop_nights(tmp_path, lost)
+    sleep, hrv = mod.Garmin.get_sleep_data, mod.Garmin.get_hrv_data
+    # Schlaf und HRV antworten nicht (die übrigen Abfragen schon): kein Reparatur-Versuch verbraucht
+    break_calls(monkeypatch, mod, ["get_sleep_data", "get_hrv_data"], None)
+    for h in range(1, 5):
+        assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=h)) == 0
+    st = read_store(tmp_path)
+    assert "repair" not in st and not any("sleep" in st["days"][k] for k in lost)
+    monkeypatch.setattr(mod.Garmin, "get_sleep_data", sleep)
+    monkeypatch.setattr(mod.Garmin, "get_hrv_data", hrv)
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=6)) == 0
+    st = read_store(tmp_path)
+    assert all("sleep" in st["days"][k] and "hrv" in st["days"][k] for k in lost) and "repair" not in st
+
+
+def test_empty_activity_list_does_not_erase_past_sessions(tmp_path, monkeypatch):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    assert read_store(tmp_path)["days"]["2026-11-09"]["acts"][0]["type"] == "running"
+    monkeypatch.setattr(mod.Garmin, "get_activities_by_date", lambda self, a, b: [])
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(days=1)) == 0
+    assert read_store(tmp_path)["days"]["2026-11-09"]["acts"][0]["type"] == "running"
+    # Auch der einmalige Neuabruf aller Einheiten glaubt keiner leeren Liste
+    st = {"days": {"2026-10-01": {"acts": [{"id": 1, "type": "running"}]}}}
+    assert puls_sync.refresh_all_activities(lambda *a: [], st, dt.date(2026, 11, 9)) is None and "actsV" not in st
+    # Ohne gespeicherte Einheiten ist eine leere Liste plausibel
+    assert puls_sync.empty_list_plausible({"days": {}}, [], [dt.date(2026, 11, 8)], dt.date(2026, 11, 9))
+
+
+def test_auth_error_during_history_still_saves_walk_and_labels(tmp_path, monkeypatch):
+    out = github_output(tmp_path, monkeypatch)
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, BACKFILL_DAYS="40", **CREDS) == 0
+    hrv = mod.Garmin.get_hrv_data
+
+    def hrv_401_in_history(self, d):
+        if d < "2026-09-30":
+            raise AuthError("401")
+        return hrv(self, d)
+
+    monkeypatch.setattr(mod.Garmin, "get_hrv_data", hrv_401_in_history)
+    inputs = {"history": "10", "walk": WALK, "labels": json.dumps({"7": "pull"})}
+    assert run(tmp_path, mod, inputs=inputs, event="workflow_dispatch", now=NOW + dt.timedelta(hours=3)) == 0
+    st = read_store(tmp_path)
+    assert st["days"]["2026-11-09"]["pad"]["total"] == 3800 and st["labels"] == {"7": "pull"}
+    assert st["status"]["sync"] == "partial"
+    assert outputs(out)["history_more"] == "false" and outputs(out)["publish"] == "true"
+
+
+def test_auth_error_in_the_probe_is_partial(tmp_path, monkeypatch):
+    mod, _ = fake_module(first_day=dt.date(2026, 11, 1))
+    assert run(tmp_path, mod, **CREDS) == 0
+
+    def probe_401(*_a):
+        raise AuthError("401")
+
+    monkeypatch.setattr(puls_sync, "probe_older", probe_401)
+    assert run(tmp_path, mod, inputs={"history": "30"}, event="workflow_dispatch") == 0
+    st = read_store(tmp_path)
+    assert st["history"]["done"] and not st["history"].get("probed") and st["status"]["sync"] == "partial"
+
+
+def test_unexpected_error_after_login_still_saves(tmp_path, monkeypatch, capsys):
+    out = github_output(tmp_path, monkeypatch)
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    tokens = tmp_path / "cache" / garmin_auth.TOKEN_FILE
+    tokens_before = tokens.read_text()
+
+    def broken(*_a, **_k):
+        raise KeyError("2026-11-08")  # der Inhalt darf nicht ins öffentliche Log
+
+    monkeypatch.setattr(puls_sync, "sync_activities", broken)
+    capsys.readouterr()
+    assert run(tmp_path, mod, inputs={"walk": WALK}, event="workflow_dispatch", now=NOW + dt.timedelta(hours=1)) == 1
+    st = read_store(tmp_path)
+    assert st["days"]["2026-11-09"]["pad"]["total"] == 3800 and st["status"]["sync"] == "partial"
+    assert tokens.read_text() != tokens_before  # Tokens neu gespeichert
+    log = capsys.readouterr().out
+    assert "Abruf abgebrochen (KeyError in " in log and "2026-11-08" not in log and "Traceback" not in log
+    assert outputs(out)["publish"] == "true"
+
+
+def test_waiting_code_blocks_a_new_password_login(tmp_path):
+    mod, calls = fake_module(needs_mfa=True)
+    assert run(tmp_path, mod, event="workflow_dispatch", **CREDS) == 3
+    calls.clear()
+    # Solange der Code gilt, löst auch „Neu anmelden“ keinen Login (und keine neue Code-Mail) aus
+    assert run(tmp_path, mod, inputs={"source": "login"}, event="workflow_dispatch", **CREDS) == 3
+    assert calls == []
+    # Nach 30 Min. ist der Code abgelaufen: dann darf „Neu anmelden“ wieder
+    pending = tmp_path / "cache" / garmin_auth.PENDING_FILE
+    state = garmin_auth._read_enc(pending, PASS)
+    garmin_auth._write_enc(pending, {**state, "ts": state["ts"] - 31 * 60}, PASS)
+    assert run(tmp_path, mod, inputs={"source": "login"}, event="workflow_dispatch", **CREDS) == 3
+    assert calls == [("login", False)]
+
+
+def test_password_login_only_when_asked_for(tmp_path):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0  # allererster Lauf: Login mit Passwort erlaubt
+    mod2, calls = fake_module(valid_tokens=("tok-2",))  # gespeicherte Anmeldung abgelaufen
+    for event in ("schedule", "workflow_dispatch", "push"):
+        assert run(tmp_path, mod2, event=event, **CREDS) == 1
+    assert calls and all(c == ("login", True) for c in calls)  # nur Token-Versuche, kein Passwort
+    st = read_store(tmp_path)["status"]
+    assert st["auth"] == "error" and "auth_block_until" not in st
+    assert run(tmp_path, mod2, inputs={"source": "login"}, event="workflow_dispatch", **CREDS) == 0
+    assert calls[-1] == ("login", False) and read_store(tmp_path)["status"]["auth"] == "ok"
+
+
+def test_rejected_login_pauses_password_logins_for_six_hours(tmp_path):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    mod2, calls = fake_module(valid_tokens=(), login_error=AuthError("401"))
+    assert run(tmp_path, mod2, inputs={"source": "login"}, event="workflow_dispatch", **CREDS) == 1
+    st = read_store(tmp_path)["status"]
+    assert st["auth"] == "error" and st["auth_block_until"] == (NOW + dt.timedelta(hours=6)).isoformat(timespec="seconds")
+    calls.clear()
+    soon = NOW + dt.timedelta(hours=5)
+    assert run(tmp_path, mod2, inputs={"source": "login"}, event="workflow_dispatch", now=soon, **CREDS) == 1
+    assert ("login", False) not in calls  # Sperrzeit: kein Passwort-Login
+    assert read_store(tmp_path)["status"]["auth_block_until"] == st["auth_block_until"]  # nicht verlängert
+    mod3, calls3 = fake_module(valid_tokens=())
+    later = NOW + dt.timedelta(hours=7)
+    assert run(tmp_path, mod3, inputs={"source": "login"}, event="workflow_dispatch", now=later, **CREDS) == 0
+    assert ("login", False) in calls3 and "auth_block_until" not in read_store(tmp_path)["status"]
+
+
+def test_safety_net_refuses_a_much_smaller_store(tmp_path, monkeypatch, capsys):
+    out = github_output(tmp_path, monkeypatch)
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, BACKFILL_DAYS="40", **CREDS) == 0
+    assert read_store(tmp_path)["status"]["days"] == 40
+    cache = tmp_path / "cache" / "data.enc.json"
+    before = cache.read_text()
+
+    def lose_days(store, today):  # ein Fehler, der fast alle Tage verliert
+        for k in sorted(store["days"])[:-5]:
+            del store["days"][k]
+
+    monkeypatch.setattr(puls_sync, "prune", lose_days)
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=1)) == 1
+    assert cache.read_text() == before and outputs(out)["publish"] == "false"
+    assert "SICHERHEITSNETZ" in capsys.readouterr().out
+
+
+def test_safety_net_rules_and_deliberate_trimming():
+    today = dt.date(2026, 11, 9)
+    old = {"days": {(today - dt.timedelta(days=i)).isoformat(): {"sleep": {"dur": 1}} for i in range(100)},
+           "history": {"first": "2026-08-01"}, "illness": {"pos": [], "neg": [], "conf": {}}, "importKey": "k"}
+    guard = puls_sync.store_guard(old)
+    assert puls_sync.unsafe_reason(old, guard, today) is None
+    changes = [lambda s: s.pop("history"), lambda s: s.pop("illness"), lambda s: s.pop("importKey"),
+               lambda s: [s["days"].pop(k) for k in sorted(s["days"])[:25]]]
+    for change in changes:
+        s = copy.deepcopy(old)
+        change(s)
+        assert puls_sync.unsafe_reason(s, guard, today)
+    # Bewusstes Kürzen (älter als MAX_DAYS) zählt nicht: hier fallen 29 von 100 Tagen weg
+    later = today + dt.timedelta(days=puls_sync.MAX_DAYS - 70)
+    s = copy.deepcopy(old)
+    puls_sync.prune(s, later)
+    assert len(s["days"]) < 80 and puls_sync.unsafe_reason(s, guard, later) is None
+
+
+def test_safety_net_lets_the_history_drop_days_without_watch(tmp_path):
+    # 40 Tage geholt, die Uhr gibt es aber erst seit 9 Tagen: der Verlauf räumt die leeren Tage weg
+    mod, _ = fake_module(first_day=dt.date(2026, 11, 1))
+    assert run(tmp_path, mod, BACKFILL_DAYS="40", **CREDS) == 0
+    assert len(read_store(tmp_path)["days"]) == 40
+    assert run(tmp_path, mod, inputs={"history": "60"}, event="workflow_dispatch") == 0
+    st = read_store(tmp_path)
+    assert len(st["days"]) < 32 and st["history"]["done"] and min(puls_sync.counted_days(st)) == "2026-11-01"
+
+
+def outage(exc_cls=AuthError):
+    """Wie garminconnect: ein Netzfehler, verpackt als Anmeldefehler (``raise … from``)."""
+    try:
+        try:
+            raise ConnectionError("Netz weg")
+        except ConnectionError as e:
+            raise exc_cls("Failed to retrieve social profile") from e
+    except exc_cls as e:
+        return e
+
+
+def http_error(code):
+    e = Boom(code)
+    e.response = types.SimpleNamespace(status_code=code)
+    return e
+
+
+def test_is_outage_tells_network_trouble_from_a_rejected_login():
+    assert garmin_auth.is_outage(outage())
+    assert garmin_auth.is_outage(http_error(503)) and garmin_auth.is_outage(TimeoutError())
+    assert not garmin_auth.is_outage(AuthError("bad token"))  # im Zweifel: abgelehnt
+    assert not garmin_auth.is_outage(http_error(401)) and not garmin_auth.is_outage(http_error(429))
+    try:
+        try:
+            raise http_error(401)
+        except Boom as inner:
+            raise ConnectionError("verpackt") from inner
+    except ConnectionError as e:
+        assert not garmin_auth.is_outage(e)  # 401 irgendwo in der Kette = abgelehnt
+
+
+def tokens_unreachable(monkeypatch, mod, exc_factory=outage):
+    """Token-Login scheitert, weil Garmin nicht erreichbar ist; der Passwort-Login bleibt echt."""
+    orig = mod.Garmin.login
+
+    def login(self, tokenstore=None):
+        if tokenstore:
+            raise exc_factory()
+        return orig(self, tokenstore)
+
+    monkeypatch.setattr(mod.Garmin, "login", login)
+
+
+def test_garmin_unreachable_at_login_is_garmin_down_not_an_expired_login(tmp_path, monkeypatch):
+    out = github_output(tmp_path, monkeypatch)
+    mod, calls = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    before = read_store(tmp_path)
+    tokens_unreachable(monkeypatch, mod)
+    calls.clear()
+    later = NOW + dt.timedelta(hours=2)
+    assert run(tmp_path, mod, inputs={"walk": WALK}, event="workflow_dispatch", now=later, **CREDS) == 0
+    st = read_store(tmp_path)
+    assert calls == []  # kein Passwort-Login
+    assert st["status"]["auth"] == "ok" and st["status"]["sync"] == "garmin_down"
+    assert st["status"]["checked"] == later.isoformat(timespec="seconds")
+    assert st["generated"] == before["generated"] and st["garminAt"] == before["garminAt"]
+    assert st["days"]["2026-11-09"]["pad"]["total"] == 3800 and outputs(out)["publish"] == "true"
+
+
+def test_garmin_braking_at_token_login_is_garmin_down(tmp_path, monkeypatch):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    tokens_unreachable(monkeypatch, mod, lambda: TooMany("429"))
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=1), **CREDS) == 0
+    st = read_store(tmp_path)["status"]
+    assert st["auth"] == "ok" and st["sync"] == "garmin_down"
+
+
+def test_explicit_login_while_garmin_is_unreachable_sets_no_block(tmp_path, monkeypatch):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    mod2, calls = fake_module(login_error=outage(Boom))
+    tokens_unreachable(monkeypatch, mod2)
+    assert run(tmp_path, mod2, inputs={"source": "login"}, event="workflow_dispatch", **CREDS) == 0
+    assert calls == [("login", False)]  # ausdrücklich gewünscht: Passwort-Login wird versucht
+    st = read_store(tmp_path)["status"]
+    assert st["sync"] == "garmin_down" and "auth_block_until" not in st  # Netzfehler: keine Sperrzeit
+
+
+def test_broken_token_saving_does_not_stop_saving_the_data(tmp_path, monkeypatch, capsys):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+
+    def broken(*_a):
+        raise OSError("Platte voll")
+
+    monkeypatch.setattr(puls_sync, "save_tokens", broken)
+    capsys.readouterr()
+    assert run(tmp_path, mod, inputs={"walk": WALK}, event="workflow_dispatch", now=NOW + dt.timedelta(hours=1)) == 1
+    assert read_store(tmp_path)["days"]["2026-11-09"]["pad"]["total"] == 3800
+    log = capsys.readouterr().out
+    assert "Aufräumen abgebrochen (OSError in " in log and "Platte" not in log

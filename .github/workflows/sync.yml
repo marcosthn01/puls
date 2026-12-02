@@ -37,7 +37,7 @@ on:
         required: false
         default: ""
       source:
-        description: "Nur intern: wer den Abruf startet (z. B. die Morgenwache)"
+        description: "Wer den Abruf startet (z. B. die Morgenwache). „login“ = neu bei Garmin anmelden (E-Mail + Passwort)"
         required: false
         default: ""
       labels:
@@ -106,9 +106,10 @@ jobs:
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/sync.yml/enable"
 
   sync:
-    needs: plan
+    needs: [plan, tests]
     # Von der App gestartet: sofort (ohne Planungsschritt). Geplant: nur wenn es einen Anlass gibt.
-    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.plan.outputs.sync == 'true') }}
+    # Nach einem Push erst die Tests: sind sie rot, wird nichts veröffentlicht.
+    if: ${{ !cancelled() && needs.tests.result != 'failure' && (github.event_name != 'schedule' || needs.plan.outputs.sync == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment:
@@ -178,7 +179,7 @@ jobs:
         run: node sync/notify.mjs send .puls-cache
 
       - name: Morgenwache starten
-        if: steps.notify.outputs.wait_night == 'true'
+        if: steps.notify.outputs.wait_night == 'true' && steps.sync.outputs.publish == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -193,7 +194,11 @@ jobs:
           path: .puls-cache
           key: puls-${{ github.run_id }}-${{ github.run_attempt }}
 
+      # Nur veröffentlichen, wenn der Abruf die Daten wirklich gespeichert hat. Waren die bisherigen
+      # Daten nicht ladbar oder hat das Sicherheitsnetz gegriffen, bleibt die Seite wie sie ist –
+      # sonst ginge sie ohne (oder mit leeren) Daten online.
       - name: Seite bauen
+        if: steps.sync.outputs.publish == 'true'
         run: |
           mkdir -p _site
           cp -r app/. _site/
@@ -204,6 +209,7 @@ jobs:
           cp .puls-cache/import-key.json _site/ 2>/dev/null || true
 
       - uses: actions/upload-pages-artifact@v5
+        if: steps.sync.outputs.publish == 'true'
         with:
           path: _site
           retention-days: 1
@@ -212,6 +218,7 @@ jobs:
       # („No artifacts named github-pages“) – dann kurz warten und noch zweimal versuchen.
       - name: Veröffentlichen
         id: deploy1
+        if: steps.sync.outputs.publish == 'true'
         continue-on-error: true
         uses: actions/deploy-pages@v5
 

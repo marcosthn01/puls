@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -29,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crypto_box  # noqa: E402
 from crypto_box import CryptoError, box_salt, check_passphrase, decrypt_json, encrypt_json, import_key, import_public, open_import  # noqa: E402
-from garmin_auth import AuthProblem, MfaRequired, connect, save_tokens  # noqa: E402
+from garmin_auth import LOGIN_BLOCK_H, AuthProblem, GarminUnavailable, MfaRequired, connect, error_class, save_tokens  # noqa: E402
 from garmin_data import (  # noqa: E402
     normalize_activity,
     normalize_stress,
@@ -50,10 +51,14 @@ DETAIL_DAYS = 14
 MAX_DAYS = 730
 REFRESH_DAYS = 3
 REPAIR_WINDOW = 30
-REPAIR_MAX = 15
+REPAIR_MAX = 5  # höchstens so viele Tage je Lauf nachholen
+REPAIR_TRIES = 3  # je Tag höchstens so oft (Nächte ohne Uhr gibt es wirklich)
 HISTORY_CHUNK = 60  # ältere Tage je Lauf beim Nachladen des Verlaufs
 HISTORY_EMPTY_STOP = 21  # so viele Tage ohne Uhr-Daten am Stück = Anfang erreicht
 PAUSE_S = 0.35
+LOAD_TRIES = 3  # bisherige Daten: so oft versuchen, bevor der Lauf abbricht
+LOAD_BACKOFF_S = (10, 30)
+GUARD_SHARE = 0.8  # Sicherheitsnetz: weniger als 80 % der bisherigen Tage → nicht speichern
 
 FAILED = object()
 
@@ -80,37 +85,140 @@ def truthy(value: Any) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "ja"}
 
 
-def load_store(cache_dir: Path, site_url: str | None, passphrase: str) -> tuple[dict, bytes | None]:
-    """Bisherige Daten laden: erst Zwischenspeicher, dann die veröffentlichte Datei."""
-    candidates: list[tuple[str, Callable[[], str | None]]] = [
-        ("Zwischenspeicher", lambda: (cache_dir / STORE_FILE).read_text() if (cache_dir / STORE_FILE).exists() else None)
-    ]
-    if site_url:
-        url = site_url.rstrip("/") + "/" + STORE_FILE + f"?t={int(time.time())}"
+class StoreUnavailable(Exception):
+    """Bisherige Daten gibt es, sie sind aber gerade nicht ladbar – dann nichts überschreiben."""
 
-        def fetch() -> str | None:
-            try:
-                with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310 (eigene Seite)
-                    return resp.read().decode("utf-8")
-            except (urllib.error.URLError, TimeoutError, OSError):
-                return None
 
-        candidates.append(("Webseite", fetch))
+def _read_cache(cache_dir: Path) -> tuple[str | None, str | None]:
+    """(Text, Problem) aus dem Zwischenspeicher; fehlt die Datei: (None, None)."""
+    path = cache_dir / STORE_FILE
+    if not path.exists():
+        return None, None
+    try:
+        return path.read_text(), None
+    except (OSError, ValueError) as e:
+        return None, f"nicht lesbar ({type(e).__name__})"
 
-    for label, read in candidates:
-        text = read()
-        if not text:
+
+def _fetch_site(site_url: str) -> tuple[str | None, str | None]:
+    """(Text, Problem) von der Webseite; noch nie veröffentlicht (HTTP 404): (None, None)."""
+    url = site_url.rstrip("/") + "/" + STORE_FILE + f"?t={int(time.time())}"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310 (eigene Seite)
+            return resp.read().decode("utf-8"), None
+    except urllib.error.HTTPError as e:
+        return (None, None) if e.code == 404 else (None, f"Server antwortet mit {e.code}")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+        return None, f"nicht erreichbar ({type(e).__name__})"
+
+
+def _open_store(text: str, passphrase: str) -> tuple[dict | None, bytes | None, str | None]:
+    """(Daten, Salt, Problem). Problem „Passwort“ = verschlüsselt mit einem anderen Daten-Passwort."""
+    try:
+        box = json.loads(text)
+    except ValueError as e:
+        return None, None, f"beschädigt ({type(e).__name__})"
+    if not isinstance(box, dict) or not all(isinstance(box.get(k), str) for k in ("salt", "iv", "data")):
+        return None, None, "beschädigt"
+    try:
+        store = decrypt_json(box, passphrase)
+    except CryptoError:  # Schlüssel passt nicht (anderes Daten-Passwort)
+        return None, None, "Passwort"
+    except ValueError as e:
+        return None, None, f"beschädigt ({type(e).__name__})"
+    if not isinstance(store, dict) or store.get("v") != STORE_VERSION:
+        return None, None, "unbekanntes Format"
+    return store, box_salt(box), None
+
+
+def load_store(
+    cache_dir: Path,
+    site_url: str | None,
+    passphrase: str,
+    *,
+    fresh_ok: bool = False,
+    wait: Callable[[float], None] = time.sleep,
+) -> tuple[dict, bytes | None]:
+    """Bisherige Daten laden: erst Zwischenspeicher, dann die veröffentlichte Datei.
+
+    Neu anfangen nur, wenn es wirklich nichts gibt (kein Zwischenspeicher und HTTP 404). Ist etwas
+    da, aber nicht ladbar (Netz, Server, Entschlüsselung), wird es mehrmals versucht und dann
+    ``StoreUnavailable`` geworfen – sonst würde ein leerer Speicher den Verlauf überschreiben.
+    ``fresh_ok`` (Haken „Alle Tage neu laden“): Passen die Daten nur nicht zum Daten-Passwort
+    (z. B. nach einem Passwort-Wechsel), fängt Puls bewusst neu an.
+    """
+    problems: list[tuple[str, str]] = []
+    for attempt in range(max(1, LOAD_TRIES)):
+        problems = []
+        sources: list[tuple[str, Callable[[], tuple[str | None, str | None]]]] = [("Zwischenspeicher", lambda: _read_cache(cache_dir))]
+        if site_url:
+            sources.append(("Webseite", lambda: _fetch_site(site_url)))
+        for label, read in sources:
+            text, problem = read()
+            if problem is None and text is not None and not text.strip():
+                problem = "leer"
+            if problem is None and text:
+                store, salt, problem = _open_store(text, passphrase)
+                if store is not None:
+                    log(f"Bisherige Daten aus {label}: {len(store.get('days', {}))} Tage.")
+                    return store, salt
+            if problem:
+                problems.append((label, problem))
+        if not problems:
+            log("Noch keine bisherigen Daten – Puls fängt neu an.")
+            return {"v": STORE_VERSION, "days": {}}, None
+        if fresh_ok and all(p == "Passwort" for _, p in problems):
+            log("Bisherige Daten passen nicht zum Daten-Passwort – wie gewünscht fängt Puls neu an.")
+            return {"v": STORE_VERSION, "days": {}}, None
+        if all(p == "Passwort" for _, p in problems):
+            break  # ein anderes Passwort wird durch Warten nicht richtig
+        if attempt + 1 < LOAD_TRIES:
+            pause = LOAD_BACKOFF_S[min(attempt, len(LOAD_BACKOFF_S) - 1)]
+            log(f"Bisherige Daten gerade nicht ladbar – neuer Versuch in {pause} s.")
+            wait(pause)
+    detail = "; ".join(f"{label}: {problem}" for label, problem in problems)
+    hint = (
+        " Hast du DATA_PASSPHRASE geändert? Setz das alte wieder ein – oder fang bewusst neu an: Run workflow "
+        "mit Haken bei „Alle Tage neu von Garmin laden“ (der bisherige Verlauf ist dann weg)."
+        if any(p == "Passwort" for _, p in problems)
+        else " Der nächste Lauf versucht es wieder."
+    )
+    raise StoreUnavailable(f"Bisherige Daten nicht ladbar ({detail}). Nichts wird überschrieben.{hint}")
+
+
+def needs_repair(record: dict | None) -> bool:
+    """Fehlt einem Tag die Nacht oder die HRV (oder fehlt er ganz)?"""
+    return not isinstance(record, dict) or not record.get("sleep") or not record.get("hrv")
+
+
+def repair_days(store: dict, today: dt.date) -> list[dt.date]:
+    """Tage der letzten 30 ohne Schlaf oder HRV, neueste zuerst – je Tag höchstens REPAIR_TRIES Versuche."""
+    tries = store.get("repair") if isinstance(store.get("repair"), dict) else {}
+    out = []
+    for i in range(REFRESH_DAYS, REPAIR_WINDOW):
+        day = today - dt.timedelta(days=i)
+        if needs_repair(store["days"].get(day.isoformat())) and int(tries.get(day.isoformat()) or 0) < REPAIR_TRIES:
+            out.append(day)
+    return out
+
+
+def note_repairs(store: dict, days: list[dt.date], today: dt.date) -> None:
+    """Nach dem Abruf: Versuche je Tag zählen (repariert = vergessen), alte Einträge aufräumen."""
+    old = store.get("repair") if isinstance(store.get("repair"), dict) else {}
+    window = {(today - dt.timedelta(days=i)).isoformat() for i in range(REFRESH_DAYS, REPAIR_WINDOW)}
+    tries = {k: int(v or 0) for k, v in old.items() if k in window}
+    for day in days:
+        key = day.isoformat()
+        if key not in window:
             continue
-        try:
-            box = json.loads(text)
-            store = decrypt_json(box, passphrase)
-        except (ValueError, CryptoError) as e:
-            log(f"Bisherige Daten ({label}) nicht lesbar: {e}. Lade neu.")
-            continue
-        if isinstance(store, dict) and store.get("v") == STORE_VERSION:
-            log(f"Bisherige Daten aus {label}: {len(store.get('days', {}))} Tage.")
-            return store, box_salt(box)
-    return {"v": STORE_VERSION, "days": {}}, None
+        if needs_repair(store["days"].get(key)):
+            tries[key] = tries.get(key, 0) + 1
+        else:
+            tries.pop(key, None)
+    if tries:
+        store["repair"] = tries
+    else:
+        store.pop("repair", None)
 
 
 def dates_to_fetch(store: dict, today: dt.date, backfill: int, full: bool) -> list[dt.date]:
@@ -118,12 +226,7 @@ def dates_to_fetch(store: dict, today: dt.date, backfill: int, full: bool) -> li
     if full or not has_garmin:
         return [today - dt.timedelta(days=i) for i in range(backfill - 1, -1, -1)]
     wanted = {today - dt.timedelta(days=i) for i in range(REFRESH_DAYS)}
-    missing = [
-        today - dt.timedelta(days=i)
-        for i in range(REFRESH_DAYS, REPAIR_WINDOW)
-        if (today - dt.timedelta(days=i)).isoformat() not in store["days"]
-    ]
-    wanted.update(missing[:REPAIR_MAX])
+    wanted.update(repair_days(store, today)[:REPAIR_MAX])
     return sorted(wanted)
 
 
@@ -211,19 +314,25 @@ def set_output(key: str, value: str) -> None:
 
 
 class Fetcher:
+    """Garmin-Abfragen mit Pause dazwischen. Zählt Abfragen, Fehlschläge und Messwert-Antworten."""
+
+    NOT_DATA = {"get_user_profile"}  # zählt nicht als echter Garmin-Stand
+
     def __init__(self, api: Any, errors: Any, pause: float = PAUSE_S):
         self.api = api
-        self.too_many = errors.GarminConnectTooManyRequestsError
-        self.auth_error = errors.GarminConnectAuthenticationError
+        self.too_many = error_class(errors, "GarminConnectTooManyRequestsError")
+        self.auth_error = error_class(errors, "GarminConnectAuthenticationError")
         self.pause = pause
         self.calls = 0
         self.failures = 0
+        self.ok = 0  # Messwert-Abfragen, die geantwortet haben
 
     def __call__(self, name: str, *args: Any) -> Any:
         self.calls += 1
         try:
-            return getattr(self.api, name)(*args)
+            result = getattr(self.api, name)(*args)
         except (self.too_many, self.auth_error):
+            self.failures += 1
             raise
         except Exception as e:  # einzelne fehlende Tage sind normal
             self.failures += 1
@@ -232,9 +341,16 @@ class Fetcher:
         finally:
             if self.pause:
                 time.sleep(self.pause)
+        if name not in self.NOT_DATA:
+            self.ok += 1
+        return result
 
 
-def sync_days(fetch: Fetcher, store: dict, days: list[dt.date], today: dt.date, tz: ZoneInfo) -> int:
+def sync_days(
+    fetch: Fetcher, store: dict, days: list[dt.date], today: dt.date, tz: ZoneInfo, answered: set[str] | None = None
+) -> int:
+    """Tage holen und verdichten. ``answered`` sammelt die Tage, zu denen Garmin auf Schlaf oder HRV
+    geantwortet hat (nur das zählt als Reparatur-Versuch)."""
     updated = 0
     for day in days:
         key = day.isoformat()
@@ -261,7 +377,16 @@ def sync_days(fetch: Fetcher, store: dict, days: list[dt.date], today: dt.date, 
             raw = fetch(method, key)
             if raw is FAILED:
                 continue  # alten Stand behalten
+            if answered is not None and part in ("sleep", "hrv"):
+                answered.add(key)
             value = parts[part](raw)
+            old = record.get(part)
+            if day < today and old:
+                # Vergangene Tage: eine leere oder lückenhafte Antwort löscht nichts (Garmin hakt manchmal)
+                if not value:
+                    continue
+                if isinstance(value, dict) and isinstance(old, dict):
+                    value = {**old, **value}
             if value:
                 record[part] = value
             else:
@@ -289,9 +414,21 @@ def refresh_all_activities(fetch: Fetcher, store: dict, today: dt.date) -> int |
     if raw is FAILED or not isinstance(raw, list):
         return None
     days = [first + dt.timedelta(days=k) for k in range((today - first).days + 1)]
+    if not empty_list_plausible(store, raw, days, today):
+        return None  # leere Liste, obwohl Einheiten gespeichert sind: beim nächsten Mal noch einmal
     n = _apply_activities(store, raw, days)
     store["actsV"] = ACTS_VERSION
     return n
+
+
+def empty_list_plausible(store: dict, raw: list, days: list[dt.date], today: dt.date | None) -> bool:
+    """Eine leere Aktivitätenliste nur glauben, wenn an diesen Tagen (vor heute) bisher keine Einheit
+    gespeichert war. Sonst ist es eher ein Aussetzer bei Garmin – dann bleibt der letzte Stand."""
+    if raw:
+        return True
+    return not any(
+        (store["days"].get(d.isoformat()) or {}).get("acts") for d in days if today is None or d < today
+    )
 
 
 def _apply_activities(store: dict, raw: list, days: list[dt.date]) -> int:
@@ -346,10 +483,13 @@ def log_diagnosis(fetch: Fetcher, store: dict, today: dt.date, public_b64: str, 
         out.write_text(json.dumps(box))  # landet verschlüsselt im Zweig „diag“
 
 
-def sync_activities(fetch: Fetcher, store: dict, days: list[dt.date]) -> int:
+def sync_activities(fetch: Fetcher, store: dict, days: list[dt.date], today: dt.date | None = None) -> int:
     start, end = min(days).isoformat(), max(days).isoformat()
     raw = fetch("get_activities_by_date", start, end)
     if raw is FAILED or not isinstance(raw, list):
+        return 0
+    if not empty_list_plausible(store, raw, days, today):
+        log("Einheiten: leere Liste von Garmin – der letzte Stand bleibt.")
         return 0
     return _apply_activities(store, raw, days)
 
@@ -413,7 +553,70 @@ def prune(store: dict, today: dt.date) -> None:
             days[key] = strip_details(days[key])
 
 
-def write_store(store: dict, cache_dir: Path, passphrase: str, salt: bytes | None, extra_out: Path | None) -> None:
+def counted_days(store: dict) -> list[str]:
+    """Tage mit echten Messwerten oder Walking-Pad – nur die zählt das Sicherheitsnetz.
+
+    Tage ohne Uhr (z. B. nur Garmins Standard-Schrittziel) räumt der Verlauf bewusst weg."""
+    return [
+        k for k, v in (store.get("days") or {}).items()
+        if _DATE.match(str(k)) and (has_watch_data(v) or (isinstance(v, dict) and v.get("pad")))
+    ]
+
+
+def store_guard(store: dict) -> dict:
+    """Stand beim Laden merken: Anzahl Tage (status.days), Verlauf-Anfang, Infekt-Angaben, Import-Schlüssel."""
+    keys = counted_days(store)
+    st = store.get("status") if isinstance(store.get("status"), dict) else {}
+    try:
+        before = int(st.get("days") or 0)
+    except (TypeError, ValueError):
+        before = 0
+    return {
+        "days": max(before, len(keys)),
+        "keys": keys,
+        "first": bool((store.get("history") or {}).get("first")),
+        "illness": bool(store.get("illness")),
+        "importKey": bool(store.get("importKey")),
+    }
+
+
+def unsafe_reason(store: dict, guard: dict | None, today: dt.date) -> str | None:
+    """Warum diese Daten nicht gespeichert werden dürfen (oder None).
+
+    Bewusstes Kürzen zählt nicht: Tage, die älter als MAX_DAYS geworden sind, fallen aus dem Vergleich."""
+    if not guard:
+        return None
+    aged = sum(1 for k in guard["keys"] if (today - dt.date.fromisoformat(k)).days > MAX_DAYS)
+    base = guard["days"] - aged
+    have = len(counted_days(store))
+    if base > 0 and have < GUARD_SHARE * base:
+        return f"nur {have} statt {base} Tage"
+    if guard["first"] and not (store.get("history") or {}).get("first"):
+        return "der Verlauf-Anfang fehlt"
+    if guard["illness"] and not store.get("illness"):
+        return "die Infekt-Angaben fehlen"
+    if guard["importKey"] and not store.get("importKey"):
+        return "der Import-Schlüssel fehlt"
+    return None
+
+
+def write_store(
+    store: dict,
+    cache_dir: Path,
+    passphrase: str,
+    salt: bytes | None,
+    extra_out: Path | None,
+    *,
+    guard: dict | None = None,
+    today: dt.date | None = None,
+) -> bool:
+    """Verschlüsselt speichern. Sicherheitsnetz: sind gegenüber dem geladenen Stand (``guard``) viele
+    Tage, der Verlauf-Anfang, die Infekt-Angaben oder der Import-Schlüssel weg, wird nichts geschrieben."""
+    reason = unsafe_reason(store, guard, today or dt.date.today())
+    if reason:
+        log(f"SICHERHEITSNETZ: nicht gespeichert, weil {reason}. Die bisherigen Daten bleiben unverändert.")
+        return False
+    store.setdefault("status", {})["days"] = len(counted_days(store))
     kalender.apply_sport_labels(store)  # korrigierte Sportarten gelten überall (App, Kalender, Widget, Push)
     box = encrypt_json(store, passphrase, salt=salt)
     text = json.dumps(box, separators=(",", ":"))
@@ -423,6 +626,38 @@ def write_store(store: dict, cache_dir: Path, passphrase: str, salt: bytes | Non
         extra_out.mkdir(parents=True, exist_ok=True)
         (extra_out / STORE_FILE).write_text(text)
     log(f"Gespeichert: {len(store['days'])} Tage, {len(text) // 1024} KB (verschlüsselt).")
+    return True
+
+
+def explicit_login(inputs: dict[str, Any]) -> bool:
+    """Passwort-Login nur auf ausdrücklichen Wunsch: Eingabe ``source=login`` („Neu anmelden“)."""
+    return str(inputs.get("source") or "").strip().lower() == "login"
+
+
+def login_blocked(store: dict, now: dt.datetime) -> bool:
+    """Läuft die Sperrzeit nach einem abgelehnten Garmin-Login noch (status.auth_block_until)?"""
+    until = (store.get("status") or {}).get("auth_block_until")
+    try:
+        return bool(until) and dt.datetime.fromisoformat(str(until)) > now
+    except (TypeError, ValueError):
+        return False
+
+
+def mark_auth(store: dict, auth: str, now: dt.datetime, *, block: bool = False) -> None:
+    """Anmelde-Stand in status: „mfa“ oder „error“, nach abgelehntem Login mit Sperrzeit."""
+    st = store.setdefault("status", {})
+    st["auth"] = auth
+    st["checked"] = now.isoformat(timespec="seconds")
+    if block:
+        st["auth_block_until"] = (now + dt.timedelta(hours=LOGIN_BLOCK_H)).isoformat(timespec="seconds")
+    elif not login_blocked(store, now):
+        st.pop("auth_block_until", None)
+
+
+def _where(e: BaseException) -> str:
+    """Stelle eines unerwarteten Fehlers (Datei:Zeile) – ohne Inhalte, das Log ist öffentlich."""
+    tb = traceback.extract_tb(e.__traceback__)
+    return f"{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else "?"
 
 
 def run(
@@ -435,11 +670,13 @@ def run(
     inputs: dict[str, Any],
     now: dt.datetime | None = None,
     pause: float = PAUSE_S,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     try:
         passphrase = check_passphrase(env.get("DATA_PASSPHRASE"))
     except CryptoError as e:
         log(f"FEHLER: {e} Lege das Secret DATA_PASSPHRASE an (mind. 10 Zeichen).")
+        set_output("publish", "false")
         return 2
 
     tz = ZoneInfo(env.get("PULS_TIMEZONE") or "Europe/Berlin")
@@ -447,7 +684,19 @@ def run(
     today = now.date()
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    store, salt = load_store(cache_dir, site_url, passphrase)
+    try:
+        store, salt = load_store(cache_dir, site_url, passphrase, fresh_ok=truthy(inputs.get("full_refresh")), wait=sleep)
+    except StoreUnavailable as e:
+        log(f"FEHLER: {e}")
+        set_output("publish", "false")  # sonst ginge die Seite ohne Daten online
+        return 1
+    fresh = salt is None  # wirklich neu: es gab noch nie Daten
+    guard = None if fresh else store_guard(store)
+
+    def save() -> bool:
+        ok = write_store(store, cache_dir, passphrase, salt, out_dir, guard=guard, today=today)
+        set_output("publish", "true" if ok else "false")
+        return ok
 
     # Walking-Pad-Schritte vom iPhone-Kurzbefehl (werden auch gespeichert, wenn Garmin hakt)
     walk_raw = inputs.get("walk")
@@ -501,6 +750,8 @@ def run(
     if inputs.get("labels"):
         store["labels"] = kalender.merge_labels(store.get("labels"), inputs.get("labels"))
 
+    # Passwort-Login nur auf ausdrücklichen Wunsch (oder beim allerersten Lauf) – automatische Läufe
+    # sollen bei Garmin keine Code-Mails und keine Kontosperre auslösen
     try:
         api = connect(
             garmin_module.Garmin,
@@ -510,20 +761,27 @@ def run(
             password=env.get("GARMIN_PASSWORD") or None,
             secret_tokens=env.get("GARMIN_TOKENS") or None,
             mfa_code=str(inputs.get("mfa_code") or "").strip() or None,
-            manual_run=env.get("GITHUB_EVENT_NAME", "workflow_dispatch") != "schedule",
             errors=garmin_module,
+            allow_login=fresh or explicit_login(inputs),
+            login_blocked=login_blocked(store, now),
+            log=log,
         )
+    except GarminUnavailable as e:
+        # Garmin nicht erreichbar: kein Anmeldefehler – Anmelde-Stand und Zeitstempel bleiben
+        log(f"WARNUNG: {e}")
+        st = store.setdefault("status", {})
+        st["sync"] = "garmin_down"
+        st["checked"] = now.isoformat(timespec="seconds")
+        return 0 if save() else 1
     except MfaRequired as e:
         log(f"AKTION NÖTIG: {e}")
-        store.setdefault("status", {})["auth"] = "mfa"
-        store["status"]["checked"] = now.isoformat(timespec="seconds")
-        write_store(store, cache_dir, passphrase, salt, out_dir)
+        mark_auth(store, "mfa", now)
+        save()
         return 3
     except AuthProblem as e:
         log(f"FEHLER: {e}")
-        store.setdefault("status", {})["auth"] = "error"
-        store["status"]["checked"] = now.isoformat(timespec="seconds")
-        write_store(store, cache_dir, passphrase, salt, out_dir)
+        mark_auth(store, "error", now, block=e.block)
+        save()
         return 1
 
     backfill = int(env.get("BACKFILL_DAYS") or 90)
@@ -531,84 +789,119 @@ def run(
     days = dates_to_fetch(store, today, backfill, full)
     log(f"Hole {len(days)} Tag(e).")  # ohne Datum: das Log ist öffentlich
 
+    too_many = error_class(garmin_module, "GarminConnectTooManyRequestsError")
+    auth_error = error_class(garmin_module, "GarminConnectAuthenticationError")
     fetch = Fetcher(api, garmin_module, pause=pause)
     status = "ok"
+    history_more: str | None = None
+    crashed = False
+    # Ab hier gilt: was schon geholt ist, wird immer gespeichert – auch wenn etwas schiefgeht
     try:
-        profile = fetch("get_user_profile")
-        if profile is not FAILED:
-            normalized = normalize_profile(profile)
-            if normalized:
-                store["profile"] = normalized
-        updated = sync_days(fetch, store, days, today, tz)
-        # Einheiten der letzten 2 Wochen immer neu holen: Änderungen in Garmin Connect (z. B. korrigierte
-        # Sportart) kommen so an – eine einzige Abfrage
-        act_days = sorted(set(days) | {today - dt.timedelta(days=k) for k in range(ACT_REFRESH_DAYS)})
-        n_acts = sync_activities(fetch, store, act_days)
-        log(f"Aktualisiert: {updated} Tage, {n_acts} Aktivitäten, {fetch.calls} Abfragen.")
-        if store.get("actsV") != ACTS_VERSION:
-            n_all = refresh_all_activities(fetch, store, today)
-            log("Einheiten: alle Messwerte je Sportart neu geholt." if n_all is not None else "Einheiten: Neuabruf klappt beim nächsten Mal.")
-        if inputs.get("diag"):
-            log_diagnosis(fetch, store, today, str(inputs["diag"]).strip(), cache_dir / "diag.json")
-    except garmin_module.GarminConnectTooManyRequestsError:
-        log("WARNUNG: Garmin bremst gerade (zu viele Anfragen). Gespeichert wird, was schon da ist.")
-        status = "partial"
-    except garmin_module.GarminConnectAuthenticationError:
-        log("WARNUNG: Garmin hat die Anmeldung während des Abrufs abgelehnt.")
-        status = "partial"
-
-    # Verlauf nachladen: ältere Tage in Etappen, bis der erste Tag deiner Uhr erreicht ist
-    want_history = str(inputs.get("history") or "").strip().lower()
-    if status == "ok" and want_history and want_history not in ("0", "false", "nein"):
-        chunk = int(want_history) if want_history.isdigit() else HISTORY_CHUNK
-        batch = history_batch(store, today, min(chunk, 120))
-        done_days: list[dt.date] = []
         try:
-            for day in batch:
-                sync_days(fetch, store, [day], today, tz)
-                advance_history(store, day, today)
-                done_days.append(day)
-                if store["history"].get("done"):
-                    break
-            if done_days:
-                sync_activities(fetch, store, done_days)
-        except garmin_module.GarminConnectTooManyRequestsError:
-            log("Verlauf: Garmin bremst – geht beim nächsten Mal weiter, wo es aufgehört hat.")
+            profile = fetch("get_user_profile")
+            if profile is not FAILED:
+                normalized = normalize_profile(profile)
+                if normalized:
+                    store["profile"] = normalized
+            answered: set[str] = set()
+            updated = sync_days(fetch, store, days, today, tz, answered)
+            # Reparatur-Versuche nur für Tage zählen, zu denen Garmin geantwortet hat (Ausfall kostet keinen)
+            note_repairs(store, [d for d in days if d.isoformat() in answered], today)
+            # Einheiten der letzten 2 Wochen immer neu holen: Änderungen in Garmin Connect (z. B. korrigierte
+            # Sportart) kommen so an – eine einzige Abfrage
+            act_days = sorted(set(days) | {today - dt.timedelta(days=k) for k in range(ACT_REFRESH_DAYS)})
+            n_acts = sync_activities(fetch, store, act_days, today)
+            log(f"Aktualisiert: {updated} Tage, {n_acts} Aktivitäten, {fetch.calls} Abfragen, {fetch.failures} ohne Antwort.")
+            if store.get("actsV") != ACTS_VERSION:
+                n_all = refresh_all_activities(fetch, store, today)
+                log("Einheiten: alle Messwerte je Sportart neu geholt." if n_all is not None else "Einheiten: Neuabruf klappt beim nächsten Mal.")
+            if inputs.get("diag"):
+                log_diagnosis(fetch, store, today, str(inputs["diag"]).strip(), cache_dir / "diag.json")
+        except too_many:
+            log("WARNUNG: Garmin bremst gerade (zu viele Anfragen). Gespeichert wird, was schon da ist.")
             status = "partial"
-        h = store.get("history") or {}
-        loaded = len(done_days)  # nur echt geladene Tage zählen (die Stichprobe unten zählt nicht mit)
-        # „Anfang“ erreicht? Einmal weiter zurück nachsehen, ob vor einer Lücke noch ältere Daten liegen
-        if h.get("done") and not h.get("probed") and status == "ok":
-            try:
-                older = probe_older(fetch, store, today)
-                h["probed"] = True
-                if older:
-                    h.update({"done": False, "empty": 0, "next": (older + dt.timedelta(days=1)).isoformat()})
-                    log("Verlauf: vor einer Lücke gibt es ältere Daten – es geht dort weiter.")
-                    done_days = done_days or [older]
-                store["history"] = h
-            except garmin_module.GarminConnectTooManyRequestsError:
-                status = "partial"
-        if h.get("done"):
-            log(f"Verlauf vollständig (davor bis {PROBE_DAYS} Tage stichprobenartig geprüft).")
-        elif loaded:
-            log(f"Verlauf: {loaded} ältere Tag(e) geladen – es geht weiter.")
-        set_output("history_more", "true" if not h.get("done") and status == "ok" and done_days else "false")
+        except auth_error:
+            log("WARNUNG: Garmin hat die Anmeldung während des Abrufs abgelehnt.")
+            status = "partial"
+        if fetch.ok == 0:
+            status = "garmin_down"
 
-    save_tokens(api, cache_dir, passphrase)
-    walkpad.refresh(store, today, DETAIL_DAYS)
-    prune(store, today)
-    store["v"] = STORE_VERSION
-    store["tz"] = str(tz)
-    store["generated"] = now.isoformat(timespec="seconds")
-    store["status"] = {"auth": "ok", "sync": status, "checked": store["generated"]}
-    write_store(store, cache_dir, passphrase, salt, out_dir)
+        # Verlauf nachladen: ältere Tage in Etappen, bis der erste Tag deiner Uhr erreicht ist
+        want_history = str(inputs.get("history") or "").strip().lower()
+        if status == "ok" and want_history and want_history not in ("0", "false", "nein"):
+            chunk = int(want_history) if want_history.isdigit() else HISTORY_CHUNK
+            batch = history_batch(store, today, min(chunk, 120))
+            done_days: list[dt.date] = []
+            try:
+                for day in batch:
+                    sync_days(fetch, store, [day], today, tz)
+                    advance_history(store, day, today)
+                    done_days.append(day)
+                    if store["history"].get("done"):
+                        break
+                if done_days:
+                    sync_activities(fetch, store, done_days, today)
+            except too_many:
+                log("Verlauf: Garmin bremst – geht beim nächsten Mal weiter, wo es aufgehört hat.")
+                status = "partial"
+            except auth_error:
+                log("Verlauf: Garmin hat die Anmeldung abgelehnt – geht beim nächsten Mal weiter.")
+                status = "partial"
+            h = store.get("history") or {}
+            loaded = len(done_days)  # nur echt geladene Tage zählen (die Stichprobe unten zählt nicht mit)
+            # „Anfang“ erreicht? Einmal weiter zurück nachsehen, ob vor einer Lücke noch ältere Daten liegen
+            if h.get("done") and not h.get("probed") and status == "ok":
+                try:
+                    older = probe_older(fetch, store, today)
+                    h["probed"] = True
+                    if older:
+                        h.update({"done": False, "empty": 0, "next": (older + dt.timedelta(days=1)).isoformat()})
+                        log("Verlauf: vor einer Lücke gibt es ältere Daten – es geht dort weiter.")
+                        done_days = done_days or [older]
+                    store["history"] = h
+                except (too_many, auth_error):
+                    status = "partial"
+            if h.get("done"):
+                log(f"Verlauf vollständig (davor bis {PROBE_DAYS} Tage stichprobenartig geprüft).")
+            elif loaded:
+                log(f"Verlauf: {loaded} ältere Tag(e) geladen – es geht weiter.")
+            history_more = "true" if not h.get("done") and status == "ok" and done_days else "false"
+    except Exception as e:  # noqa: BLE001 – unerwartet: trotzdem speichern, nur Art und Stelle ins Log
+        log(f"FEHLER: Abruf abgebrochen ({type(e).__name__} in {_where(e)}). Gespeichert wird, was schon da ist.")
+        status, crashed = "partial", True
+        if history_more is not None:
+            history_more = "false"
+    finally:
+        try:  # Tokens sichern und aufräumen – darf das Speichern nie verhindern
+            save_tokens(api, cache_dir, passphrase)
+            walkpad.refresh(store, today, DETAIL_DAYS)
+            prune(store, today)
+        except Exception as e:  # noqa: BLE001
+            log(f"FEHLER: Aufräumen abgebrochen ({type(e).__name__} in {_where(e)}).")
+            crashed = True
+        if fetch.ok == 0:
+            status = "garmin_down"
+        store["v"] = STORE_VERSION
+        store["tz"] = str(tz)
+        stamp = now.isoformat(timespec="seconds")
+        if status == "garmin_down":
+            # Kein falsches „ok“: Zeitstempel bleiben beim letzten echten Garmin-Stand
+            log(f"WARNUNG: Garmin antwortet nicht – {fetch.failures} von {fetch.calls} Abfragen ohne Antwort. Der letzte Stand bleibt.")
+        else:
+            store["generated"] = stamp
+            store["garminAt"] = stamp  # letzter echter Garmin-Stand
+        store["status"] = {"auth": "ok", "sync": status, "checked": stamp}
+        saved = save()
+        if history_more is not None:
+            set_output("history_more", history_more if saved else "false")
+    if not saved:
+        return 1
     try:
         kalender.write_calendar(store, cache_dir, passphrase, now)
         log("Trainingskalender aktualisiert.")
     except Exception as e:  # der Kalender darf den Abruf nie stören
         log(f"Trainingskalender nicht geschrieben ({type(e).__name__}).")
-    return 0
+    return 1 if crashed else 0
 
 
 def main(argv: list[str] | None = None) -> int:

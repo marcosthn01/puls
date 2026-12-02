@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import sys
+import types
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -131,3 +132,92 @@ def test_garmin_fehler_nur_einmal_am_ende_ohne_nummer(capsys):
     assert wache.watch(check, clock.now, clock.sleep, clock.elapsed) == "found"
     lines = capsys.readouterr().out.splitlines()
     assert lines == ["Garmin hat zwischendurch nicht geantwortet (ConnectionError).", "Wache fertig – der Abruf startet."]
+
+
+class TooMany(Exception):
+    pass
+
+
+class AuthErr(Exception):
+    pass
+
+
+class HttpErr(Exception):
+    """Wie GarminConnectConnectionError: HTTP-Status steckt in ``response``."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.response = types.SimpleNamespace(status_code=code)
+
+
+def scripted(*answers):
+    """check(), das der Reihe nach antwortet oder die angegebene Ausnahme wirft."""
+    it = iter(answers)
+
+    def check():
+        a = next(it)
+        if isinstance(a, BaseException):
+            raise a
+        return a
+
+    return check
+
+
+def recording(clock):
+    slept = []
+
+    def sleep(s):
+        slept.append(s)
+        clock.sleep(s)
+
+    return slept, sleep
+
+
+def test_garmin_bremst_pausen_15_30_60():
+    clock = Clock(4)
+    slept, sleep = recording(clock)
+    check = scripted(TooMany(), TooMany(), TooMany(), TooMany(), True)
+    assert wache.watch(check, clock.now, sleep, clock.elapsed, too_many=TooMany, auth_error=AuthErr) == "found"
+    assert slept == [15 * 60, 30 * 60, 60 * 60, 60 * 60]
+
+
+def test_nach_einer_antwort_wieder_normal():
+    clock = Clock(6)
+    slept, sleep = recording(clock)
+    check = scripted(TooMany(), False, HttpErr(429), True)  # 429 auch ohne eigene Fehlerklasse erkannt
+    assert wache.watch(check, clock.now, sleep, clock.elapsed, interval=180, too_many=TooMany) == "found"
+    assert slept == [15 * 60, 180, 15 * 60]
+
+
+def test_pause_nicht_ueber_die_laufzeit_hinaus():
+    clock = Clock(4)
+    slept, sleep = recording(clock)
+    check = scripted(*[TooMany()] * 5)
+    assert wache.watch(check, clock.now, sleep, clock.elapsed, interval=180, budget=1000, too_many=TooMany) == "budget"
+    assert slept == [900, 180]
+
+
+def test_anmeldung_abgelehnt_beendet_die_wache(capsys):
+    for err in (AuthErr("401"), HttpErr(401)):
+        clock = Clock(7)
+        slept, sleep = recording(clock)
+        assert wache.watch(scripted(ConnectionError("weg"), err), clock.now, sleep, clock.elapsed, auth_error=AuthErr) == "auth"
+        assert slept == [wache.INTERVAL_S]
+        lines = capsys.readouterr().out.splitlines()
+        assert lines == ["Garmin hat zwischendurch nicht geantwortet (ConnectionError).", wache.END_MESSAGES["auth"]]
+        assert not any(ch.isdigit() for ch in lines[-1])
+
+
+def test_netzfehler_als_anmeldefehler_verpackt_beendet_die_wache_nicht():
+    # garminconnect verpackt Netzfehler manchmal als Anmeldefehler – das ist kein Grund aufzuhören
+    try:
+        try:
+            raise ConnectionError("weg")
+        except ConnectionError as e:
+            raise AuthErr("Failed to retrieve social profile") from e
+    except AuthErr as e:
+        wrapped = e
+    clock = Clock(5)
+    slept, sleep = recording(clock)
+    assert wache.watch(scripted(wrapped, True), clock.now, sleep, clock.elapsed, auth_error=AuthErr) == "found"
+    assert slept == [wache.INTERVAL_S]

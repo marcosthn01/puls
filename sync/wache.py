@@ -6,6 +6,8 @@ meldet ``found=true``, sobald sie da sind – dann startet der Workflow den norm
 Daten veröffentlicht und die Morgen-Benachrichtigung schickt.
 
 Meldet sich nur mit gespeicherten Tokens an (nie mit Passwort), damit Garmin keine Codes verschickt.
+Bremst Garmin (HTTP 429), pausiert die Wache länger (15, 30, dann 60 Min.). Lehnt Garmin die
+Anmeldung ab, hört sie auf – weiteres Fragen würde nur das Konto gefährden.
 Ins Log kommen keine Gesundheitswerte.
 """
 
@@ -23,18 +25,20 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from crypto_box import CryptoError, check_passphrase  # noqa: E402
-from garmin_auth import AuthProblem, connect  # noqa: E402
+from garmin_auth import AuthProblem, connect, error_class, http_status, is_outage  # noqa: E402
 from garmin_data import normalize_sleep  # noqa: E402
 
 START_MIN = 4 * 60  # ab 04:00 Uhr
 END_MIN = 12 * 60 + 30  # bis 12:30 Uhr
 INTERVAL_S = 180
 BUDGET_S = 5 * 3600 + 40 * 60  # GitHub beendet Jobs nach 6 Std. – vorher an eine neue Wache übergeben
+BRAKE_PAUSES_S = (15 * 60, 30 * 60, 60 * 60)  # Garmin bremst (429): immer länger warten
 
 END_MESSAGES = {
     "found": "Wache fertig – der Abruf startet.",
     "window": "Wache abgebrochen – Morgen-Fenster vorbei.",
     "budget": "Wache abgebrochen – eine neue Wache übernimmt.",
+    "auth": "Wache beendet – Garmin hat die Anmeldung abgelehnt. Der nächste normale Abruf prüft die Anmeldung.",
 }
 
 
@@ -59,16 +63,22 @@ def watch(
     elapsed: Callable[[], float],
     interval: float = INTERVAL_S,
     budget: float = BUDGET_S,
+    too_many: type[BaseException] | tuple[type[BaseException], ...] = (),
+    auth_error: type[BaseException] | tuple[type[BaseException], ...] = (),
 ) -> str:
     """Prüft im Abstand ``interval``, bis die Nacht da ist.
 
-    Ergebnis: ``found`` (Nacht da), ``window`` (Morgen-Fenster vorbei) oder ``budget``
-    (Laufzeit fast aufgebraucht – eine neue Wache soll übernehmen).
+    Ergebnis: ``found`` (Nacht da), ``window`` (Morgen-Fenster vorbei), ``budget``
+    (Laufzeit fast aufgebraucht – eine neue Wache soll übernehmen) oder ``auth``
+    (Garmin lehnt die Anmeldung ab – aufhören).
+
+    Bremst Garmin (``too_many`` oder HTTP 429), wartet die Wache 15, 30, dann 60 Min.
 
     Ins Log kommt nur das Ende („fertig“/„abgebrochen“), keine einzelnen Prüfungen: deren Anzahl
     und Uhrzeit würden im öffentlichen Log verraten, wann du aufgewacht bist.
     """
     problems: set[str] = set()
+    braked = 0  # wie oft Garmin nacheinander gebremst hat
     while True:
         if not in_window(now()):
             result = "window"
@@ -76,13 +86,26 @@ def watch(
         if elapsed() > budget:
             result = "budget"
             break
+        pause = interval
         try:
             if check():
                 result = "found"
                 break
+            braked = 0
         except Exception as e:  # Netzwerk, Garmin kurz weg: einfach weiter warten
+            code = http_status(e)
+            if (isinstance(e, auth_error) or code == 401) and not is_outage(e):
+                result = "auth"  # weiter fragen würde nur das Konto gefährden
+                break
             problems.add(type(e).__name__)
-        sleep(interval)
+            if isinstance(e, too_many) or code == 429:
+                pause = BRAKE_PAUSES_S[min(braked, len(BRAKE_PAUSES_S) - 1)]
+                braked += 1
+                # nicht über die Laufzeit hinaus schlafen (GitHub würde den Job hart beenden)
+                pause = min(pause, max(interval, budget - elapsed()))
+            else:
+                braked = 0
+        sleep(pause)
     if problems:
         log(f"Garmin hat zwischendurch nicht geantwortet ({', '.join(sorted(problems))}).")
     log(END_MESSAGES[result])
@@ -125,12 +148,12 @@ def main(argv: list[str] | None = None) -> int:
             password=None,
             secret_tokens=os.environ.get("GARMIN_TOKENS") or None,
             mfa_code=None,
-            manual_run=False,
             errors=garminconnect,
+            allow_login=False,
             log=log,
         )
     except AuthProblem as e:
-        log(f"Wache: keine Anmeldung möglich ({e}). Der nächste normale Abruf meldet sich neu an.")
+        log(f"Wache: keine Anmeldung möglich ({e}). Der nächste normale Abruf prüft die Anmeldung.")
         return 0
 
     def check() -> bool:
@@ -138,7 +161,14 @@ def main(argv: list[str] | None = None) -> int:
         return night_ready(api.get_sleep_data(today.isoformat()), today, tz)
 
     t0 = time.monotonic()
-    result = watch(check, clock, time.sleep, lambda: time.monotonic() - t0)
+    result = watch(
+        check,
+        clock,
+        time.sleep,
+        lambda: time.monotonic() - t0,
+        too_many=error_class(garminconnect, "GarminConnectTooManyRequestsError"),
+        auth_error=error_class(garminconnect, "GarminConnectAuthenticationError"),
+    )
     set_output("found", "true" if result == "found" else "false")
     set_output("again", "true" if result == "budget" else "false")
     return 0

@@ -235,3 +235,18 @@ def test_pruefung_der_logzeilen_erkennt_alte_fehler():
     ]
     for line in alt_js:
         assert any(JS_BAD.search(x.strip()) for x in placeholders(line, js=True)), line
+
+
+def test_sync_wartet_auf_tests_und_veroeffentlicht_nur_gespeicherte_daten():
+    job = load(WORKFLOW_DIR / "sync.yml")["jobs"]["sync"]
+    assert set(job["needs"]) == {"plan", "tests"}
+    cond = job["if"]
+    assert "!cancelled()" in cond and "needs.tests.result != 'failure'" in cond
+    assert "needs.plan.outputs.sync == 'true'" in cond  # geplante Läufe weiter nur mit Anlass
+    publish = "steps.sync.outputs.publish == 'true'"
+    named = {str(s.get("name") or s.get("uses")): s for s in job["steps"]}
+    upload = next(s for k, s in named.items() if k.startswith("actions/upload-pages-artifact@"))
+    for step in (named["Seite bauen"], upload, named["Veröffentlichen"]):
+        assert publish in str(step.get("if")), step
+    # Die weiteren Veröffentlichungs-Versuche hängen am ersten (übersprungen = kein Versuch)
+    assert "steps.deploy1.outcome == 'failure'" in str(named["Veröffentlichen (2. Versuch)"].get("if"))

@@ -3,9 +3,16 @@
 Ablauf:
 1. Gespeicherte Tokens aus dem Zwischenspeicher (verschlüsselt) → kein Login nötig.
 2. Optional: Tokens aus dem Secret GARMIN_TOKENS.
-3. Login mit GARMIN_EMAIL + GARMIN_PASSWORD.
-   Verlangt Garmin einen Code, wird der halbe Login verschlüsselt gemerkt. Du startest den
-   Workflow dann noch einmal mit dem Code (in der App oder auf GitHub) und er wird fertig.
+3. Login mit GARMIN_EMAIL + GARMIN_PASSWORD – nur, wenn du es ausdrücklich willst
+   (Eingabe ``source=login`` oder allererster Lauf). Verlangt Garmin einen Code, wird der halbe
+   Login verschlüsselt gemerkt. Du startest den Workflow dann noch einmal mit dem Code (in der App
+   oder auf GitHub) und er wird fertig.
+
+Schutz vor einer Kontosperre bei Garmin:
+- Wartet ein halber Login (jünger als 30 Min.) auf den Code, gibt es keinen neuen Passwort-Login.
+- Nach einem abgelehnten Passwort-Login pausiert Puls weitere Versuche 6 Std. (``LOGIN_BLOCK_H``).
+- Ist Garmin nur nicht erreichbar (Netz, Serverfehler), gilt die Anmeldung nicht als abgelaufen
+  (``GarminUnavailable``) – dann kein Passwort-Login und keine Sperrzeit.
 
 Garmin erneuert die Tokens regelmäßig. Deshalb werden sie am Ende jedes Laufs wieder
 gespeichert (``save_tokens``).
@@ -24,14 +31,65 @@ TOKEN_FILE = "garmin_tokens.enc.json"
 PENDING_FILE = "garmin_mfa_pending.enc.json"
 MFA_FLAG = "garmin_needs_mfa"
 PENDING_MAX_AGE_S = 30 * 60
+LOGIN_BLOCK_H = 6  # so lange nach einem abgelehnten Passwort-Login keinen neuen versuchen
 
 
 class AuthProblem(Exception):
-    """Anmeldung nicht möglich – die Nachricht erklärt, was zu tun ist."""
+    """Anmeldung nicht möglich – die Nachricht erklärt, was zu tun ist.
+
+    ``block``: Garmin hat einen Passwort-Login abgelehnt → Sperrzeit setzen.
+    """
+
+    def __init__(self, message: str, *, block: bool = False):
+        super().__init__(message)
+        self.block = block
 
 
 class MfaRequired(AuthProblem):
     pass
+
+
+class GarminUnavailable(AuthProblem):
+    """Garmin ist gerade nicht erreichbar oder bremst – die gespeicherte Anmeldung wurde nicht abgelehnt."""
+
+
+class _NeverRaised(Exception):
+    """Platzhalter, falls die Garmin-Bibliothek eine Fehlerklasse umbenennt."""
+
+
+def error_class(errors: Any, name: str) -> type[BaseException]:
+    """Fehlerklasse aus ``garminconnect`` holen – fehlt sie, eine, die nie geworfen wird."""
+    cls = getattr(errors, name, None)
+    return cls if isinstance(cls, type) and issubclass(cls, BaseException) else _NeverRaised
+
+
+def http_status(e: BaseException) -> int | None:
+    """HTTP-Status einer Garmin-Fehlermeldung, falls die Bibliothek ihn mitgibt (``response.status_code``)."""
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    return code if isinstance(code, int) else None
+
+
+def is_outage(e: BaseException) -> bool:
+    """Nur ein Ausfall (Netz, Zeitüberschreitung, Serverfehler 5xx) und keine abgelehnte Anmeldung?
+
+    garminconnect verpackt solche Fehler oft als Anmeldefehler, daher wird die Kette der Ursachen
+    (``raise … from``) durchgesehen. Ein HTTP-Status unter 500 irgendwo heißt: Garmin hat geantwortet
+    und abgelehnt. Im Zweifel: kein Ausfall (dann gilt wie bisher die Anmeldung als ungültig).
+    """
+    outage = False
+    cur: BaseException | None = e
+    for _ in range(8):  # Kette begrenzen (Ursachen können sich im Kreis verweisen)
+        if cur is None:
+            break
+        code = http_status(cur)
+        if code is not None:
+            if code < 500:
+                return False
+            outage = True
+        elif isinstance(cur, OSError):  # auch requests.ConnectionError/Timeout
+            outage = True
+        cur = cur.__cause__ or cur.__context__
+    return outage
 
 
 def _read_enc(path: Path, passphrase: str) -> Any:
@@ -65,16 +123,18 @@ def connect(
     password: str | None,
     secret_tokens: str | None,
     mfa_code: str | None,
-    manual_run: bool,
     errors: Any,
+    allow_login: bool = False,
+    login_blocked: bool = False,
     log: Callable[[str], None] = print,
 ) -> Any:
     """Gibt eine angemeldete Garmin-Instanz zurück oder wirft ``AuthProblem``.
 
     ``errors`` ist das Modul ``garminconnect`` (für die Fehlerklassen), damit die Tests
-    eine Attrappe einsetzen können.
+    eine Attrappe einsetzen können. ``allow_login``: Passwort-Login erlaubt (ausdrücklich
+    gewünscht). ``login_blocked``: Sperrzeit nach einem abgelehnten Login läuft noch.
     """
-    too_many = errors.GarminConnectTooManyRequestsError
+    too_many = error_class(errors, "GarminConnectTooManyRequestsError")
     pending_path = cache_dir / PENDING_FILE
     flag_path = cache_dir / MFA_FLAG
 
@@ -83,19 +143,23 @@ def connect(
         pending = _read_enc(pending_path, passphrase)
         if not pending:
             raise AuthProblem(
-                "Es wartet kein Garmin-Login auf einen Code. Starte den Sync einmal ohne Code; "
-                "Garmin schickt dir dann einen neuen."
+                "Es wartet kein Garmin-Login auf einen Code. Melde dich neu an (GitHub → Actions → "
+                "Run workflow, im Feld „source“: login) – Garmin schickt dir dann einen neuen."
             )
         if time.time() - pending.get("ts", 0) > PENDING_MAX_AGE_S:
             pending_path.unlink(missing_ok=True)
             raise AuthProblem(
-                "Der Garmin-Code ist abgelaufen (älter als 30 Min.). Starte den Sync ohne Code neu."
+                "Der Garmin-Code ist abgelaufen (älter als 30 Min.). Melde dich neu an "
+                "(GitHub → Actions → Run workflow, im Feld „source“: login) – Garmin schickt dann einen neuen Code."
             )
         api = garmin_cls(email, password, return_on_mfa=True)
         try:
             api.resume_login(pending["state"], mfa_code.strip())
         except too_many:
-            raise AuthProblem("Garmin blockt gerade zu viele Login-Versuche. Warte 30 Minuten.")
+            raise AuthProblem(
+                f"Garmin blockt gerade zu viele Login-Versuche. Puls pausiert neue Logins {LOGIN_BLOCK_H} Std.",
+                block=True,
+            )
         except Exception as e:
             raise AuthProblem(f"Der Garmin-Code wurde nicht akzeptiert ({type(e).__name__}).") from e
         pending_path.unlink(missing_ok=True)
@@ -107,6 +171,7 @@ def connect(
     # 2) Gespeicherte Tokens
     cached = _read_enc(cache_dir / TOKEN_FILE, passphrase)
     sources = [("Zwischenspeicher", (cached or {}).get("tokens")), ("Secret GARMIN_TOKENS", secret_tokens)]
+    outages = 0
     for label, tokens in sources:
         if not tokens:
             continue
@@ -117,29 +182,61 @@ def connect(
             log(f"Garmin: angemeldet über {label}.")
             return api
         except too_many:
-            raise AuthProblem("Garmin blockt gerade zu viele Anfragen. Der nächste Lauf versucht es wieder.")
+            raise GarminUnavailable("Garmin bremst gerade (zu viele Anfragen). Der nächste Lauf versucht es wieder.")
         except Exception as e:
-            log(f"Garmin: {label} nicht mehr gültig ({type(e).__name__}).")
+            if is_outage(e):  # Garmin nicht erreichbar – die Tokens können noch gültig sein
+                outages += 1
+                log(f"Garmin: nicht erreichbar ({type(e).__name__}).")
+            else:
+                log(f"Garmin: {label} nicht mehr gültig ({type(e).__name__}).")
+    unreachable = outages > 0  # ein Ausfall reicht: die zweite Quelle (Secret) ist oft nur veraltet
 
     # 3) Login mit E-Mail und Passwort
+    # Wartet noch ein halber Login auf den Code: kein neuer Login (der schickt nur einen neuen Code)
+    pending = _read_enc(pending_path, passphrase)
+    if pending and time.time() - pending.get("ts", 0) <= PENDING_MAX_AGE_S:
+        raise MfaRequired(
+            "Garmin wartet noch auf deinen Bestätigungscode (gilt 30 Min.). Gib ihn in der App ein "
+            "oder starte den Sync mit dem Code – ein neuer Login würde nur einen neuen Code auslösen."
+        )
+    if unreachable and not allow_login:
+        # Kein Grund für einen neuen Login: Garmin war nur nicht erreichbar
+        raise GarminUnavailable(
+            "Garmin ist gerade nicht erreichbar. Die gespeicherte Anmeldung bleibt – der nächste Lauf versucht es wieder."
+        )
     if not email or not password:
         raise AuthProblem(
             "Keine gültige Garmin-Anmeldung. Lege die Secrets GARMIN_EMAIL und GARMIN_PASSWORD an."
         )
-    if flag_path.exists() and not manual_run:
+    if login_blocked:
         raise AuthProblem(
-            "Garmin verlangt einen Bestätigungscode. Starte den Sync einmal von Hand "
-            "(App → Einstellungen → 'Jetzt synchronisieren' oder GitHub → Actions → Run workflow)."
+            f"Garmin-Login pausiert: Nach einem abgelehnten Login wartet Puls {LOGIN_BLOCK_H} Std., "
+            "damit Garmin dein Konto nicht sperrt. Danach klappt „Neu anmelden“ wieder."
+        )
+    if not allow_login:
+        why = "Garmin verlangt einen Bestätigungscode." if flag_path.exists() else "Die Garmin-Anmeldung ist abgelaufen."
+        raise AuthProblem(
+            f"{why} Melde dich neu an: GitHub → Actions → Puls Sync → Run workflow, "
+            "im Feld „source“: login. (Automatische Läufe melden sich nie mit Passwort an.)"
         )
 
     api = garmin_cls(email, password, return_on_mfa=True)
     try:
         status, state = api.login()
     except too_many:
-        raise AuthProblem("Garmin blockt gerade zu viele Login-Versuche. Warte 30 Minuten.")
-    except Exception as e:
         raise AuthProblem(
-            f"Garmin-Login fehlgeschlagen ({type(e).__name__}). Stimmen E-Mail und Passwort?"
+            f"Garmin blockt gerade zu viele Login-Versuche. Puls pausiert neue Logins {LOGIN_BLOCK_H} Std.",
+            block=True,
+        )
+    except Exception as e:
+        if is_outage(e):  # Netz oder Serverfehler: kein abgelehnter Login, daher keine Sperrzeit
+            raise GarminUnavailable(
+                f"Garmin ist gerade nicht erreichbar ({type(e).__name__}). Versuch die Anmeldung später noch einmal."
+            ) from e
+        raise AuthProblem(
+            f"Garmin-Login fehlgeschlagen ({type(e).__name__}). Stimmen E-Mail und Passwort? "
+            f"Puls versucht es frühestens in {LOGIN_BLOCK_H} Std. wieder.",
+            block=True,
         ) from e
 
     if status == "needs_mfa":
