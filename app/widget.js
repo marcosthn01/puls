@@ -456,8 +456,7 @@ function render(d, env) {
   const stepsDone = d.steps != null && d.stepGoal ? d.steps >= d.stepGoal : false;
   tile('figure.walk', C.strain, 'SCHRITTE', dots(d.steps), '', d.stepGoal ? `Ziel ${dots(d.stepGoal)}` : '', stepsDone ? C.green : C.dim, 'tab=belastung');
   tiles.addSpacer(6);
-  if (d.bb != null) tile('bolt.fill', C.yellow, 'BATTERY', String(d.bb), '', d.stress != null ? `Stress ${d.stress}` : '', C.dim, 'tab=heute');
-  else tile('moon.fill', C.sleep, 'BEDARF', hm(d.needMin), 'h', 'Schlaf heute Nacht', C.dim, 'tab=schlaf');
+  tile('moon.fill', C.sleep, 'BEDARF', hm(d.needMin), 'h', 'Schlaf heute Nacht', C.dim, 'tab=schlaf');
   w.addSpacer(tight ? 6 : 8);
 
   planRow(w, tight ? 42 : 46, { bed: true });

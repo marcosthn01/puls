@@ -101,7 +101,8 @@ def test_normalize_sleep():
     day = dt.date(2026, 11, 8)
     s = gd.normalize_sleep(sleep_payload(day), day, TZ, keep_levels=True)
     assert s["bed"] == -48 and s["wake"] == 418
-    assert s["dur"] == 26100 and s["deep"] == 5000 and s["score"] == 82
+    assert s["dur"] == 26100 and s["deep"] == 5000 and s["awakeCount"] == 2 and s["awake"] == 1860
+    assert "score" not in s and "bb" not in s  # Garmins Schlaf-Score und Body Battery nicht
     assert s["hrv"] == 48.0 and s["rhr"] == 51
     assert s["resp"] in (14.2, 14.3)
     assert s["need"] == 480
@@ -118,13 +119,14 @@ def test_normalize_sleep_without_levels_and_empty():
 def test_normalize_hrv():
     raw = {"hrvSummary": {"lastNightAvg": 47, "weeklyAvg": 50, "status": "BALANCED", "lastNight5MinHigh": 70,
                           "baseline": {"balancedLow": 44, "balancedUpper": 58}}}
-    assert gd.normalize_hrv(raw) == {"avg": 47.0, "weekly": 50.0, "peak": 70.0, "status": "BALANCED", "low": 44.0, "high": 58.0}
+    # nur Messwerte: Garmins Status und Normalband bleiben weg
+    assert gd.normalize_hrv(raw) == {"avg": 47.0, "weekly": 50.0, "peak": 70.0}
     assert gd.normalize_hrv({"hrvSummary": {}}) is None
 
 
 def test_normalize_stats_drops_negative_stress():
     s = gd.normalize_stats({"totalSteps": 8123, "averageStressLevel": -1, "restingHeartRate": 53, "bodyBatteryHighestValue": 88})
-    assert s == {"steps": 8123, "rhr": 53, "bbHigh": 88}
+    assert s == {"steps": 8123, "rhr": 53}
 
 
 def test_normalize_heart_histogram_and_series():
@@ -145,9 +147,9 @@ def test_normalize_stress():
         "bodyBatteryValuesArray": [[t0, "MEASURED", 70, 3.0], [t0 + 600_000, "MEASURED", 66, 3.0]],
     }
     s = gd.normalize_stress(raw, day, TZ)
-    assert s["stress"] == [[540, 40], [550, 80]]
-    assert s["bb"] == [[540, 70], [550, 66]]
+    assert s == {"stress": [[540, 40], [550, 80]]}  # Body Battery bleibt weg
     assert gd.normalize_stress({}, day, TZ) is None
+    assert gd.normalize_stress({"bodyBatteryValuesArray": raw["bodyBatteryValuesArray"]}, day, TZ) is None
 
 
 def test_normalize_activity():
@@ -156,7 +158,8 @@ def test_normalize_activity():
            "averageHR": 150, "maxHR": 171, "activityTrainingLoad": 120.6, "aerobicTrainingEffect": 3.4,
            "hrTimeInZone_1": 60, "hrTimeInZone_2": 600, "hrTimeInZone_3": 2000}
     date, act = gd.normalize_activity(raw)
-    assert date == "2026-11-08" and act["start"] == "18:00" and act["dur"] == 3600 and act["load"] == 121
+    assert date == "2026-11-08" and act["start"] == "18:00" and act["dur"] == 3600 and act["avgHr"] == 150
+    assert not {"load", "te", "ate"} & set(act)  # Trainingslast und -effekt rechnet Puls selbst
     assert act["zones"] == [60, 600, 2000, None, None]
 
 
@@ -337,7 +340,7 @@ def test_first_run_backfills_and_reuses_tokens(tmp_path):
     assert store["profile"] == {"sex": "male", "birthYear": 1992, "weight": 82.4, "height": 183}
     assert store["days"]["2026-11-09"]["acts"][0]["type"] == "running"
     assert "levels" in store["days"]["2026-11-09"]["sleep"]
-    assert store["days"]["2026-11-09"]["stressDay"] == {"stress": [[600, 25]], "bb": [[600, 80]]}
+    assert store["days"]["2026-11-09"]["stressDay"] == {"stress": [[600, 25]]}
     assert store["status"]["auth"] == "ok"
     first_salt = json.loads((tmp_path / "site" / "data.enc.json").read_text())["salt"]
 
@@ -1219,3 +1222,130 @@ def test_push_backup_and_subscription_ack_survive_later_runs(tmp_path, monkeypat
     assert run(tmp_path, expired, now=NOW + dt.timedelta(hours=3)) == 1
     st = read_store(tmp_path)
     assert st["status"]["auth"] == "error" and st["push"] == backup and st["status"]["ack"]["subHash"] == "cccc3333dddd4444"
+
+
+# ---------------------------------------------------------------- Garmin-Bewertungen bleiben draußen
+
+GARMIN_SCORE_KEYS = {"te", "ate", "load", "vo2max", "lthr"}
+
+
+def garmin_scores_in(obj, path=""):
+    """Alle Schlüssel, die nach einer Garmin-Bewertung aussehen (Score, Body Battery, Readiness,
+    Trainingseffekt/-last, VO₂max, Laktatschwelle, HRV-Status/-Band)."""
+    found = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            key = str(k)
+            low = key.lower()
+            here = f"{path}.{key}"
+            if (
+                key in GARMIN_SCORE_KEYS
+                or key.startswith("bb")
+                or any(w in low for w in ("score", "readiness", "battery", "vo2"))
+                or (path.endswith("hrv") and key in ("status", "low", "high"))
+            ):
+                found.append(here)
+            found += garmin_scores_in(v, here)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            found += garmin_scores_in(v, f"{path}[{i}]")
+    return found
+
+
+def test_guard_normalize_keeps_no_garmin_scores():
+    """Von Garmin nur Messwerte: keine Bewertung kommt in den Speicher, egal was Garmin mitliefert."""
+    day = dt.date(2026, 11, 8)
+    t0 = ms(2026, 11, 8, 9, 0)
+    sleep = sleep_payload(day)
+    hrv = {"hrvSummary": {"lastNightAvg": 47, "weeklyAvg": 50, "status": "BALANCED", "lastNight5MinHigh": 70,
+                          "baseline": {"balancedLow": 44, "balancedUpper": 58, "lowUpper": 40}}}
+    stats = {"totalSteps": 8123, "restingHeartRate": 53, "averageStressLevel": 30, "bodyBatteryHighestValue": 88,
+             "bodyBatteryLowestValue": 20, "bodyBatteryMostRecentValue": 60, "bodyBatteryAtWakeTime": 80,
+             "bodyBatteryChargedValue": 55, "bodyBatteryDrainedValue": 40}
+    stress = {"stressValuesArray": [[t0, 30]], "bodyBatteryValuesArray": [[t0, "MEASURED", 70, 3.0]]}
+    act = {"activityId": 1, "startTimeLocal": "2026-11-08 18:00:05", "activityType": {"typeKey": "running"},
+           "duration": 3600, "averageHR": 150, "activityTrainingLoad": 120.6, "aerobicTrainingEffect": 3.4,
+           "anaerobicTrainingEffect": 1.2}
+    profile = {"userData": {"gender": "MALE", "birthDate": "1992-04-01", "weight": 82400.0, "height": 183.0,
+                            "vo2MaxRunning": 52, "lactateThresholdHeartRate": 168}}
+    parts = {
+        "sleep": gd.normalize_sleep(sleep, day, TZ, keep_levels=True),
+        "hrv": gd.normalize_hrv(hrv),
+        "stats": gd.normalize_stats(stats),
+        "stressDay": gd.normalize_stress(stress, day, TZ),
+        "act": gd.normalize_activity(act)[1],
+        "profile": gd.normalize_profile(profile),
+        "day": gd.build_day(day=day, tz=TZ, detail=True, sleep=sleep, hrv=hrv, stats=stats, heart=heart_payload(day)),
+    }
+    for name, value in parts.items():
+        assert value, name  # Messwerte sind da …
+        assert garmin_scores_in(value, name) == [], name  # … Bewertungen nicht
+    assert parts["sleep"]["awakeCount"] == 2 and parts["hrv"]["avg"] == 47.0 and parts["stats"]["steps"] == 8123
+    assert parts["profile"] == {"sex": "male", "birthYear": 1992, "weight": 82.4, "height": 183}
+    # Die Prüfung selbst greift
+    assert garmin_scores_in({"hrv": {"status": "BALANCED"}, "sleep": {"score": 1, "garminScore": 2}, "stats": {"bbHigh": 1}})
+
+
+def test_drop_garmin_scores_cleans_old_data():
+    store = {
+        "profile": {"sex": "male", "vo2max": 52, "lthr": 168, "weight": 80.0},
+        "days": {
+            "2026-11-01": {
+                "sleep": {"dur": 26000, "score": 80, "bb": 50, "awakeCount": 2},
+                "hrv": {"avg": 47.0, "status": "BALANCED", "low": 44.0, "high": 58.0},
+                "stats": {"steps": 9000, "bbHigh": 90, "bbLow": 20},
+                "stressDay": {"stress": [[600, 25]], "bb": [[600, 80]]},
+                "acts": [{"id": 1, "dur": 3600, "load": 120, "te": 3.4, "ate": 1.2}, "kaputt"],
+            },
+            "2026-11-02": {"stressDay": {"bb": [[600, 80]]}, "stats": {"bbNow": 60}, "hr": {"rhr": 50}},
+            "2026-11-03": {"sleep": {"dur": 26000}, "pad": {"total": 100}},
+            "2026-11-04": "kaputt",
+        },
+    }
+    assert puls_sync.drop_garmin_scores(store) == 2
+    d1 = store["days"]["2026-11-01"]
+    assert d1["sleep"] == {"dur": 26000, "awakeCount": 2} and d1["hrv"] == {"avg": 47.0}
+    assert d1["stats"] == {"steps": 9000} and d1["stressDay"] == {"stress": [[600, 25]]}
+    assert d1["acts"] == [{"id": 1, "dur": 3600}, "kaputt"]
+    assert store["days"]["2026-11-02"] == {"hr": {"rhr": 50}}  # leere Teile fallen weg
+    assert store["days"]["2026-11-03"] == {"sleep": {"dur": 26000}, "pad": {"total": 100}}
+    assert store["profile"] == {"sex": "male", "weight": 80.0}
+    assert garmin_scores_in(store) == []
+    assert puls_sync.drop_garmin_scores(store) == 0  # nichts mehr zu tun
+
+
+def test_sync_removes_old_garmin_scores_once(tmp_path, capsys):
+    """Ältere Daten mit Garmin-Bewertungen: der nächste Abruf entfernt sie einmalig – Messwerte bleiben."""
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    cache = tmp_path / "cache" / "data.enc.json"
+    box = json.loads(cache.read_text())
+    store = crypto_box.decrypt_json(box, PASS)
+    assert store["cleanV"] == puls_sync.CLEAN_VERSION and garmin_scores_in(store) == []
+    # so sah der Speicher früher aus
+    del store["cleanV"]
+    store["profile"].update({"vo2max": 52, "lthr": 168})
+    for key in ("2026-11-05", "2026-11-09"):
+        day = store["days"][key]
+        day["sleep"].update({"score": 82, "bb": 55})
+        day["hrv"].update({"status": "BALANCED", "low": 44.0, "high": 58.0})
+        day["stats"].update({"bbHigh": 90, "bbLow": 20})
+        day.setdefault("stressDay", {})["bb"] = [[600, 80]]
+        for act in day.get("acts") or []:
+            act.update({"load": 121, "te": 3.4})
+    store["days"]["2026-11-05"]["acts"] = [{"id": 5, "start": "18:00", "dur": 3600, "avgHr": 140, "load": 99, "ate": 1.0}]
+    before = copy.deepcopy(store["days"]["2026-11-05"])
+    cache.write_text(json.dumps(crypto_box.encrypt_json(store, PASS, salt=crypto_box.box_salt(box))))
+    capsys.readouterr()
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=1)) == 0
+    st = read_store(tmp_path)
+    assert garmin_scores_in(st) == [] and st["cleanV"] == puls_sync.CLEAN_VERSION
+    old = st["days"]["2026-11-05"]  # nicht neu geholt: nur die Bewertungen sind weg
+    assert old["sleep"]["dur"] == before["sleep"]["dur"] and old["hrv"]["avg"] == before["hrv"]["avg"]
+    assert old["stats"]["steps"] == before["stats"]["steps"] and old["stressDay"]["stress"] == before["stressDay"]["stress"]
+    assert st["profile"] == {"sex": "male", "birthYear": 1992, "weight": 82.4, "height": 183}
+    out = capsys.readouterr().out
+    assert "Garmin-Bewertungen aus 2 Tag(en) entfernt" in out
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", out)
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=2)) == 0
+    assert "Garmin-Bewertungen" not in capsys.readouterr().out  # nur einmal

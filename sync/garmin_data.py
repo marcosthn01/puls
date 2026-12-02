@@ -1,7 +1,11 @@
 """Verdichtet die Garmin-Antworten auf das, was die App braucht.
 
-Alle Funktionen hier sind rein (kein Netzwerk) und werden in tests/test_garmin_data.py
+Alle Funktionen hier sind rein (kein Netzwerk) und werden in tests/test_sync.py
 mit Beispielantworten geprüft. Fehlt ein Feld, wird es einfach weggelassen.
+
+Von Garmin kommen nur Messwerte. Garmins eigene Bewertungen (Schlaf-Score, Body Battery,
+HRV-Status und -Band, Trainingseffekt und -last, VO₂max, Laktatschwelle) speichert Puls
+bewusst nicht – jede Bewertung rechnet Puls selbst.
 
 Zeitangaben für den Schlaf sind Minuten relativ zu Mitternacht des Aufwachtags:
 -48 = 23:12 am Vorabend, 418 = 06:58.
@@ -107,21 +111,15 @@ def normalize_sleep(
         if v is not None:
             out[key] = int(v)
 
-    scores = dto.get("sleepScores") or {}
-    overall = scores.get("overall") if isinstance(scores, dict) else None
-    if isinstance(overall, dict):
-        out["score"] = rnd(overall.get("value"), 0)
-
     out["awakeCount"] = rnd(dto.get("awakeCount"), 0)
     out["stress"] = rnd(dto.get("avgSleepStress"))
     out["resp"] = rnd(dto.get("averageRespirationValue"))
     out["spo2"] = rnd(dto.get("averageSpO2Value") or dto.get("avgSpO2"))
     out["rhr"] = rnd(raw.get("restingHeartRate"), 0)
     out["hrv"] = rnd(raw.get("avgOvernightHrv") or dto.get("avgSleepHRV"))
-    out["bb"] = rnd(raw.get("bodyBatteryChange"), 0)
     out["skinTemp"] = _find_skin_temp(dto, raw)
 
-    need = dto.get("sleepNeed")
+    need = dto.get("sleepNeed")  # bleibt vorerst (eigener Schlafbedarf folgt)
     if isinstance(need, dict):
         out["need"] = rnd(need.get("baseline"), 0)
         out["needActual"] = rnd(need.get("actual"), 0)
@@ -151,15 +149,12 @@ def normalize_hrv(raw: dict[str, Any] | None) -> dict[str, Any] | None:
     avg = num(summary.get("lastNightAvg"))
     if not avg:
         return None
-    baseline = summary.get("baseline") or {}
+    # Nur Messwerte – Garmins HRV-Status und Normalband nicht (Puls lernt die eigene Basis)
     return compact(
         {
             "avg": rnd(avg),
             "weekly": rnd(summary.get("weeklyAvg")),
             "peak": rnd(summary.get("lastNight5MinHigh")),
-            "status": summary.get("status") if isinstance(summary.get("status"), str) else None,
-            "low": rnd(baseline.get("balancedLow")),
-            "high": rnd(baseline.get("balancedUpper")),
         }
     )
 
@@ -179,12 +174,6 @@ STATS_FIELDS = {
     "stressMed": ("mediumStressDuration", 0),
     "stressLow": ("lowStressDuration", 0),
     "stressRest": ("restStressDuration", 0),
-    "bbHigh": ("bodyBatteryHighestValue", 0),
-    "bbLow": ("bodyBatteryLowestValue", 0),
-    "bbNow": ("bodyBatteryMostRecentValue", 0),
-    "bbWake": ("bodyBatteryAtWakeTime", 0),
-    "bbCharged": ("bodyBatteryChargedValue", 0),
-    "bbDrained": ("bodyBatteryDrainedValue", 0),
     "rhr": ("restingHeartRate", 0),
     "hrMin": ("minHeartRate", 0),
     "hrMax": ("maxHeartRate", 0),
@@ -268,7 +257,9 @@ def _bucket_series(points: list[tuple[float, float]], day: dt.date, tz: ZoneInfo
 
 
 def normalize_stress(raw: dict[str, Any] | None, day: dt.date, tz: ZoneInfo) -> dict[str, Any] | None:
-    """Stress (0–100) und Body Battery (0–100) im Tagesverlauf, als 10-Minuten-Werte."""
+    """Stress (0–100, von der Uhr aus der HRV gemessen) im Tagesverlauf, als 10-Minuten-Werte.
+
+    Body Battery ist eine Garmin-Bewertung und bleibt weg."""
     if not isinstance(raw, dict):
         return None
     stress = []
@@ -277,14 +268,7 @@ def normalize_stress(raw: dict[str, Any] | None, day: dt.date, tz: ZoneInfo) -> 
             ts, val = num(item[0]), num(item[1])
             if ts and val is not None and 0 <= val <= 100:  # -1/-2 = nicht messbar
                 stress.append((float(ts), float(val)))
-    battery = []
-    for item in raw.get("bodyBatteryValuesArray") or []:
-        if isinstance(item, (list, tuple)) and len(item) >= 2:
-            ts = num(item[0])
-            level = num(item[2]) if len(item) >= 3 and num(item[2]) is not None else num(item[1])
-            if ts and level is not None and 0 <= level <= 100:
-                battery.append((float(ts), float(level)))
-    return compact({"stress": _bucket_series(stress, day, tz), "bb": _bucket_series(battery, day, tz)}) or None
+    return compact({"stress": _bucket_series(stress, day, tz)}) or None
 
 
 def normalize_steps(raw: Any, day: dt.date, tz: ZoneInfo) -> list[int] | None:
@@ -377,9 +361,6 @@ def normalize_activity(raw: dict[str, Any]) -> tuple[str, dict[str, Any]] | None
             "lengths": rnd(raw.get("activeLengths"), 0),
             "swolf": rnd(raw.get("avgSwolf"), 0),
             "resp": rnd(raw.get("avgRespirationRate")),
-            "load": rnd(raw.get("activityTrainingLoad"), 0),
-            "te": rnd(raw.get("aerobicTrainingEffect")),
-            "ate": rnd(raw.get("anaerobicTrainingEffect")),
             "zones": zones if any(z for z in zones) else None,
         }
     )
@@ -411,10 +392,8 @@ def normalize_profile(raw: dict[str, Any] | None) -> dict[str, Any]:
         {
             "sex": {"MALE": "male", "FEMALE": "female"}.get(gender) if isinstance(gender, str) else None,
             "birthYear": birth_year,
-            "vo2max": rnd(user.get("vo2MaxRunning"), 0),
             "weight": _weight_kg(user.get("weight")),
             "height": rnd(user.get("height"), 0) if (num(user.get("height")) or 0) > 100 else None,
-            "lthr": rnd(user.get("lactateThresholdHeartRate"), 0),
             "sleepTime": rnd(sleep.get("sleepTime"), 0),
             "wakeTime": rnd(sleep.get("wakeTime"), 0),
         }

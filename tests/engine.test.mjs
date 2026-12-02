@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { decryptBox, isBox, openBox } from '../app/crypto.js';
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
+import { GARMIN_SCORE_TEXT, garminScoresIn, withLegacyScores } from './garmin_guard.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const NOW = new Date('2026-11-09T21:00:00');
@@ -101,11 +102,20 @@ test('Tag ohne Schlafdaten: keine Recovery, Coach erklärt warum', () => {
   assert.ok(d.strain != null);
 });
 
-test('Wenige Tage: Kalibrierung mit Garmins HRV-Normalbereich', () => {
-  const keys = Object.keys(store.days).sort().slice(0, 3);
-  const small = { ...store, days: Object.fromEntries(keys.map((k) => [k, store.days[k]])) };
+test('Wenige Tage: HRV lernt noch (kein Garmin-Normalband), Recovery nur aus Schlaf', () => {
+  const keys = Object.keys(store.days).sort().slice(0, 7);
+  // auch wenn ältere Daten noch Garmins HRV-Band enthalten: Puls nutzt es nicht
+  const small = { ...store, days: Object.fromEntries(keys.map((k) => [k, { ...store.days[k], hrv: { ...store.days[k].hrv, low: 49, high: 66, status: 'BALANCED' } }])) };
   const m = E.analyze(small, {});
-  assert.equal(m.days[0].base.hrv.src, 'garmin');
+  for (const d of m.days.slice(0, 5)) {
+    assert.equal(d.base.hrv, null);
+    assert.ok(!d.comps.some((c) => c.key === 'hrv'));
+    assert.ok(d.recovery != null && d.recoveryPartial);
+  }
+  assert.match(E.coachContext(m, {}, 2), /HRV \d+ ms zählt noch nicht: Puls lernt die eigene Basis \(2 von 5 Nächten\)/);
+  assert.equal(m.days[5].base.hrv.src, 'own'); // ab 5 eigenen Nächten zählt die HRV
+  assert.doesNotMatch(E.coachContext(m, {}, 5), /zählt noch nicht/);
+  assert.ok(m.days[5].comps.some((c) => c.key === 'hrv') && !m.days[5].recoveryPartial);
   assert.ok(m.days[0].base.calibrating);
   assert.equal(m.influences.ready, false);
 });
@@ -375,7 +385,7 @@ test('sanitizeStore: fremde Schlüssel, Zukunft, kaputte Tage und Listen fallen 
   assert.deepEqual(c.days[d].sleep.levels, [[0, 30, 1], [30, 60, 3]]);
   assert.deepEqual(c.days[d].hr.series, [[0, 60]]);
   assert.equal(c.days[d].stressDay.stress, undefined);
-  assert.deepEqual(c.days[d].stressDay.bb, [[0, 50]]);
+  assert.equal(c.days[d].stressDay.bb, undefined); // Body Battery (Garmin-Bewertung) fällt weg
   assert.ok(!('sleep' in c.days[keys[3]]) && !('hr' in c.days[keys[3]]));
   assert.deepEqual(c.days[keys[3]].stats, s.days[keys[3]].stats); // der Rest des Tages bleibt
   assert.deepEqual(c.illness, { pos: [], neg: ['2026-10-01'], cal: [{ s: '2026-09-01' }] });
@@ -476,4 +486,32 @@ test('Gesundheits-Check: Schlaf-Basis überlappt nicht mit den 14 Tagen', () => 
   const sleep = E.healthTrends({ ...model, days }, last).items.find((x) => x.key === 'sleep');
   assert.equal(sleep.base, 8);
   assert.equal(sleep.value, 6.5);
+});
+
+// ---------------------------------------------------------------- Garmin-Bewertungen bleiben draußen
+
+test('Guard: Coach-Kontext, Tagesdetails und Tabelle ohne Garmin-Bewertungen – auch aus älteren Daten', () => {
+  assert.deepEqual(garminScoresIn(store), []); // die Demo liefert nur Messwerte
+  const legacy = withLegacyScores(store);
+  assert.ok(garminScoresIn(legacy).length > 100); // die Prüfung greift
+  const clean = E.sanitizeStore(legacy, { now: NOW });
+  assert.deepEqual(garminScoresIn(clean), []);
+  assert.equal(legacy.profile.vo2max, 52); // das Original bleibt unangetastet
+  const m = E.analyze(clean, {});
+  assert.deepEqual(m.days.map((d) => d.recovery), model.days.map((d) => d.recovery)); // Altfelder ändern nichts
+  const ctx = E.coachContext(m, store.journal);
+  assert.doesNotMatch(ctx, GARMIN_SCORE_TEXT);
+  assert.match(ctx, /Wachphasen \d/);
+  for (const k of [1, 2, 20, 60]) {
+    const d = m.days[m.days.length - k];
+    const dd = E.dayDetails(m, d.date, store.journal);
+    assert.deepEqual(garminScoresIn(dd), [], d.date);
+    assert.ok(dd.components.every((c) => 'subscore' in c), d.date);
+    if (dd.sleep) assert.equal(dd.sleep.awakenings, d.sleep.awakeCount);
+  }
+  assert.deepEqual(garminScoresIn(E.daysTable(m, m.days[0].date, m.days.at(-1).date)), []);
+  // auch ohne Säubern nutzt die Auswertung Garmins Werte nicht
+  const raw = E.analyze(legacy, {});
+  assert.deepEqual(raw.days.map((d) => d.recovery), model.days.map((d) => d.recovery));
+  assert.doesNotMatch(E.coachContext(raw, store.journal), GARMIN_SCORE_TEXT);
 });

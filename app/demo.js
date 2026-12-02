@@ -39,6 +39,10 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
     for (let k = 0; k < 6; k++) u += r();
     return (u - 3) / Math.sqrt(0.5);
   };
+  // Zufallszahlen überspringen, wo früher Garmin-Bewertungen erzeugt wurden – so bleibt die Demo gleich
+  const skip = (n) => {
+    for (let k = 0; k < n; k++) r();
+  };
   const today = localDate(now);
   const nowMin = now.getHours() * 60 + now.getMinutes();
   const rhrBase = 51;
@@ -87,6 +91,10 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
         }
       }
     }
+    skip(6); // früher Garmin-Schlaf-Score
+    const awakeCount = Math.round(1 + r() * 3);
+    const sleepStress = Math.round(14 + gauss() * 4 + sick * 12);
+    skip(6); // früher Body Battery
     const sleep = {
       dur: dur * 60,
       bed,
@@ -95,14 +103,12 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
       rem: Math.round(dur * remPct * 60),
       light: Math.round(dur * (1 - deepPct - remPct) * 60),
       awake: (inBed - dur) * 60,
-      score: Math.round(Math.max(35, Math.min(96, 78 + (dur - 450) / 4 + gauss() * 5 - sick * 15 - (party ? 10 : 0)))),
-      awakeCount: Math.round(1 + r() * 3),
-      stress: Math.round(14 + gauss() * 4 + sick * 12),
+      awakeCount,
+      stress: sleepStress,
       resp,
       spo2: 95,
       rhr,
       hrv,
-      bb: Math.round(55 + gauss() * 10 - sick * 25),
       need: 480,
       ...(n < 14 ? { levels } : {}),
     };
@@ -137,13 +143,11 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
       hist[Math.min(BINS - 1, Math.max(0, Math.floor((bpm - HR_BIN_START) / HR_BIN_WIDTH)))] += 1;
     });
 
-    // Stress (0–100) und Body Battery im Tagesverlauf (nur letzte 14 Tage, wie beim echten Abruf)
+    // Stress (0–100) im Tagesverlauf (nur letzte 14 Tage, wie beim echten Abruf)
     let stressDay;
     const stressMin = { rest: 0, low: 0, med: 0, high: 0 };
     {
       const stress = [];
-      const bb = [];
-      let level = Math.min(100, 30 + sleep.bb);
       for (let b = 0; b < (isToday ? Math.floor(nowMin / 10) : 144); b++) {
         const m = b * 10;
         const hrv = minutes[m] ?? rhr;
@@ -155,11 +159,8 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
           const k = st <= 25 ? 'rest' : st <= 50 ? 'low' : st <= 75 ? 'med' : 'high';
           stressMin[k] += 10;
         }
-        level += asleep ? 0.9 : st == null ? -2.5 : -(0.15 + (st || 0) / 120);
-        level = Math.max(5, Math.min(100, level));
-        bb.push([m, Math.round(level)]);
       }
-      if (n < 14) stressDay = { stress, bb };
+      if (n < 14) stressDay = { stress };
     }
 
     const acts = [];
@@ -175,9 +176,8 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
         avgHr,
         maxHr: Math.round(avgHr + 12 + r() * 8),
         kcal: Math.round(act.dur * (act.hrr * 14)),
-        load: Math.round(act.dur * act.hrr * act.hrr * 2.6),
-        te: Math.round((1.5 + act.hrr * 3 + r() * 0.5) * 10) / 10,
       });
+      skip(1); // früher Garmin-Trainingseffekt
     }
     const intensity = act ? act.hrr : 0;
     fatigue = Math.max(0, fatigue * 0.6 + intensity * intensity * (act ? act.dur / 60 : 0) * 0.9 - 0.08);
@@ -197,17 +197,16 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
     }
 
     const steps = Math.round((isToday ? nowMin / 1440 : 1) * (7200 + gauss() * 1800 + (act?.type === 'cycling' ? 0 : act ? 900 : 0) - sick * 3000));
+    const dayStress = Math.round(Math.max(10, 28 + gauss() * 8 + sick * 10 + (wd >= 1 && wd <= 5 ? 6 : -4)));
+    skip(12); // früher Body Battery (Höchst- und Tiefstwert)
     store.days[date] = {
       sleep,
-      hrv: { avg: hrv, weekly: hrvBase, low: 49, high: 66, status: 'BALANCED' },
+      hrv: { avg: hrv, weekly: hrvBase },
       stats: {
         steps,
         stepGoal: 8000,
         kcal: Math.round(2100 + steps * 0.04 + (act ? act.dur * 9 : 0)),
-        stress: Math.round(Math.max(10, 28 + gauss() * 8 + sick * 10 + (wd >= 1 && wd <= 5 ? 6 : -4))),
-        bbHigh: Math.min(100, Math.round(70 + gauss() * 10 - sick * 30 + (sleep.bb - 55) / 2)),
-        bbLow: Math.max(5, Math.round(22 + gauss() * 8 - (act ? 8 : 0))),
-        bbNow: isToday ? Math.round(80 - nowMin / 25) : undefined,
+        stress: dayStress,
         stressRest: stressMin.rest * 60,
         stressLow: stressMin.low * 60,
         stressMed: stressMin.med * 60,

@@ -412,6 +412,50 @@ def sync_days(
 ACT_REFRESH_DAYS = 14
 ACTS_VERSION = 2  # 2: Sportart + alle Messwerte (Leistung, Trittfrequenz, Sätze …) je Einheit
 
+# Garmins eigene Bewertungen, die frühere Versionen gespeichert haben – Puls rechnet jede Bewertung selbst.
+# Schlaf-Score und Body-Battery-Änderung, HRV-Status und -Normalband, Body-Battery-Verlauf,
+# Trainingslast und Trainingseffekt je Einheit, VO₂max und Laktatschwelle im Profil.
+GARMIN_SCORES = {"sleep": ("score", "bb"), "hrv": ("status", "low", "high"), "stressDay": ("bb",)}
+GARMIN_ACT_SCORES = ("load", "te", "ate")
+GARMIN_PROFILE_SCORES = ("vo2max", "lthr")
+CLEAN_VERSION = 1  # 1: Garmin-Bewertungen entfernt
+
+
+def drop_garmin_scores(store: dict) -> int:
+    """Garmins Bewertungen aus dem Speicher entfernen (Altbestand). Gibt die Zahl geänderter Tage zurück."""
+    changed = 0
+    for day in (store.get("days") or {}).values():
+        if not isinstance(day, dict):
+            continue
+        hit = False
+        for part, keys in GARMIN_SCORES.items():
+            sub = day.get(part)
+            if isinstance(sub, dict) and any(k in sub for k in keys):
+                rest = {k: v for k, v in sub.items() if k not in keys}
+                if rest:
+                    day[part] = rest
+                else:
+                    day.pop(part)
+                hit = True
+        stats = day.get("stats")
+        if isinstance(stats, dict) and any(str(k).startswith("bb") for k in stats):
+            rest = {k: v for k, v in stats.items() if not str(k).startswith("bb")}
+            if rest:
+                day["stats"] = rest
+            else:
+                day.pop("stats")
+            hit = True
+        acts = day.get("acts")
+        if isinstance(acts, list) and any(isinstance(a, dict) and any(k in a for k in GARMIN_ACT_SCORES) for a in acts):
+            day["acts"] = [{k: v for k, v in a.items() if k not in GARMIN_ACT_SCORES} if isinstance(a, dict) else a for a in acts]
+            hit = True
+        changed += hit
+    profile = store.get("profile")
+    if isinstance(profile, dict):
+        for k in GARMIN_PROFILE_SCORES:
+            profile.pop(k, None)
+    return changed
+
 
 def refresh_all_activities(fetch: Fetcher, store: dict, today: dt.date) -> int | None:
     """Einmalig alle Einheiten seit dem ersten Tag neu holen, wenn Puls mehr Werte je Einheit speichert.
@@ -827,6 +871,13 @@ def run(
         return 1
     fresh = salt is None  # wirklich neu: es gab noch nie Daten
     guard = None if fresh else store_guard(store)
+
+    # Einmalig: Garmins Bewertungen aus älteren Daten entfernen (nur die Anzahl Tage ins Log)
+    if store.get("cleanV") != CLEAN_VERSION:
+        n_clean = drop_garmin_scores(store)
+        store["cleanV"] = CLEAN_VERSION
+        if n_clean:
+            log(f"Garmin-Bewertungen aus {n_clean} Tag(en) entfernt – Puls rechnet selbst.")
 
     def save() -> bool:
         ok = write_store(store, cache_dir, passphrase, salt, out_dir, guard=guard, today=today)

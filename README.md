@@ -79,7 +79,8 @@ und so auswertet wie Whoop:
     Wahrscheinlichkeit. Deine Angaben gehen verschlüsselt zum Abruf, damit die Morgen-Push dasselbe
     Modell nutzt. Eine Schätzung, keine Diagnose.
 - **Gesundheits-Check:** deine letzten 7 Tage gegen deine eigenen 2 Monate davor (Ruhepuls, HRV,
-  Atmung, Schlaf, Rhythmus, Blutsauerstoff, Bewegung, VO₂max) – wie ein Arzt auf Trends schaut.
+  Atmung, Schlaf), dazu Schlafrhythmus, Blutsauerstoff, Hauttemperatur, Bewegung und Schritte gegen
+  feste Richtwerte – wie ein Arzt auf Trends schaut.
 - **KI-Coach im Chat** (Claude): „Wie bin ich heute drauf?“, „Mach mir einen Trainingsplan“ – er kennt
   deine Daten, schlägt einzelne Tage nach und kann Morgen-Check und Einstellungen für dich eintragen.
 - **Immer aktuell:** Beim Öffnen zeigt Puls sofort den letzten Stand und holt im Hintergrund frische
@@ -236,7 +237,10 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
 - **Garmin liefert nur Messwerte, die Auswertung macht Puls:** übernommen werden Puls, HRV, Atmung,
   Hauttemperatur, SpO₂, Schlafphasen, Schritte, Aktivitäten (Dauer, Puls) und der Stresswert der Uhr
   (aus der HRV gemessen). Garmins eigene Bewertungen – Body Battery, Training Readiness, Trainingszustand,
-  Schlaf-Score, Trainingseffekt, VO₂max-Schätzung, Trainingsvorschläge – nutzt Puls bewusst **nicht**.
+  Schlaf-Score, HRV-Status und -Normalband, Trainingseffekt und -last, VO₂max-Schätzung, Laktatschwelle,
+  Trainingsvorschläge – nutzt Puls bewusst **nicht** und speichert sie auch nicht (ältere Daten räumt der
+  nächste Abruf einmalig auf). Bis 5 eigene Nächte da sind, zeigt die HRV „lernt noch“ und die Recovery
+  stützt sich bis dahin auf den Schlaf.
   Recovery, Strain, Schlafbedarf, Trainings-Empfehlung, Infekt-Modell, Puls-Alter und Lifestyle-Einflüsse
   rechnet Puls selbst; der KI-Coach (Claude) wertet auf dieser Grundlage aus.
 

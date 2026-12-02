@@ -6,6 +6,7 @@ import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
 import { hmacSha256, openWidgetBox, sha256, widgetScript } from '../app/widget.js';
 import { sealWidget, widgetFileName, widgetPayload } from '../sync/notify.mjs';
+import { garminScoresIn, withLegacyScores } from './garmin_guard.mjs';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const enc = (s) => new TextEncoder().encode(s);
@@ -131,4 +132,12 @@ test('Widget läuft mit der echten Scriptable-API: alle Größen, Sperrbildschir
     await new AsyncFunction(code)();
     assert.ok(!l.texts.some((t) => t.startsWith('Puls:')), `alt ${family}`);
   }
+});
+
+test('Guard: Widget-Inhalt ohne Garmin-Bewertungen, keine Body-Battery-Kachel', () => {
+  const store = makeDemoStore({ now: new Date('2026-11-10T08:30:00') });
+  for (const s of [store, withLegacyScores(store)]) assert.deepEqual(garminScoresIn(widgetPayload(E.analyze(s, {}))), []);
+  const code = widgetScript({ url: 'https://example.org/w-abc.json', keyHex: 'ab'.repeat(32), app: 'https://example.org/' });
+  assert.doesNotMatch(code, /BATTERY|d\.bb\b/);
+  assert.match(code, /'BEDARF'/);
 });

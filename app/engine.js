@@ -305,7 +305,6 @@ function computeDay(i, date, raw, days, S) {
   d.strain = d.trimp == null ? null : strainFromTrimp(d.trimp);
   d.zoneMin = hist ? zoneMinutes(hist, hrZones(d.rhrRef, S.maxHr)) : null;
   d.stressSeries = raw.stressDay?.stress || null;
-  d.bbSeries = raw.stressDay?.bb || null;
 
   // Schlaf
   if (sl) {
@@ -321,16 +320,10 @@ function computeDay(i, date, raw, days, S) {
   d.need = needForNight(i, days, S);
   d.perf = sl ? clamp((100 * d.sleepMin) / d.need.total, 0, 100) : null;
 
-  // Basiswerte der letzten 30 Tage (ohne heute)
+  // Basiswerte der letzten 30 Tage (ohne heute). HRV erst ab 5 eigenen Nächten – vorher „lernt noch“
+  // (kein Garmin-Normalband als Ersatz: Puls rechnet jede Bewertung selbst)
   const lnHist = win(30, (x) => (x.hrv ? Math.log(x.hrv) : null));
-  let hrvBase = null;
-  if (lnHist.length >= 5) {
-    hrvBase = { mean: mean(lnHist), sd: Math.max(0.06, sd(lnHist) ?? 0.06), n: lnHist.length, src: 'own' };
-  } else if (isNum(raw.hrv?.low) && isNum(raw.hrv?.high) && raw.hrv.high > raw.hrv.low) {
-    const lo = Math.log(raw.hrv.low);
-    const hi = Math.log(raw.hrv.high);
-    hrvBase = { mean: (lo + hi) / 2, sd: Math.max(0.06, (hi - lo) / 2.5), n: lnHist.length, src: 'garmin' };
-  }
+  const hrvBase = lnHist.length >= 5 ? { mean: mean(lnHist), sd: Math.max(0.06, sd(lnHist) ?? 0.06), n: lnHist.length, src: 'own' } : null;
   const rhrBase = rhrHist.length >= 5 ? { mean: mean(rhrHist), sd: Math.max(2, sd(rhrHist)) } : null;
   const respHist = win(30, (x) => x.resp);
   const respBase = respHist.length >= 5 ? { mean: mean(respHist), sd: sd(respHist) } : null;
@@ -525,6 +518,23 @@ const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const isPair = (p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]);
 const isLevel = (l) => isPair(l) && [0, 1, 2, 3].includes(l[2]); // [Start, Ende, 0 Tief/1 Leicht/2 REM/3 Wach]
 
+/**
+ * Garmins eigene Bewertungen, die ältere Abrufe gespeichert haben (Schlaf-Score, Body Battery, HRV-Status und
+ * -Normalband, Trainingslast/-effekt, VO₂max, Laktatschwelle). Puls rechnet jede Bewertung selbst – sie fallen weg.
+ */
+const GARMIN_SCORES = { sleep: ['score', 'bb'], hrv: ['status', 'low', 'high'], stressDay: ['bb'], acts: ['load', 'te', 'ate'], profile: ['vo2max', 'lthr'] };
+const without = (obj, keys) => Object.fromEntries(Object.entries(obj).filter(([k]) => !keys.includes(k)));
+
+function dropGarminScores(day) {
+  let d = day;
+  for (const f of ['sleep', 'hrv', 'stressDay']) {
+    if (isObj(d[f]) && GARMIN_SCORES[f].some((k) => k in d[f])) d = { ...d, [f]: without(d[f], GARMIN_SCORES[f]) };
+  }
+  if (isObj(d.stats) && Object.keys(d.stats).some((k) => k.startsWith('bb'))) d = { ...d, stats: Object.fromEntries(Object.entries(d.stats).filter(([k]) => !k.startsWith('bb'))) };
+  if (Array.isArray(d.acts) && d.acts.some((a) => GARMIN_SCORES.acts.some((k) => k in a))) d = { ...d, acts: d.acts.map((a) => without(a, GARMIN_SCORES.acts)) };
+  return d;
+}
+
 /** Liste säubern: nur passende Einträge; keine Liste → Feld weg. */
 function cleanList(obj, key, ok) {
   if (!isObj(obj) || !(key in obj)) return obj;
@@ -534,7 +544,7 @@ function cleanList(obj, key, ok) {
 
 /**
  * Entschlüsselte Daten vor der Auswertung prüfen: nur echte Tage bis morgen (JJJJ-MM-TT), jeder Tag ein Objekt,
- * Aktivitäten, Schlafphasen und Tagesverläufe als Listen. Alles andere bleibt unverändert.
+ * Aktivitäten, Schlafphasen und Tagesverläufe als Listen, keine Garmin-Bewertungen. Alles andere bleibt unverändert.
  * Kein Objekt → Fehler BAD_DATA.
  */
 export function sanitizeStore(store, { now = new Date() } = {}) {
@@ -553,12 +563,14 @@ export function sanitizeStore(store, { now = new Date() } = {}) {
       }
     }
     if ('acts' in d) d = { ...d, acts: Array.isArray(d.acts) ? d.acts.filter(isObj) : [] };
+    d = dropGarminScores(d);
     if (isObj(d.sleep)) d = { ...d, sleep: cleanList(d.sleep, 'levels', isLevel) };
     if (isObj(d.hr)) d = { ...d, hr: cleanList(d.hr, 'series', isPair) };
-    if (isObj(d.stressDay)) d = { ...d, stressDay: cleanList(cleanList(d.stressDay, 'stress', isPair), 'bb', isPair) };
+    if (isObj(d.stressDay)) d = { ...d, stressDay: cleanList(d.stressDay, 'stress', isPair) };
     days[k] = d;
   }
   const out = { ...store, days };
+  if (isObj(store.profile) && GARMIN_SCORES.profile.some((k) => k in store.profile)) out.profile = without(store.profile, GARMIN_SCORES.profile);
   if ('illness' in store) {
     const ill = store.illness;
     if (!isObj(ill)) delete out.illness;
@@ -1504,6 +1516,7 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
       if (c.key === 'rhr') L(`- Ruhepuls ${fmtN(c.value)} bpm, normal ${fmtN(c.ref, 1)} bpm, Teilscore ${fmtN(c.score)}/100.`);
       if (c.key === 'sleep') L(`- Schlaf ${fmtDur(c.value)} von ${fmtDur(c.ref)} Std. Bedarf (${fmtN(d.perf)} %), Qualität ${fmtN(c.quality)}, Teilscore ${fmtN(c.score)}/100.`);
     }
+    if (isNum(d.hrv) && !d.comps.some((c) => c.key === 'hrv')) L(`- HRV ${fmtN(d.hrv)} ms zählt noch nicht: Puls lernt die eigene Basis (${d.base.hrvDays} von 5 Nächten).`);
     for (const p of d.penalties) L(`- Abzug ${p.key === 'resp' ? 'Atemfrequenz' : 'Hauttemperatur'}: −${fmtN(p.points)} Punkte (${signed(p.delta, 1)}).`);
     if (d.alarm) L(`- WARNSIGNALE aktiv: ${Object.entries(d.flags).filter(([, v]) => v).map(([k]) => k).join(', ')}.`);
     L(`Ziel-Strain heute ${fmtN(d.target.low, 1)}–${fmtN(d.target.high, 1)}${d.target.notes.length ? ` (Anpassung: ${d.target.notes.join(', ')})` : ''}.`);
@@ -1528,10 +1541,10 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
       isNum(s.bed) && isNum(s.wake) ? `${fmtClock(s.bed)}–${fmtClock(s.wake)}` : null,
       `Tief ${fmtN(d.stages?.deep)} %, REM ${fmtN(d.stages?.rem)} %, Leicht ${fmtN(d.stages?.light)} %`,
       isNum(s.awake) ? `Wach ${fmtN(s.awake / 60)} Min.` : null,
+      isNum(s.awakeCount) ? `Wachphasen ${fmtN(s.awakeCount)}` : null,
       isNum(d.eff) ? `Effizienz ${fmtN(d.eff * 100)} %` : null,
       isNum(d.consistency) ? `Konstanz ${fmtN(d.consistency)} %` : null,
       `Schlafschuld 7 Tage ${fmtDur(d.debt7 || 0)} Std.`,
-      isNum(s.score) ? `Garmin-Score ${fmtN(s.score)}` : null,
     ].filter(Boolean);
     L(`Letzte Nacht: ${night.join(', ')}.`);
   }
@@ -1601,7 +1614,7 @@ export function dayDetails(model, date, journal = {}) {
     date,
     recovery: d.recovery,
     zone: d.zone,
-    components: d.comps.map((c) => ({ key: c.key, value: c.value, normal: c.ref, score: Math.round(c.score) })),
+    components: d.comps.map((c) => ({ key: c.key, value: c.value, normal: c.ref, subscore: Math.round(c.score) })),
     penalties: d.penalties,
     warnings: d.alarm ? d.flags : null,
     strain: d.strain != null ? Math.round(d.strain * 10) / 10 : null,
@@ -1617,9 +1630,9 @@ export function dayDetails(model, date, journal = {}) {
           performance: Math.round(d.perf),
           stagesPct: { deep: d.stages.deep && Math.round(d.stages.deep), rem: d.stages.rem && Math.round(d.stages.rem), light: d.stages.light && Math.round(d.stages.light) },
           awakeMin: d.sleep.awake != null ? Math.round(d.sleep.awake / 60) : null,
+          awakenings: d.sleep.awakeCount ?? null,
           efficiencyPct: d.eff != null ? Math.round(d.eff * 100) : null,
           consistencyPct: d.consistency,
-          garminScore: d.sleep.score ?? null,
           respiration: d.resp,
           spo2: d.sleep.spo2 ?? null,
         }
