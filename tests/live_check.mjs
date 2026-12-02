@@ -109,8 +109,11 @@ if (summary?.view === 'main') {
       await page.click('.backdrop', { position: { x: 20, y: 20 } });
     }
   }
+  // Karten, die wegen eines Fehlers ausgeblendet wurden: nur die Anzahl ins Log (Einzelheiten per „Diagnose senden“ in der App)
+  const hidden = await page.evaluate(() => window.__puls?.summary?.().cardErrors || 0);
+  if (hidden) errors.push(`${hidden}× eine Karte wegen eines Fehlers ausgeblendet.`);
 } else {
-  errors.push(`App zeigt keine Daten (Ansicht: ${summary?.view})`);
+  errors.push(`App zeigt keine Daten (Ansicht: ${summary?.view}${summary?.fault ? `, Fehlerart: ${summary.fault}` : ''})`);
 }
 
 await browser.close();

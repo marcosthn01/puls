@@ -2,7 +2,7 @@
 
 import * as E from './engine.js';
 import { arcGauge, bars, esc, hrCurve, hypnogram, innerOrb, lines, rangeBar, ring, sleepWindows, strainGauge, orb, startOrbs } from './charts.js';
-import { newKey, openBox, sealBox } from './crypto.js';
+import { isBox, newKey, openBox, sealBox } from './crypto.js';
 import * as Backup from './backup.js';
 import * as Inf from './infekt.js';
 import * as Coach from './coach.js';
@@ -97,6 +97,8 @@ const state = {
   demo: !!ls.get(LS.demo),
   demoJournal: {},
   error: null,
+  fault: null, // letzter Lade-/Auswertungsfehler für „Diagnose senden“ (ohne Werte)
+  stale: null, // { kind } – gezeigt wird der letzte Stand, weil frische Daten gerade nicht kamen
   lastFetch: 0,
   syncing: false,
   range: [7, 30, 90].includes(ls.get(LS.range)) ? ls.get(LS.range) : 30,
@@ -446,62 +448,182 @@ function setStore(store, { animate = true } = {}) {
   if (!state.demo && ls.get(LS.onboarded)) askPersist();
 }
 
-async function loadData({ silent = false } = {}) {
-  if (state.demo) {
-    await startDemo();
+// Ohne Daten: nach 5, 15 und 60 s von selbst nochmal versuchen (danach beim Zurückkehren in die App oder mit Netz)
+const RETRY_S = [5, 15, 60];
+const retry = { n: 0, timer: null };
+function scheduleRetry() {
+  clearTimeout(retry.timer);
+  if (retry.n >= RETRY_S.length) return;
+  retry.timer = setTimeout(() => !state.demo && loadData({ silent: true }), RETRY_S[retry.n++] * 1000);
+}
+function resetRetry() {
+  clearTimeout(retry.timer);
+  retry.n = 0;
+}
+
+/** Fehler merken – nur Art, Fehlertyp und Stelle im Code, keine Werte (Zahlen im Text werden zu #). */
+function noteFault(kind, err = null, status = null) {
+  const where = String(err?.stack || '')
+    .split('\n')
+    .map((l) => /([\w$.<>]*)(?: \[as [^\]]*\])?[@ (]*(?:\S*\/)?([\w.-]+\.m?js):(\d+):(\d+)/.exec(l))
+    .filter(Boolean)
+    .slice(0, 4)
+    .map((x) => `${x[1] || '?'} ${x[2]}:${x[3]}`);
+  state.fault = { kind, status, name: err?.name || '', msg: String(err?.message || '').replace(/\d+(?:[.,]\d+)?/g, '#').slice(0, 160), where };
+}
+
+/** Laden hat nicht geklappt: mit Daten den letzten Stand zeigen (mit Hinweis), ohne Daten die Fehleransicht. */
+function loadFailed(kind, { silent = false, status = null, err = null } = {}) {
+  noteFault(kind, err, status);
+  if (state.view === 'lock') {
+    // Beim Passwort-Eingeben nichts neu zeichnen
+    if (!silent) toast(kind === 'offline' ? 'Keine Verbindung.' : `Laden fehlgeschlagen${status ? ` (${status})` : ''}.`);
     return;
   }
+  if (state.store) {
+    if (!silent) toast(kind === 'offline' ? 'Keine Verbindung – zeige den letzten Stand.' : `Laden fehlgeschlagen${status ? ` (${status})` : ''} – zeige den letzten Stand.`);
+    if (state.stale?.kind !== kind && !DATA_FAULTS.includes(state.stale?.kind)) {
+      state.stale = { kind };
+      if (state.view === 'main') render();
+    }
+  } else {
+    state.view = 'error';
+    state.error = kind;
+    render();
+  }
+  scheduleRetry();
+}
+
+const DATA_FAULTS = ['data', 'decrypt', 'analyze']; // Daten kamen an, ließen sich aber nicht öffnen/auswerten
+let loading = null;
+/** Daten holen und öffnen. Läuft schon ein Abruf, wird auf ihn gewartet. */
+function loadData(opts = {}) {
+  if (state.demo) return startDemo();
+  loading ||= fetchData(opts).finally(() => {
+    loading = null;
+  });
+  return loading;
+}
+
+let fetchCtl = null; // laufender Abruf { ctl, t0 } – hängt er, bricht die Rückkehr in die App ihn ab
+/** Hängenden Abruf (länger als 3 s) abbrechen, damit gleich ein neuer starten kann. */
+async function restartHangingLoad() {
+  if (!fetchCtl || Date.now() - fetchCtl.t0 < 3000) return;
+  fetchCtl.ctl.abort('neu');
+  await loading;
+}
+
+async function fetchData({ silent = false } = {}) {
   let res;
+  let box;
+  const ctl = new AbortController();
+  fetchCtl = { ctl, t0: Date.now() };
+  const failed = (err) => (ctl.signal.reason === 'neu' ? null : loadFailed(err?.name === 'AbortError' || ctl.signal.aborted ? 'timeout' : 'offline', { silent, err }));
+  // Server antwortet gar nicht: nicht ewig im Kreisel (30 s bis zur Antwort, 2 Min. für die Daten selbst)
+  let timer = setTimeout(() => ctl.abort(), 30e3);
   try {
-    res = await fetch(`${DATA_URL}?t=${Date.now()}`, { cache: 'no-store' });
-  } catch {
-    if (!silent) toast('Keine Verbindung – zeige den letzten Stand.');
+    res = await fetch(`${DATA_URL}?t=${Date.now()}`, { cache: 'no-store', signal: ctl.signal });
+    clearTimeout(timer);
+    timer = setTimeout(() => ctl.abort(), 120e3);
+    box = await res.json().catch((err) => (err?.name === 'SyntaxError' ? undefined : Promise.reject(err)));
+  } catch (err) {
+    return state.demo ? null : failed(err);
+  } finally {
+    clearTimeout(timer);
+    fetchCtl = null;
+  }
+  if (state.demo) return; // inzwischen läuft die Demo: nichts dazwischenschieben, keine Neuversuche
+  if (res.status === 404) {
+    resetRetry();
+    state.stale = null;
     if (!state.store) {
       state.view = 'nodata';
-      state.error = 'offline';
+      state.error = null;
       render();
     }
     return;
   }
-  if (res.status === 404) {
-    state.view = 'nodata';
-    render();
+  if (!res.ok) return loadFailed('server', { silent, status: res.status });
+  if (!isBox(box)) return loadFailed('invalid', { silent }); // kein JSON oder nicht unsere Box (z. B. WLAN-Anmeldeseite)
+  if (silent && state.view === 'lock') {
+    state.box = box; // beim Passwort-Eingeben nichts neu zeichnen – Entsperren nimmt dann diesen Stand
     return;
   }
-  if (!res.ok) {
-    if (!silent) toast(`Laden fehlgeschlagen (${res.status}).`);
-    return;
-  }
-  if (res.headers.get('x-puls-stale') === '1' && !silent) {
-    // Netz war zu langsam: erst den letzten Stand zeigen, dann gleich frisch nachladen
-    setTimeout(() => loadData({ silent: true }), 5000);
-  }
-  const box = await res.json();
+  // Aus dem Speicher des Service Workers: erst den letzten Stand zeigen, dann gleich frisch nachladen
+  const old = res.headers.get('x-puls-stale') === '1';
+  // Grund vom Service Worker (offline, Server-Fehler, falsche Antwort); nur langsam: einfach „letzter Stand“
+  const oldKind = { offline: 'offline', server: 'server', invalid: 'invalid' }[res.headers.get('x-puls-why')] || 'cache';
+  if (old) scheduleRetry();
+  else resetRetry();
+  // Antippen des Hinweises (oder „Erneut laden“) brachte nichts Neues: kurz Bescheid geben
+  if (old && !silent && state.store) toast('Noch nichts Neues erreichbar – Puls versucht es gleich nochmal.');
+  const wasStale = state.stale;
   if (state.store && state.box && state.box.iv === box.iv) {
-    state.lastFetch = Date.now();
-    return; // unverändert
+    // unverändert – ein kaputter neuer Stand bleibt kaputt, der Hinweis darauf bleibt
+    if (!DATA_FAULTS.includes(wasStale?.kind)) state.stale = old ? { kind: oldKind } : null;
+    if (!old) state.lastFetch = Date.now();
+    if (wasStale?.kind !== state.stale?.kind && state.view === 'main') render();
+    return;
   }
+  state.stale = old ? { kind: oldKind } : null;
   state.box = box;
   await unlock(box, ls.get(LS.pass), { animate: !silent || !state.model });
+  if (old) state.lastFetch = 0; // gleich wieder fragen, sobald du zurückkommst
+  applyIntent(); // z. B. Widget-Tipp, während noch die Fehleransicht zu sehen war
+}
+
+/** Fehleransicht ohne Daten: Laden oder Auswerten ging schief. */
+function showError(kind, err) {
+  noteFault(kind, err);
+  state.view = 'error';
+  state.error = kind;
+  render();
 }
 
 async function unlock(box, passphrase, { animate = true } = {}) {
+  let opened;
   try {
-    const { data, cache } = await openBox(box, passphrase, ls.get(LS.key));
-    ls.set(LS.key, cache);
-    if (passphrase) ls.set(LS.pass, passphrase);
+    opened = await openBox(box, passphrase, ls.get(LS.key));
+  } catch (e) {
+    if (state.demo) return; // während des Entschlüsselns die Demo gestartet
+    // Nur ein fehlendes oder falsches Passwort führt zum Sperrbildschirm
+    if (e.message === 'WRONG_PASSPHRASE' || e.message === 'NEED_PASSPHRASE') {
+      if (e.message === 'WRONG_PASSPHRASE') state.error = passphrase && passphrase === ls.get(LS.pass) ? 'changed' : 'wrong';
+      state.view = 'lock';
+      render();
+      return;
+    }
+    return dataFailed(e.message === 'BAD_DATA' ? 'data' : 'decrypt', e);
+  }
+  ls.set(LS.key, opened.cache);
+  if (passphrase) ls.set(LS.pass, passphrase);
+  if (state.demo) return; // während des Entschlüsselns die Demo gestartet
+  const prev = { store: state.store, model: state.model, view: state.view, sel: state.sel };
+  try {
+    const store = E.sanitizeStore(opened.data);
     state.error = null;
-    const fresh = state.store && data.generated !== state.store.generated;
-    setStore(data, { animate });
+    const fresh = prev.store && store.generated !== prev.store.generated;
+    setStore(store, { animate });
     if (fresh && state.syncing) toast('Aktualisiert.');
   } catch (e) {
-    if (e.message === 'WRONG_PASSPHRASE') state.error = passphrase && passphrase === ls.get(LS.pass) ? 'changed' : 'wrong';
-    state.view = 'lock';
-    render();
+    // Neue Daten lassen sich nicht auswerten: den letzten guten Stand behalten (oder keinen)
+    Object.assign(state, prev);
+    dataFailed(e.message === 'BAD_DATA' ? 'data' : 'analyze', e);
   }
 }
 
+/** Daten kamen an, lassen sich aber nicht öffnen oder auswerten. */
+function dataFailed(kind, err) {
+  if (!state.store) return showError(kind, err);
+  noteFault(kind, err);
+  state.stale = { kind };
+  toast('Die neuen Daten lassen sich nicht öffnen – zeige den letzten Stand.');
+  if (state.view === 'main') render();
+}
+
 async function startDemo() {
+  resetRetry();
+  state.stale = null;
   const { makeDemoStore } = await import('./demo.js');
   const store = makeDemoStore({ now: new Date() });
   state.demo = true;
@@ -898,6 +1020,109 @@ function statusBanner() {
   return '';
 }
 
+// ------------------------------------------------------------------ Fehler abfangen
+
+// Ausgeblendete Karten: nur Anzahl, Fehlertyp und Stelle im Code – nie Werte
+// n zählt verschiedene Karten (nicht jedes Neuzeichnen – sonst wächst die Zahl jede Minute)
+const cardErrors = { n: 0, last: [], seen: new Set() };
+/** Karte bauen; wirft sie einen Fehler, fehlt nur diese Karte (statt der ganzen Seite). */
+function safe(fn, fallback = '') {
+  try {
+    return fn();
+  } catch (err) {
+    const stack = String(err?.stack || '');
+    // Erkennungszeichen: Fehlertyp + Code-Stellen (darin auch die Stelle, an der die Karte gebaut wird)
+    const key = `${err?.name}|${(stack.match(/[\w.-]+\.m?js:\d+:\d+/g) || []).join('<')}`;
+    if (cardErrors.seen.has(key)) return fallback;
+    cardErrors.seen.add(key);
+    cardErrors.n = cardErrors.seen.size;
+    const at = /([\w$.<>]*)(?: \[as [^\]]*\])?[@ (]*(?:\S*\/)?([\w.-]+\.m?js):(\d+)/.exec(stack.split('\n').find((l) => /\.m?js:\d+/.test(l)) || '');
+    const item = `${err?.name || 'Fehler'}${at ? ` · ${at[1] || '?'} ${at[2]}:${at[3]}` : ''}`;
+    if (!cardErrors.last.includes(item)) cardErrors.last = [...cardErrors.last, item].slice(-5);
+    console.error(`Puls: Karte ausgeblendet (${err?.name || 'Fehler'})`);
+    return fallback;
+  }
+}
+
+const FAULT_TEXT = {
+  offline: 'Keine Verbindung und noch keine gespeicherten Daten. Sobald du wieder Netz hast, lädt Puls von selbst.',
+  timeout: 'Der Server antwortet gerade nicht.',
+  server: 'Der Server hat gerade ein Problem.',
+  invalid: 'Statt deiner Daten kam eine andere Seite an – vielleicht musst du dich erst im WLAN anmelden.',
+  data: 'Deine Daten sind beschädigt oder haben ein unbekanntes Format. Meist hilft der nächste Garmin-Abruf.',
+  decrypt: 'Deine Daten ließen sich nicht entschlüsseln.',
+  analyze: 'Deine Daten ließen sich nicht auswerten.',
+};
+const LOAD_FAULTS = ['offline', 'timeout', 'server', 'invalid'];
+
+function viewError() {
+  const kind = state.error;
+  const load = LOAD_FAULTS.includes(kind);
+  const status = kind === 'server' && state.fault?.status ? ` (Fehler ${state.fault.status})` : '';
+  return `<div class="lock">
+    <img class="logo" src="icons/icon-192.png" alt="">
+    <h1>Puls</h1>
+    <p>${esc((FAULT_TEXT[kind] || 'Da ist etwas schiefgegangen.').replace(/\.$/, `${status}.`))}${load && retry.n < RETRY_S.length ? ' Puls versucht es gleich von selbst nochmal.' : ''}</p>
+    <button class="btn" data-act="reload">${load ? 'Erneut versuchen' : 'Erneut laden'}</button>
+    <button class="btn ghost" data-act="diag">Diagnose senden</button>
+    <button class="linkbtn" data-act="demo">Demo-Daten ansehen</button>
+  </div>`;
+}
+
+/** Wann der gezeigte Stand entstand: „14:05“, „gestern 14:05“ oder „30.11. 14:05“. */
+function standLabel(ts) {
+  const t = ts ? new Date(ts) : null;
+  if (!t || Number.isNaN(t.getTime())) return 'unbekannt';
+  const iso = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+  const clock = `${pad(t.getHours())}:${pad(t.getMinutes())}`;
+  if (iso === todayIso()) return clock;
+  if (iso === E.addDays(todayIso(), -1)) return `gestern ${clock}`;
+  return `${shortDate(iso)} ${clock}`;
+}
+/** Hinweis, wenn gerade nicht der frische Stand zu sehen ist (offline, Server-Fehler, kaputte neue Daten). */
+function staleChip() {
+  if (!state.stale || state.demo) return '';
+  const kind = state.stale.kind === 'cache' && navigator.onLine === false ? 'offline' : state.stale.kind;
+  const why = { offline: 'Offline', timeout: 'Keine Antwort', server: 'Server-Fehler', invalid: 'Falsche Antwort', data: 'Neue Daten fehlerhaft', decrypt: 'Neue Daten fehlerhaft', analyze: 'Neue Daten fehlerhaft' }[kind];
+  return `<button class="chip stalechip" data-act="reload" aria-label="Neu laden">${I.alert}<span>${why ? `${why} · ` : ''}letzter Stand von ${esc(standLabel(state.store?.generated))}</span></button>`;
+}
+
+/** Technische Angaben zum Weiterschicken – ohne Gesundheitswerte, Daten oder Passwort. */
+function diagText() {
+  const f = state.fault;
+  const sw = 'serviceWorker' in navigator ? (navigator.serviceWorker.controller ? 'aktiv' : 'nicht aktiv') : 'nicht möglich';
+  return [
+    'Puls-Diagnose (ohne Gesundheitswerte)',
+    `Version: ${VERSION}`,
+    `Ansicht: ${state.view} · Bereich: ${state.tab}`,
+    `Fehler: ${f ? [f.kind, f.status, f.name, f.msg].filter(Boolean).join(' · ') : 'keiner'}`,
+    f?.where?.length ? `Stelle: ${f.where.join(' < ')}` : '',
+    `Ausgeblendete Karten: ${cardErrors.n}${cardErrors.last.length ? ` (${cardErrors.last.join('; ')})` : ''}`,
+    `Daten: ${state.box ? 'geladen' : 'keine'}${state.store ? ', geöffnet' : ''}${state.stale ? `, letzter Stand (${state.stale.kind})` : ''}`,
+    `Service Worker: ${sw} · Netz: ${navigator.onLine ? 'ja' : 'nein'} · Home-Bildschirm: ${isStandalone() ? 'ja' : 'nein'}`,
+    `Browser: ${navigator.userAgent}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+async function sendDiag() {
+  const text = diagText();
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: 'Puls-Diagnose', text });
+      return;
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Diagnose kopiert – z. B. in eine Nachricht einfügen.');
+  } catch {
+    prompt('Diese Diagnose kopieren:', text);
+  }
+}
+
 let appShown = ''; // welche Seite gerade gezeichnet ist (Ansicht + Tab)
 /** Seite zeichnen. Dieselbe Seite neu (neue Daten, Abruf, Bericht): aufgeklappte Abschnitte, Felder mit id und das Feld, in dem du tippst, behalten. */
 function paintApp(shown, html) {
@@ -924,6 +1149,11 @@ function render() {
     app.innerHTML = viewLock();
     return;
   }
+  if (state.view === 'error') {
+    appShown = '';
+    app.innerHTML = viewError();
+    return;
+  }
   if (state.view === 'nodata') {
     // Auch ohne Daten (z. B. Garmin-Code in den Einstellungen) bleibt, was du eingibst
     paintApp(`nodata|${state.tab}`, state.tab === 'settings' ? simpleHeader('Einstellungen', true) + viewSettings() : viewNoData());
@@ -932,10 +1162,13 @@ function render() {
   const draft = document.getElementById('askbox')?.value || '';
   const views = { heute: viewToday, schlaf: viewSleep, recovery: viewRecovery, belastung: viewStrain, essen: viewFood, coach: viewCoach, trends: viewTrends, settings: viewSettings };
   let head;
-  if (DAY_TABS.includes(state.tab)) head = dayHeader();
+  if (DAY_TABS.includes(state.tab)) head = safe(dayHeader, '') || simpleHeader('Puls');
   else if (state.tab === 'coach') head = simpleHeader('Coach', false, `<button class="chip" data-act="chat-new" aria-label="Neuer Chat">${I.plus}Neu</button>`);
   else head = simpleHeader(state.tab === 'trends' ? 'Trends' : 'Einstellungen', true);
-  paintApp(`${state.view}|${state.tab}`, `${head}<div class="screen${anim ? ' anim' : ''}">${state.tab === 'heute' ? statusBanner() : ''}${views[state.tab](anim)}</div>`);
+  // Bricht ein ganzer Bereich ab, bleibt der Rest der App bedienbar
+  const body = safe(() => views[state.tab](anim), null) ?? card('', `<h3>Dieser Bereich lässt sich gerade nicht anzeigen.</h3><p class="muted small">Die anderen Bereiche funktionieren weiter.</p><button class="btn ghost" data-act="diag" style="margin-top:12px">Diagnose senden</button>`);
+  const top = `${state.tab !== 'coach' ? staleChip() : ''}${state.tab === 'heute' ? safe(statusBanner) : ''}`;
+  paintApp(`${state.view}|${state.tab}`, `${head}<div class="screen${anim ? ' anim' : ''}">${top}${body}</div>`);
   if (draft && document.getElementById('askbox')) document.getElementById('askbox').value = draft;
   if (anim) animateCounts();
   startOrbs(app);
@@ -1077,54 +1310,52 @@ function viewToday(anim) {
   const m = state.model;
   const i = state.sel;
   const d = m.days[i];
-  const coach = E.buildCoach(m, i);
-  const insights = E.buildInsights(m, i, journal());
+  const insights = safe(() => E.buildInsights(m, i, journal()), []);
   const isLatest = i === m.days.length - 1;
-  const plan = isLatest ? E.bedtimePlan(m, i) : null;
-  const v = E.vitals(m, i);
+  const plan = isLatest ? safe(() => E.bedtimePlan(m, i), null) : null;
 
   // Training heute (ersetzt den allgemeinen Tagesplan)
-  const planCard = trainingCard(m, i, plan);
+  const planCard = safe(() => trainingCard(m, i, plan));
 
   // Morgen-Check (eine Zeile)
-  let journalRow = '';
-  if (i > 0) {
+  const journalRow = safe(() => {
+    if (i <= 0) return '';
     const date = E.addDays(d.date, -1);
     const a = journal()[date];
     const yes = a?._done ? questions().filter((q) => a[q.id]).map((q) => q.label) : null;
-    journalRow = yes
+    return yes
       ? `<section class="card slim">${rowLink(I.check, 'var(--green)', 'Morgen-Check erledigt', esc(yes.join(' · ') || 'Nichts Besonderes'), `data-act="journal" data-date="${date}"`)}</section>`
       : `<section class="card slim journal-cta">${rowLink(I.journal, 'var(--sleep)', 'Morgen-Check', `Was war ${dayTitle(date) === 'Gestern' ? 'gestern' : 'am Vortag'}? · 10 Sek.`, `data-act="journal" data-date="${date}"`)}</section>`;
-  }
-
-  // Körper (eine Zeile)
-  const bodyRow = v.items.length
-    ? `<section class="card slim">${rowLink(v.outside ? I.alert : I.check, v.outside ? 'var(--red)' : 'var(--green)', v.outside ? `${v.outside} Körperwert${v.outside > 1 ? 'e' : ''} auffällig` : 'Körperwerte normal', v.items.map((x) => x.label).join(' · '), 'data-tab="recovery"')}</section>`
-    : '';
+  });
 
   const shown = state.showAllInsights ? insights : insights.slice(0, 3);
-  const insightsCard = insights.length
-    ? card('Hinweise', `${shown.map(insightHtml).join('')}${insights.length > 3 ? `<button class="linkbtn" data-act="more-insights">${state.showAllInsights ? 'Weniger' : `Alle ${insights.length} Hinweise`}</button>` : ''}`)
-    : '';
+  const insightsCard = safe(() =>
+    insights.length
+      ? card('Hinweise', `${shown.map(insightHtml).join('')}${insights.length > 3 ? `<button class="linkbtn" data-act="more-insights">${state.showAllInsights ? 'Weniger' : `Alle ${insights.length} Hinweise`}</button>` : ''}`)
+      : '',
+  );
 
-  const acts = dayCard(d);
+  const acts = safe(() => dayCard(d));
 
-  let weekRow = '';
-  if (isLatest) {
+  const weekRow = safe(() => {
+    if (!isLatest) return '';
     const w = E.weeklyAssessment(m, i);
     const dots = m.days.slice(Math.max(0, i - 6), i + 1).map((x) => `<i style="background:${x.zone ? zoneColor(x.zone) : 'var(--track)'}"></i>`).join('');
-    weekRow = `<section class="card slim">${rowLink(I.trends, 'var(--text)', `Deine Woche: ${esc(w.verdict.label)}`, 'Bericht, Kalender & Einflüsse', 'data-tab="trends"', `<span class="weekdots">${dots}</span>`)}</section>`;
-  }
+    return `<section class="card slim">${rowLink(I.trends, 'var(--text)', `Deine Woche: ${esc(w.verdict.label)}`, 'Bericht, Kalender & Einflüsse', 'data-tab="trends"', `<span class="weekdots">${dots}</span>`)}</section>`;
+  });
 
-  const report = isLatest ? reportCard(m, i) : '';
-  const ht = E.healthTrends(m, i);
-  const healthRow = ht.flags.length
-    ? `<section class="card slim">${rowLink(I.alert, ht.verdict === 'arzt' ? 'var(--red)' : 'var(--yellow)', esc(ht.flags[0].title), ht.flags.length > 1 ? `+ ${ht.flags.length - 1} weitere${ht.flags.length > 2 ? '' : 'r'} Hinweis${ht.flags.length > 2 ? 'e' : ''} · Gesundheits-Check` : 'Gesundheits-Check · 7 Tage vs. deine Basis', 'data-tab="recovery"')}</section>`
-    : '';
-  const nutri = isLatest ? nutritionCard(m, i) : '';
-  return `${setupCard()}${telemetry(d)}${dials(d, anim)}${dashTiles(m, i)}
-    <h2 class="bighead">Mein Tag</h2>${illnessRow(m, i)}${planCard}${isLatest ? lifestyleCard() + padLogRow(d) : ''}${weekTrainingCard(m, i)}${report}${reviewCard(m, i)}${journalRow}${isLatest ? illQuestionCard(m) : ''}${isLatest ? sportQuestionCard(m) : ''}${healthRow}${acts}${goalsCard(m, i)}${nutri}${insightsCard}
-    <h2 class="bighead">Mein Dashboard</h2>${statsCard(m, i)}${weekRow}`;
+  const report = isLatest ? safe(() => reportCard(m, i)) : '';
+  const healthRow = safe(() => {
+    const ht = E.healthTrends(m, i);
+    return ht.flags.length
+      ? `<section class="card slim">${rowLink(I.alert, ht.verdict === 'arzt' ? 'var(--red)' : 'var(--yellow)', esc(ht.flags[0].title), ht.flags.length > 1 ? `+ ${ht.flags.length - 1} weitere${ht.flags.length > 2 ? '' : 'r'} Hinweis${ht.flags.length > 2 ? 'e' : ''} · Gesundheits-Check` : 'Gesundheits-Check · 7 Tage vs. deine Basis', 'data-tab="recovery"')}</section>`
+      : '';
+  });
+  const nutri = isLatest ? safe(() => nutritionCard(m, i)) : '';
+  // Jede Karte für sich: ein Fehler blendet nur diese Karte aus
+  return `${safe(setupCard)}${safe(() => telemetry(d))}${safe(() => dials(d, anim))}${safe(() => dashTiles(m, i))}
+    <h2 class="bighead">Mein Tag</h2>${safe(() => illnessRow(m, i))}${planCard}${isLatest ? safe(lifestyleCard) + safe(() => padLogRow(d)) : ''}${safe(() => weekTrainingCard(m, i))}${report}${safe(() => reviewCard(m, i))}${journalRow}${isLatest ? safe(() => illQuestionCard(m)) : ''}${isLatest ? safe(() => sportQuestionCard(m)) : ''}${healthRow}${acts}${safe(() => goalsCard(m, i))}${nutri}${insightsCard}
+    <h2 class="bighead">Mein Dashboard</h2>${safe(() => statsCard(m, i))}${weekRow}`;
 }
 
 // ------------------------------------------------------------------ Training heute, Infekt-Frühwarnung
@@ -2194,7 +2425,7 @@ function viewFood() {
   const parts = [];
 
   if (!state.demo && !Coach.coachConfig().apiKey) {
-    parts.push(`<section class="card slim">${rowLink(I.camera, 'var(--green)', 'Foto-Analyse aktivieren', 'Essen fotografieren – Claude erkennt Lebensmittel, Portionen und Nährwerte. Braucht deinen KI-Coach.', 'data-act="setup-coach"')}</section>`);
+    parts.push(safe(() => `<section class="card slim">${rowLink(I.camera, 'var(--green)', 'Foto-Analyse aktivieren', 'Essen fotografieren – Claude erkennt Lebensmittel, Portionen und Nährwerte. Braucht deinen KI-Coach.', 'data-act="setup-coach"')}</section>`));
   }
 
   // Bilanz: Kalorien und Makros gegen das Ziel
@@ -2210,14 +2441,14 @@ function viewFood() {
     const pct = target ? Math.min(100, (100 * t[k]) / target) : 0;
     return `<div class="fd-mac"><span class="fd-ml">${label}</span><div class="fd-bar"><i style="width:${pct.toFixed(0)}%;background:${col}"></i></div><span class="fd-mv"><b>${Math.round(t[k])}</b>${target ? ` / ${target}` : ''} g</span></div>`;
   }).join('');
-  parts.push(`<section class="card fd-hero">
+  parts.push(safe(() => `<section class="card fd-hero">
     <div class="fd-top"><div class="fd-ringbox">${ringSvg}<div class="fd-rtxt"><b>${int(t.kcal)}</b><small>${kcalT ? `von ${int(kcalT)} kcal` : 'kcal'}</small></div></div>
       <div class="fd-left">${kcalT ? `<b class="${over ? 'warn' : ''}">${left >= 0 ? int(left) : int(-left)}</b><small>${left >= 0 ? (isToday ? 'kcal noch offen' : 'kcal unter Ziel') : 'kcal über Ziel'}</small>` : '<small>Gewicht & Ziel eintragen – dann kennt Puls dein Kalorienziel.</small>'}
       ${t.h2o ? `<span class="fd-water">${I.drop}${de1(t.h2o / 1000)}${plan ? ` / ${de1(plan.water)}` : ''} L</span>` : ''}</div></div>
     ${macroBars}
     ${foodAddButtons(date)}
     ${!plan && !state.demo ? '<button class="linkbtn" data-act="profile">Gewicht & Ziel eintragen</button>' : ''}
-  </section>`);
+  </section>`));
 
   // Mahlzeiten nach Art
   if (meals.length) {
@@ -2226,13 +2457,13 @@ function viewFood() {
       .map((type) => [type, meals.filter((x) => x.type === type)])
       .filter(([, list]) => list.length);
     parts.push(
-      card(
+      safe(() => card(
         'Mahlzeiten',
         groups.map(([type, list]) => `<div class="fd-group"><div class="fd-gh"><span>${Food.MEAL_TYPES[type]}</span><span>${int(list.reduce((s2, x) => s2 + Food.mealTotals(x).kcal, 0))} kcal</span></div>${list.map(mealRow).join('')}</div>`).join(''),
-      ),
+      )),
     );
   } else {
-    parts.push(card('Mahlzeiten', `<p class="muted small">${isToday ? 'Noch nichts eingetragen. Ein Foto reicht – Claude erkennt Lebensmittel, Portionen und Nährwerte selbst. Schreiben musst du nichts. „Nachtragen“ ist für alles ohne Foto, z. B. „hab mir noch einen Nachschlag geholt“.' : 'An diesem Tag ist nichts eingetragen – mit „Nachtragen“ kannst du es nachholen.'}</p>`));
+    parts.push(safe(() => card('Mahlzeiten', `<p class="muted small">${isToday ? 'Noch nichts eingetragen. Ein Foto reicht – Claude erkennt Lebensmittel, Portionen und Nährwerte selbst. Schreiben musst du nichts. „Nachtragen“ ist für alles ohne Foto, z. B. „hab mir noch einen Nachschlag geholt“.' : 'An diesem Tag ist nichts eingetragen – mit „Nachtragen“ kannst du es nachholen.'}</p>`)));
   }
 
   // Tages-Check mit Tipps
@@ -2243,7 +2474,7 @@ function viewFood() {
       .map((x) => `<li class="fd-tip ${x.tone}"><span class="dt-ic" style="color:${ic[x.tone][0]}">${ic[x.tone][1]}</span><span>${esc(x.text)}</span></li>`)
       .join('');
     const score = review.score != null ? `<div class="fd-score"><b style="color:${review.score >= 80 ? 'var(--green)' : review.score >= 60 ? 'var(--yellow)' : 'var(--red)'}">${review.score}</b><small>Ernährungs-Score</small></div>` : '';
-    parts.push(card(review.done ? 'Tages-Check' : 'Bis jetzt', `${score}<ul class="fd-tips">${rows}</ul>`, '', 'food'));
+    parts.push(safe(() => card(review.done ? 'Tages-Check' : 'Bis jetzt', `${score}<ul class="fd-tips">${rows}</ul>`, '', 'food')));
   }
 
   // Nährstoffe
@@ -2267,7 +2498,7 @@ function viewFood() {
         return `<div class="fd-mic"><span>${x.label}</span><div class="fd-bar"><i style="width:${Math.min(100, pct)}%;background:${col}"></i></div><span class="fd-mv">${pct} %</span></div>`;
       })
       .join('');
-    parts.push(card('Nährstoffe', `<div class="trows">${rows}</div><h3 class="subhead">Vitamine & Mineralstoffe <small class="muted">(% vom Tagesbedarf)</small></h3>${micro}<p class="note">Vom Foto geschätzt – gut für Tendenzen, nicht aufs Milligramm. Richtwerte: DGE, WHO, EFSA.</p>`));
+    parts.push(safe(() => card('Nährstoffe', `<div class="trows">${rows}</div><h3 class="subhead">Vitamine & Mineralstoffe <small class="muted">(% vom Tagesbedarf)</small></h3>${micro}<p class="note">Vom Foto geschätzt – gut für Tendenzen, nicht aufs Milligramm. Richtwerte: DGE, WHO, EFSA.</p>`)));
   }
 
   // Woche
@@ -2288,7 +2519,7 @@ function viewFood() {
       wk.proteinOf ? `Eiweiß-Ziel an ${wk.proteinDays} von ${wk.proteinOf} Tagen` : null,
       wk.veg != null ? `Ø ${wk.veg} g Obst & Gemüse` : null,
     ].filter(Boolean);
-    parts.push(card('Diese Woche', `<div class="fd-week">${bars}</div><p class="small" style="margin-top:8px">${facts.length ? esc(facts.join(' · ')) : 'Noch kein Tag vollständig eingetragen.'}</p><p class="note">${wk.logged} von 7 Tagen vollständig eingetragen (mind. 2 Mahlzeiten). Strich = dein Kalorienziel.</p>`));
+    parts.push(safe(() => card('Diese Woche', `<div class="fd-week">${bars}</div><p class="small" style="margin-top:8px">${facts.length ? esc(facts.join(' · ')) : 'Noch kein Tag vollständig eingetragen.'}</p><p class="note">${wk.logged} von 7 Tagen vollständig eingetragen (mind. 2 Mahlzeiten). Strich = dein Kalorienziel.</p>`)));
   }
 
   // Zusammenhänge mit Schlaf und Recovery
@@ -2299,20 +2530,20 @@ function viewFood() {
     const body = ready.length
       ? ready.map((x) => `<div class="trow"><span class="tl">${x.label}</span><span class="tv">Recovery ${pct(x.rec, '')}</span><span class="td muted">HRV ${pct(x.hrv)}</span><span class="ts muted">${x.n[0]}/${x.n[1]} T.</span></div>`).join('') + '<p class="note">Nacht danach: Tage „mit“ gegen „ohne“, jeweils dein Schnitt.</p>'
       : `<p class="small muted">Noch zu wenig Daten: Puls vergleicht z. B. Tage mit später Mahlzeit gegen Tage ohne – erst ab ${Food.MIN_DAYS} Tagen je Gruppe ist das aussagekräftig. Bisher ${fx.rows} vollständig eingetragene Tage mit Nacht danach.</p>`;
-    parts.push(card('Was dein Essen mit dir macht', body));
+    parts.push(safe(() => card('Was dein Essen mit dir macht', body)));
   }
 
   // Was koche ich? Rezepte passend zu Zielen – auch aus dem, was im Kühlschrank ist
   const last = ls.get(LS.recipes, null);
   parts.push(
-    card(
+    safe(() => card(
       'Was koche ich?',
       `<p class="muted small">Rezepte, die zu deinen Zielen und zu dem passen, was dir heute noch fehlt – mit Nährwerten pro Portion.</p>
       <div class="fd-add"><button class="btn" data-act="recipe-fridge">${I.fridge}Kühlschrank</button><button class="btn ghost" data-act="recipe-ideas">${I.meal}Ideen</button></div>
       ${last?.rezepte?.length ? `<button class="linkbtn" data-act="recipe-last">Letzte Vorschläge ansehen (${last.rezepte.length})</button>` : ''}`,
-    ),
+    )),
   );
-  parts.push(`<section class="card slim">${rowLink(I.coach, 'var(--green)', 'Frag den Coach', 'z. B. „Was soll ich heute noch essen?“', 'data-ask="Was soll ich heute noch essen, damit mein Tag ernährungsmäßig passt?"')}</section>`);
+  parts.push(safe(() => `<section class="card slim">${rowLink(I.coach, 'var(--green)', 'Frag den Coach', 'z. B. „Was soll ich heute noch essen?“', 'data-ask="Was soll ich heute noch essen, damit mein Tag ernährungsmäßig passt?"')}</section>`));
   return parts.join('');
 }
 
@@ -2572,7 +2803,7 @@ function viewRecovery(anim) {
   const d = m.days[i];
   const { span, labels, every } = trendSpan();
   const parts = [];
-  parts.push(`<section class="hero" style="--glow:${zoneColor(d.zone)}">
+  parts.push(safe(() => `<section class="hero" style="--glow:${zoneColor(d.zone)}">
     ${orbRing(ring({ value: d.recovery, max: 100, color: zoneColor(d.zone), size: 200, stroke: 19, label: d.recovery == null ? '–' : `${d.recovery}%`, sub: d.recovery == null ? 'keine Daten' : `Recovery · ${zoneName(d.zone)}`, labelSize: 54, count: d.recovery, suffix: '%', anim, glow: true }), zoneHex(d.zone), 156, [
       { k: 'HRV', v: isNum(d.hrv) ? Math.round(d.hrv) : null, u: 'ms' },
       { k: 'Ruhepuls', v: d.rhr, u: 'bpm' },
@@ -2582,24 +2813,24 @@ function viewRecovery(anim) {
     <p class="hero-text">${d.recovery == null ? 'Für diesen Tag fehlen die Schlafdaten.' : esc(d.alarm ? 'Mehrere Werte auffällig – vielleicht ein Infekt. Heute ist Ruhe das beste Training.' : ZONE_TEXT[d.zone])} ${infoBtn('recovery')}</p>
     ${d.recovery != null ? recoveryCompare(m, i) : ''}
     ${driversLine(d)}
-  </section>`);
-  parts.push(factorsCard(d));
-  parts.push(illnessCard(m, i));
-  if (i === m.days.length - 1) parts.push(illModelCard(m));
-  parts.push(bodyCheckCard(E.vitals(m, i)));
-  parts.push(healthTrendsCard(m, i));
-  parts.push(stressCard(d));
-  if (i === m.days.length - 1) parts.push(ageCard(m));
-  parts.push(`<h2 class="section">Verlauf</h2>${rangeSeg()}`);
+  </section>`));
+  parts.push(safe(() => factorsCard(d)));
+  parts.push(safe(() => illnessCard(m, i)));
+  if (i === m.days.length - 1) parts.push(safe(() => illModelCard(m)));
+  parts.push(safe(() => bodyCheckCard(E.vitals(m, i))));
+  parts.push(safe(() => healthTrendsCard(m, i)));
+  parts.push(safe(() => stressCard(d)));
+  if (i === m.days.length - 1) parts.push(safe(() => ageCard(m)));
+  parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
   const recs = span.map((x) => x.recovery).filter(isNum);
-  parts.push(card('Recovery', `${bars({ values: span.map((x) => ({ v: x.recovery, color: zoneColor(x.zone) })), labels, every, max: 100, refs: [{ v: 67, color: 'var(--grid)', dash: true }, { v: 34, color: 'var(--grid)', dash: true }] })}
-    ${recs.length ? note(`Ø ${Math.round(E.mean(recs))} % · <span class="up">${span.filter((x) => x.zone === 'green').length} grün</span>, <span style="color:var(--yellow)">${span.filter((x) => x.zone === 'yellow').length} gelb</span>, <span class="down">${span.filter((x) => x.zone === 'red').length} rot</span>`) : ''}`));
+  parts.push(safe(() => card('Recovery', `${bars({ values: span.map((x) => ({ v: x.recovery, color: zoneColor(x.zone) })), labels, every, max: 100, refs: [{ v: 67, color: 'var(--grid)', dash: true }, { v: 34, color: 'var(--grid)', dash: true }] })}
+    ${recs.length ? note(`Ø ${Math.round(E.mean(recs))} % · <span class="up">${span.filter((x) => x.zone === 'green').length} grün</span>, <span style="color:var(--yellow)">${span.filter((x) => x.zone === 'yellow').length} gelb</span>, <span class="down">${span.filter((x) => x.zone === 'red').length} rot</span>`) : ''}`)));
   const hrvNote = d.hrv7 && d.hrvNormal
     ? `Heute ${Math.round(d.hrv ?? 0)} ms · 7-Tage-Schnitt ${Math.round(d.hrv7)} ms – ${d.hrvTrend === 'low' ? '<span class="down">unter</span>' : d.hrvTrend === 'high' ? '<span class="up">über</span>' : 'in'} deinem Normalbereich (${Math.round(d.hrvNormal[0])}–${Math.round(d.hrvNormal[1])}). Trend: ${trendWord(E.trend(span.map((x) => x.hrv))) || '–'}. Höher ist besser.`
     : 'Höher ist besser. Der Normalbereich erscheint nach 3 Wochen Daten.';
   const rhrs = span.map((x) => x.rhr).filter(isNum);
   parts.push(
-    card(
+    safe(() => card(
       'HRV',
       `${lines({
         series: [
@@ -2613,12 +2844,12 @@ function viewRecovery(anim) {
       })}<div class="legend"><span>● Nacht</span><span>— 7-Tage-Schnitt</span><span><i style="background:var(--band)"></i>dein Normalbereich</span></div>${note(hrvNote)}`,
       '',
       'hrv',
-    ),
+    )),
   );
-  parts.push(card('Ruhepuls', `${lines({ series: [{ values: span.map((x) => x.rhr), color: 'var(--red)', width: 1.2, opacity: 0.55, dots: state.range <= 30 }, { values: span.map((x) => x.rhr3), color: 'var(--red)', width: 2.5 }], labels, every, unit: 'bpm' })}
-    ${rhrs.length ? note(`Heute ${d.rhr ?? '–'} bpm · Schnitt ${de1(E.mean(rhrs))} bpm · niedrigster ${Math.min(...rhrs)}, höchster ${Math.max(...rhrs)}. Trend: ${trendWord(E.trend(span.map((x) => x.rhr)), false) || '–'}. Niedriger ist besser – ein Anstieg um 3+ bpm deutet auf Stress, Alkohol oder einen Infekt.`) : ''}`));
-  parts.push(influencesCard(m, 5));
-  parts.push(`<section class="card slim">${rowLink(I.trends, 'var(--text)', 'Trends & Wochenbericht', 'Kalender, Einflüsse, lange Verläufe', 'data-tab="trends"')}</section>`);
+  parts.push(safe(() => card('Ruhepuls', `${lines({ series: [{ values: span.map((x) => x.rhr), color: 'var(--red)', width: 1.2, opacity: 0.55, dots: state.range <= 30 }, { values: span.map((x) => x.rhr3), color: 'var(--red)', width: 2.5 }], labels, every, unit: 'bpm' })}
+    ${rhrs.length ? note(`Heute ${d.rhr ?? '–'} bpm · Schnitt ${de1(E.mean(rhrs))} bpm · niedrigster ${Math.min(...rhrs)}, höchster ${Math.max(...rhrs)}. Trend: ${trendWord(E.trend(span.map((x) => x.rhr)), false) || '–'}. Niedriger ist besser – ein Anstieg um 3+ bpm deutet auf Stress, Alkohol oder einen Infekt.`) : ''}`)));
+  parts.push(safe(() => influencesCard(m, 5)));
+  parts.push(safe(() => `<section class="card slim">${rowLink(I.trends, 'var(--text)', 'Trends & Wochenbericht', 'Kalender, Einflüsse, lange Verläufe', 'data-tab="trends"')}</section>`));
   return parts.join('');
 }
 
@@ -2779,7 +3010,7 @@ function viewSleep(anim) {
   const parts = [];
 
   if (s) {
-    parts.push(`<section class="hero" style="--glow:var(--sleep)">
+    parts.push(safe(() => `<section class="hero" style="--glow:var(--sleep)">
       ${orbRing(ring({ value: d.perf, max: 100, color: 'var(--sleep)', size: 184, stroke: 17, label: `${Math.round(d.perf)}%`, sub: 'Performance', labelSize: 48, count: Math.round(d.perf), suffix: '%', anim, glow: true }), HEX.sleep, 142, [
         { k: 'Effizienz', v: isNum(d.eff) ? Math.round(d.eff * 100) : null, u: '%' },
         { k: 'Tief', v: isNum(d.stages?.deep) ? Math.round(d.stages.deep) : null, u: '%' },
@@ -2791,14 +3022,14 @@ function viewSleep(anim) {
         <div><span>${E.fmtDur(d.need.total)}</span><small>Bedarf</small></div>
         <div><span>${isNum(s.bed) ? clockDE(s.bed) : '–'}</span><small>Beginn</small></div>
         <div><span>${isNum(s.wake) ? clockDE(s.wake) : '–'}</span><small>Ende</small></div>
-      </div></section>`);
+      </div></section>`));
   } else {
-    parts.push(card('', '<h3>Keine Schlafdaten für diese Nacht</h3><p class="muted small">Öffne kurz Garmin Connect, damit die Uhr synchronisiert.</p>'));
+    parts.push(safe(() => card('', '<h3>Keine Schlafdaten für diese Nacht</h3><p class="muted small">Öffne kurz Garmin Connect, damit die Uhr synchronisiert.</p>')));
   }
 
-  parts.push(isLatest ? tonightCard(E.bedtimePlan(m, i)) : card('Bedarf in dieser Nacht', needRows(d.need)));
-  if (s?.levels?.length) parts.push(card('Schlafphasen', hypnogram(s.levels, s.bed, clockDE)));
-  if (s) parts.push(stagesCard(d));
+  parts.push(safe(() => isLatest ? tonightCard(E.bedtimePlan(m, i)) : card('Bedarf in dieser Nacht', needRows(d.need))));
+  if (s?.levels?.length) parts.push(safe(() => card('Schlafphasen', hypnogram(s.levels, s.bed, clockDE))));
+  if (s) parts.push(safe(() => stagesCard(d)));
   if (s) {
     const t = [];
     if (d.restorative != null) t.push(tile('Erholsam', E.fmtDur(d.restorative), 'Std.', 'Tief + REM'));
@@ -2807,13 +3038,13 @@ function viewSleep(anim) {
     if (d.debt7 != null) t.push(tile('Schlafschuld', E.fmtDur(d.debt7), 'Std.', '7 Nächte'));
     if (s.score != null) t.push(tile('Garmin-Score', s.score));
     if (s.resp != null) t.push(tile('Atmung', de1(s.resp), '/Min.'));
-    parts.push(card('Kennzahlen', `<div class="grid">${t.join('')}</div>`));
+    parts.push(safe(() => card('Kennzahlen', `<div class="grid">${t.join('')}</div>`)));
   }
 
   const { span, labels, every } = trendSpan();
-  parts.push(`<h2 class="section">Verlauf</h2>${rangeSeg()}`);
+  parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
   parts.push(
-    card(
+    safe(() => card(
       'Schlaf und Bedarf',
       `${bars({
         values: span.map((n) => ({ v: n.sleepMin != null ? n.sleepMin / 60 : null, color: n.perf == null ? 'var(--track)' : n.perf >= 85 ? 'var(--sleep)' : n.perf >= 70 ? 'var(--yellow)' : 'var(--red)' })),
@@ -2823,13 +3054,13 @@ function viewSleep(anim) {
         min: 0,
         unit: 'Std.',
       })}<div class="legend"><span><i style="background:var(--sleep)"></i>≥ 85 %</span><span><i style="background:var(--yellow)"></i>70–84 %</span><span><i style="background:var(--red)"></i>&lt; 70 %</span><span>— Bedarf</span></div>${sleepNote(span)}`,
-    ),
+    )),
   );
   const win = span.slice(-14);
   const beds = win.map((n) => n.sleep?.bed).filter(isNum);
   const wakes = win.map((n) => n.sleep?.wake).filter(isNum);
-  parts.push(card('Schlafenszeiten', `${sleepWindows(win.map((n) => ({ bed: n.sleep?.bed ?? null, wake: n.sleep?.wake ?? null, label: state.range === 7 ? wdShort(n.date) : shortDate(n.date) })), clockDE)}
-    ${beds.length >= 3 ? note(`Im Schnitt eingeschlafen um ${clockDE(E.mean(beds))} (±${Math.round(E.sd(beds) || 0)} Min.), aufgewacht um ${clockDE(E.mean(wakes))} (±${Math.round(E.sd(wakes) || 0)} Min.). Je gleichmäßiger, desto besser deine Recovery.`) : ''}`));
+  parts.push(safe(() => card('Schlafenszeiten', `${sleepWindows(win.map((n) => ({ bed: n.sleep?.bed ?? null, wake: n.sleep?.wake ?? null, label: state.range === 7 ? wdShort(n.date) : shortDate(n.date) })), clockDE)}
+    ${beds.length >= 3 ? note(`Im Schnitt eingeschlafen um ${clockDE(E.mean(beds))} (±${Math.round(E.sd(beds) || 0)} Min.), aufgewacht um ${clockDE(E.mean(wakes))} (±${Math.round(E.sd(wakes) || 0)} Min.). Je gleichmäßiger, desto besser deine Recovery.`) : ''}`)));
   return parts.join('');
 }
 
@@ -2882,11 +3113,11 @@ function viewStrain(anim) {
   const d = m.days[i];
   const S = m.settings;
   const zones = E.hrZones(d.rhrRef, S.maxHr);
-  const coach = E.buildCoach(m, i);
+  const coach = safe(() => E.buildCoach(m, i), {});
   const colors = ['var(--z1)', 'var(--z2)', 'var(--z3)', 'var(--z4)', 'var(--z5)'];
   const parts = [];
 
-  parts.push(`<section class="hero" style="--glow:var(--strain)">
+  parts.push(safe(() => `<section class="hero" style="--glow:var(--strain)">
     ${orbRing(ring({ value: d.strain, max: 21, color: 'var(--strain)', size: 184, stroke: 17, label: de1(d.strain), sub: 'Strain von 21', band: d.target ? [d.target.low, d.target.high] : null, labelSize: 48, count: d.strain, digits: 1, anim, glow: true }), HEX.strain, 142, [
       { k: 'Ziel', v: d.target ? `${de1(d.target.low)}–${de1(d.target.high)}` : null },
       { k: 'Zone 4–5', v: d.zoneMin ? Math.round(d.zoneMin[3] + d.zoneMin[4]) : null, u: 'min' },
@@ -2897,10 +3128,10 @@ function viewStrain(anim) {
       <div><span>${d.stats?.kcal != null ? int(d.stats.kcal) : '–'}</span><small>kcal</small></div>
       <div><span>${d.stats?.steps != null ? int(d.stats.steps) : '–'}</span><small>Schritte</small></div>
       <div><span>${d.zoneMin ? d.zoneMin.reduce((a, b) => a + b, 0) : '–'}</span><small>aktive Min.</small></div>
-    </div></section>`);
+    </div></section>`));
 
   parts.push(
-    card(
+    safe(() => card(
       'Strain-Coach',
       `${d.target ? `<div class="row between"><span class="muted small">Dein Ziel heute</span><span class="target-pill">${de1(d.target.low)}–${de1(d.target.high)}</span></div>${strainGauge(d.strain, d.target)}` : '<p class="muted small">Ohne Recovery kein Ziel.</p>'}
       ${d.target && d.strain != null ? `<p class="small" style="margin-bottom:4px">Bisher <b>${de1(d.strain)}</b> von deinem Ziel <b>${de1(d.target.low)}–${de1(d.target.high)}</b> (passend zu Recovery ${d.recovery ?? '–'} %).</p>` : ''}
@@ -2908,40 +3139,40 @@ function viewStrain(anim) {
       ${coach.plan ? `<p class="small muted" style="margin-top:6px">${esc(coach.plan)}</p>` : ''}`,
       '',
       'strain',
-    ),
+    )),
   );
 
-  if (d.acts.length) parts.push(card('Aktivitäten', d.acts.map(actRow).join('')));
+  if (d.acts.length) parts.push(safe(() => card('Aktivitäten', d.acts.map(actRow).join(''))));
   const series = d.raw.hr?.series;
   if (series?.length > 5) {
     const top = series.reduce((a, b) => (b[1] > a[1] ? b : a));
-    parts.push(card('Puls im Tagesverlauf', `${hrCurve(series, zones, colors)}<div class="legend">${zones.map((z, k) => `<span><i style="background:${colors[k]}"></i>Z${z.zone}</span>`).join('')}</div>
-      ${note(`Höchster Puls ${top[1]} bpm gegen ${clockDE(top[0])} Uhr · Ruhepuls ${d.rhrRef} bpm. Belastung zählt ab Zone 1 (${zones[0].lo} bpm) – je höher die Zone, desto mehr.`)}`));
+    parts.push(safe(() => card('Puls im Tagesverlauf', `${hrCurve(series, zones, colors)}<div class="legend">${zones.map((z, k) => `<span><i style="background:${colors[k]}"></i>Z${z.zone}</span>`).join('')}</div>
+      ${note(`Höchster Puls ${top[1]} bpm gegen ${clockDE(top[0])} Uhr · Ruhepuls ${d.rhrRef} bpm. Belastung zählt ab Zone 1 (${zones[0].lo} bpm) – je höher die Zone, desto mehr.`)}`)));
   }
   if (d.zoneMin && d.zoneMin.some((v) => v > 0)) {
     const max = Math.max(1, ...d.zoneMin);
-    parts.push(card('Zeit in Pulszonen', `${zones.map((z, k) => `<div class="zonebar"><span>Z${z.zone}</span><div class="bar"><i style="width:${(100 * d.zoneMin[k]) / max}%;background:${colors[k]}"></i></div><span class="m">${d.zoneMin[k]} Min.</span></div>`).join('')}
-      <p class="muted small" style="margin-top:8px">${zones.map((z) => `Z${z.zone} ${z.lo}–${z.hi}`).join(' · ')} bpm</p>`));
+    parts.push(safe(() => card('Zeit in Pulszonen', `${zones.map((z, k) => `<div class="zonebar"><span>Z${z.zone}</span><div class="bar"><i style="width:${(100 * d.zoneMin[k]) / max}%;background:${colors[k]}"></i></div><span class="m">${d.zoneMin[k]} Min.</span></div>`).join('')}
+      <p class="muted small" style="margin-top:8px">${zones.map((z) => `Z${z.zone} ${z.lo}–${z.hi}`).join(' · ')} bpm</p>`)));
   }
   if (d.load) {
     const r = d.load.ratio;
     const [label, color] = r > 1.5 ? ['Belastungsspitze', 'var(--red)'] : r > 1.3 ? ['Steigt schnell', 'var(--yellow)'] : r >= 0.8 ? ['Optimal', 'var(--green)'] : ['Erholungsphase', 'var(--strain)'];
     const pos = Math.max(0, Math.min(100, ((r - 0.4) / 1.4) * 100));
-    parts.push(card('Trainingslast', `<div class="row between"><div class="bignum">${r.toFixed(2).replace('.', ',')}</div><div style="color:${color};font-weight:750">${label}</div></div>
+    parts.push(safe(() => card('Trainingslast', `<div class="row between"><div class="bignum">${r.toFixed(2).replace('.', ',')}</div><div style="color:${color};font-weight:750">${label}</div></div>
       <div class="acwr"><i></i><i></i><i></i><i></i><b style="left:${pos}%"></b></div>
       <div class="acwr-l"><span>0,4</span><span>0,8</span><span>1,3</span><span>1,5</span><span>1,8</span></div>
-      ${note(`Deine letzten 7 Tage im Vergleich zu den 4 Wochen davor. ${r > 1.5 ? 'Du hast deutlich mehr gemacht als gewohnt – jetzt nicht weiter steigern.' : r > 1.3 ? 'Du steigerst gerade schnell – gut beobachten.' : r >= 0.8 ? 'Genau richtig: Du baust Fitness auf, ohne dich zu überlasten.' : 'Weniger als sonst – gut zur Erholung, auf Dauer verlierst du aber Fitness.'}`)}`, '', 'load'));
+      ${note(`Deine letzten 7 Tage im Vergleich zu den 4 Wochen davor. ${r > 1.5 ? 'Du hast deutlich mehr gemacht als gewohnt – jetzt nicht weiter steigern.' : r > 1.3 ? 'Du steigerst gerade schnell – gut beobachten.' : r >= 0.8 ? 'Genau richtig: Du baust Fitness auf, ohne dich zu überlasten.' : 'Weniger als sonst – gut zur Erholung, auf Dauer verlierst du aber Fitness.'}`)}`, '', 'load')));
   }
   const { span, labels, every } = trendSpan();
   const avg7 = span.map((x) => {
     const w = m.days.slice(Math.max(0, x.i - 6), x.i + 1).map((y) => y.strain).filter(isNum);
     return w.length >= 3 ? E.mean(w) : null;
   });
-  parts.push(`<h2 class="section">Verlauf</h2>${rangeSeg()}`);
+  parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
   const strains = span.filter((x) => x.strain != null);
   const peak = strains.length ? strains.reduce((a, b) => (b.strain > a.strain ? b : a)) : null;
-  parts.push(card('Strain', `${bars({ values: span.map((x) => ({ v: x.strain, color: 'var(--strain)' })), line: avg7, labels, every, max: 21 })}<div class="legend"><span><i style="background:var(--strain)"></i>pro Tag</span><span>— 7-Tage-Schnitt</span></div>
-    ${peak ? note(`Ø ${de1(E.mean(strains.map((x) => x.strain)))} pro Tag · höchster ${de1(peak.strain)} am ${shortDate(peak.date)} · ${strains.filter((x) => x.strain >= 14).length} harte Tage (ab 14).`) : ''}`));
+  parts.push(safe(() => card('Strain', `${bars({ values: span.map((x) => ({ v: x.strain, color: 'var(--strain)' })), line: avg7, labels, every, max: 21 })}<div class="legend"><span><i style="background:var(--strain)"></i>pro Tag</span><span>— 7-Tage-Schnitt</span></div>
+    ${peak ? note(`Ø ${de1(E.mean(strains.map((x) => x.strain)))} pro Tag · höchster ${de1(peak.strain)} am ${shortDate(peak.date)} · ${strains.filter((x) => x.strain >= 14).length} harte Tage (ab 14).`) : ''}`)));
   return parts.join('');
 }
 
@@ -2986,9 +3217,9 @@ function habitsCard(m) {
 function viewTrends() {
   const m = state.model;
   const last = m.days.length - 1;
-  const w = E.weeklyAssessment(m, last);
-  const c = w.current;
-  const p = w.previous;
+  const w = safe(() => E.weeklyAssessment(m, last), null); // fehlt er, fehlt nur die Wochenbericht-Karte
+  const c = w?.current;
+  const p = w?.previous;
   const row = (name, cur, prev, fmt, better, fmtDelta = (v) => sign(v, Math.abs(v) < 10 ? 1 : 0)) => {
     if (cur == null) return '';
     const delta = prev == null ? null : cur - prev;
@@ -2996,7 +3227,7 @@ function viewTrends() {
     return `<tr><td>${name}</td><td>${fmt(cur)}</td><td class="muted">${prev == null ? '–' : fmt(prev)}</td><td class="${good}">${delta == null ? '' : fmtDelta(delta)}</td></tr>`;
   };
   const parts = [];
-  parts.push(`<section class="card"><h2>Wochenbericht</h2>
+  parts.push(safe(() => `<section class="card"><h2>Wochenbericht</h2>
     <div class="verdict ${w.verdict.tone}">${esc(w.verdict.label)}</div>
     <p style="margin:10px 0">${esc(w.verdict.text)}</p>
     <ul class="bullets">${w.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>
@@ -3006,15 +3237,15 @@ function viewTrends() {
       ${row('Ruhepuls', c.rhr, p.rhr, (v) => `${de1(v)}`, false)}
       ${row('Schlaf', c.sleep, p.sleep, (v) => `${E.fmtDur(v)}`, true, (v) => `${v >= 0 ? '+' : ''}${E.fmtDur(v)}`)}
       ${row('Strain', c.strain, p.strain, (v) => de1(v), true)}
-    </table></section>`);
-  parts.push(lifeInsightsCard());
-  parts.push(monthCard(m));
-  parts.push(calendarCard(m));
-  parts.push(influencesCard(m));
-  parts.push(habitsCard(m));
-  parts.push(journalListCard(m));
+    </table></section>`));
+  parts.push(safe(() => lifeInsightsCard()));
+  parts.push(safe(() => monthCard(m)));
+  parts.push(safe(() => calendarCard(m)));
+  parts.push(safe(() => influencesCard(m)));
+  parts.push(safe(() => habitsCard(m)));
+  parts.push(safe(() => journalListCard(m)));
   const span = m.days.slice(Math.max(0, last - 89));
-  parts.push(card('HRV · 3 Monate', `${lines({ series: [{ values: span.map((x) => x.hrv7), color: 'var(--sleep)', width: 2.5 }], band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) }, labels: span.map((x) => shortDate(x.date)), every: 21, unit: 'ms' })}`));
+  parts.push(safe(() => card('HRV · 3 Monate', `${lines({ series: [{ values: span.map((x) => x.hrv7), color: 'var(--sleep)', width: 2.5 }], band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) }, labels: span.map((x) => shortDate(x.date)), every: 21, unit: 'ms' })}`)));
   const weeks = [];
   for (let k = last; k >= 0 && weeks.length < 13; k -= 7) weeks.unshift(m.days.slice(Math.max(0, k - 6), k + 1));
   const wavg = (f) => weeks.map((wk) => {
@@ -3022,8 +3253,8 @@ function viewTrends() {
     return v.length ? E.mean(v) : null;
   });
   const wl = weeks.map((wk) => shortDate(wk[0].date));
-  parts.push(card('Wochenschnitt Recovery', bars({ values: wavg((x) => x.recovery).map((v) => ({ v, color: v == null ? 'var(--track)' : scoreColor(v) })), labels: wl, every: 3, max: 100 })));
-  parts.push(card('Wochenschnitt Schlaf', bars({ values: wavg((x) => (x.sleepMin == null ? null : x.sleepMin / 60)).map((v) => ({ v, color: 'var(--sleep)' })), labels: wl, every: 3, min: 0, unit: 'Std.' })));
+  parts.push(safe(() => card('Wochenschnitt Recovery', bars({ values: wavg((x) => x.recovery).map((v) => ({ v, color: v == null ? 'var(--track)' : scoreColor(v) })), labels: wl, every: 3, max: 100 }))));
+  parts.push(safe(() => card('Wochenschnitt Schlaf', bars({ values: wavg((x) => (x.sleepMin == null ? null : x.sleepMin / 60)).map((v) => ({ v, color: 'var(--sleep)' })), labels: wl, every: 3, min: 0, unit: 'Std.' }))));
   return parts.join('');
 }
 
@@ -3881,6 +4112,7 @@ async function restoreBackup(file) {
     payload = await Backup.openBackup(env, state.demo ? Backup.DEMO_PASS : ls.get(LS.pass), state.demo ? null : ls.get(LS.key));
   } catch (err) {
     if (err?.message === 'NO_BACKUP') return toast('Das ist keine Puls-Backup-Datei.');
+    if (err?.message === 'BAD_DATA') return toast('Die Backup-Datei ist beschädigt – nichts geändert.');
     const pass = prompt(err?.message === 'WRONG_PASSPHRASE' ? 'Dieses Backup ist mit einem anderen Passwort verschlüsselt. Dein Daten-Passwort von damals:' : 'Dein Daten-Passwort für dieses Backup:');
     if (!pass) return toast('Nichts geändert.');
     try {
@@ -4090,7 +4322,7 @@ function viewSettings() {
     <button class="btn ghost" data-act="replay-onboarding">Einführung nochmal zeigen</button>
     ${state.demo ? '<button class="btn" data-act="demo-off">Demo beenden</button>' : '<button class="btn ghost" data-act="demo">Demo-Daten ansehen</button>'}
     <button class="btn danger" data-act="logout">Abmelden</button>
-    <p class="muted small" style="margin-top:10px">Puls ${VERSION}</p>
+    <p class="muted small" style="margin-top:10px">Puls ${VERSION}${cardErrors.n ? ` · ${cardErrors.n === 1 ? 'eine Karte' : `${cardErrors.n} Karten`} wegen eines Fehlers ausgeblendet – <button class="linkbtn inline" data-act="diag">Diagnose senden</button>` : ''}</p>
   </section>`;
 }
 
@@ -4313,8 +4545,16 @@ app.addEventListener('click', async (e) => {
       render();
       break;
     case 'reload':
+      if (state.view === 'error') {
+        state.view = 'loading';
+        render();
+      }
       state.error = null;
+      resetRetry();
       await loadData();
+      break;
+    case 'diag':
+      sendDiag();
       break;
     case 'demo':
       startDemo();
@@ -4554,9 +4794,24 @@ document.addEventListener('visibilitychange', async () => {
     intent = takeIntent() || intent;
     applyIntent();
   }
-  if (document.visibilityState !== 'visible' || state.view !== 'main' || state.demo) return;
-  if (Date.now() - state.lastFetch > 60e3) await loadData({ silent: true });
+  if (document.visibilityState !== 'visible' || state.demo) return;
+  // Hängt die App beim Laden, ohne Daten oder mit Fehler: beim Zurückkommen gleich nochmal
+  if (['loading', 'nodata', 'error'].includes(state.view)) {
+    resetRetry();
+    await restartHangingLoad();
+    await loadData({ silent: true });
+    if (state.view === 'main') autoSync();
+    return;
+  }
+  if (state.view !== 'main') return;
+  if (state.stale || Date.now() - state.lastFetch > 60e3) await loadData({ silent: true });
   autoSync();
+});
+// Netz wieder da: letzten Stand bzw. Fehleransicht gleich ersetzen
+window.addEventListener('online', () => {
+  if (state.demo || !(state.stale || ['loading', 'nodata', 'error'].includes(state.view))) return;
+  resetRetry();
+  loadData({ silent: true });
 });
 setInterval(() => {
   if (document.visibilityState === 'visible' && state.view === 'main' && !state.demo && !state.syncing && !state.chat.busy) loadData({ silent: true });
@@ -4570,14 +4825,49 @@ setInterval(() => {
   if (document.visibilityState === 'visible' && state.view === 'main' && state.tab === 'heute' && !state.sheet) render();
 }, 60e3);
 
+/** Würde ein Neuladen gerade etwas kaputt machen (offenes Blatt, Foto-Analyse, Coach-Antwort, Eingabe)? */
+function updateBlocked({ hidden = false } = {}) {
+  if (state.sheet || state.foodJob || state.chat.busy || document.body.classList.contains('cam-open')) return true;
+  if (document.getElementById('askbox')?.value.trim()) return true;
+  const el = document.activeElement;
+  if (!el || !el.matches?.('input, textarea, select, [contenteditable="true"]')) return false;
+  // Beim Wechsel in den Hintergrund zählt ein fokussiertes Feld nur, wenn schon etwas darin steht
+  return !hidden || el.isContentEditable || fieldDirty(el);
+}
+
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  // Neue Version: sobald der neue Service Worker übernimmt, einmal neu laden.
+  // Neue Version: sobald der neue Service Worker übernimmt, neu laden – aber nie mitten in einer Eingabe.
+  // Sonst ein Hinweis zum Antippen; von selbst lädt Puls dann beim nächsten Wechsel in den Hintergrund.
   const hadController = !!navigator.serviceWorker.controller;
+  let pending = false;
   let reloaded = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || reloaded) return;
+  const reloadNow = () => {
+    if (reloaded) return;
     reloaded = true;
     location.reload();
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // Erster Start: die Daten kamen noch am Service Worker vorbei – einmal über ihn holen, damit Puls auch offline startet
+    if (!hadController) {
+      if (state.store && !state.demo) loadData({ silent: true }); // nicht auf dem Sperrbildschirm (Passwortfeld bliebe sonst nicht)
+      return;
+    }
+    if (pending || reloaded) return;
+    pending = true;
+    if (!updateBlocked()) return reloadNow();
+    document.getElementById('updnote')?.remove();
+    const note = document.createElement('button');
+    note.id = 'updnote';
+    note.className = 'updnote';
+    note.textContent = 'Neue Version – tippen zum Laden';
+    note.addEventListener('click', () => {
+      if ((state.foodJob?.busy || state.chat.busy) && !confirm('Gerade läuft noch eine Auswertung. Trotzdem neu laden?')) return;
+      reloadNow();
+    });
+    document.body.appendChild(note);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (pending && document.visibilityState === 'hidden' && !updateBlocked({ hidden: true })) reloadNow();
   });
   navigator.serviceWorker
     .register('sw.js', { updateViaCache: 'none' })
@@ -4596,13 +4886,14 @@ window.__puls = {
   version: VERSION,
   summary() {
     const m = state.model;
-    if (!m || m.empty) return { version: VERSION, view: state.view, status: state.store?.status || null, days: 0 };
+    if (!m || m.empty) return { version: VERSION, view: state.view, status: state.store?.status || null, days: 0, cardErrors: cardErrors.n, fault: state.fault?.kind || null };
     const count = (f) => m.days.filter(f).length;
     return {
       version: VERSION,
       view: state.view,
       status: state.store?.status || null,
       days: m.days.length,
+      cardErrors: cardErrors.n, // ausgeblendete Karten (nur Anzahl)
       latestIsToday: m.days[m.days.length - 1].date === todayIso(),
       sleep: count((d) => d.sleep),
       levels: count((d) => d.sleep?.levels?.length),

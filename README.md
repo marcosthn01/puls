@@ -251,6 +251,14 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
   von einem geplanten Lauf.
 - **Schneller Start:** Die App-Dateien kommen aus dem Speicher des iPhones; die Daten wartet Puls
   höchstens 2,5 Sekunden aus dem Netz ab, sonst zeigt es erst den letzten Stand und lädt gleich nach.
+- **Offline und Störungen:** Ohne Netz, bei Server-Fehlern oder einer WLAN-Anmeldeseite zeigt Puls den
+  letzten guten Stand mit einem Hinweis samt Grund (z. B. „Offline · letzter Stand von 14:05“) und lädt
+  von selbst nach, sobald es wieder geht. Gespeichert wird nur eine echte Datenbox – eine Fehlerseite
+  ersetzt nie deine Daten. Gibt es noch keinen Stand oder sind die Daten beschädigt, erscheint eine
+  Fehlerseite mit „Erneut versuchen“ und „Diagnose senden“ (technische Angaben ohne Gesundheitswerte,
+  zum Weiterschicken).
+- **Updates:** Eine neue Version lädt Puls nie mitten in einer Eingabe, Foto-Analyse oder Coach-Antwort.
+  Dann erscheint oben „Neue Version – tippen zum Laden“; sonst kommt sie beim nächsten Wechsel aus der App.
 - **Inoffizielle Schnittstelle:**
   - Garmin bietet Privatleuten keine offizielle API an.
   - Puls nutzt die Bibliothek [`garminconnect`](https://github.com/cyberjunky/python-garminconnect).

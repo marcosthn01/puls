@@ -1623,3 +1623,15 @@ body.cam-open { overflow: hidden; }
 .bk-line { margin: 4px 0 2px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .bk-status { margin: 12px 0 10px; }
 .bk-status .okline { margin-bottom: 12px; }
+
+/* ---------- Letzter Stand, neue Version */
+.chip.stalechip { display: flex; width: fit-content; max-width: 100%; margin: -4px auto 12px; color: var(--text); border: 1px solid rgba(255, 196, 0, 0.35); font-size: 12.5px; padding: 6px 12px; }
+.chip.stalechip svg { color: var(--yellow); }
+.chip.stalechip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.updnote {
+  position: fixed; left: 50%; top: calc(var(--safe-top) + 10px); transform: translateX(-50%); z-index: 36;
+  border: 0; border-radius: 999px; padding: 10px 16px; background: var(--strain); color: #fff;
+  font: inherit; font-size: 14px; font-weight: 650; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); cursor: pointer; white-space: nowrap;
+}
+[data-theme="hud"] .updnote { font-family: var(--mono); font-size: 12px; }
+.linkbtn.inline { padding: 0; font-size: inherit; }

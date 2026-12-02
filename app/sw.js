@@ -1,7 +1,9 @@
 // Schneller Start: App-Dateien sofort aus dem Speicher (im Hintergrund aufgefrischt),
 // Daten zuerst aus dem Netz – aber höchstens 2,5 s warten, sonst erst der letzte Stand.
-// Neue Versionen kommen über eine neue VERSION: Installieren lädt alles frisch, die App lädt sich einmal neu.
+// Neue Versionen kommen über eine neue VERSION: Installieren lädt alles frisch, die App lädt sich neu, sobald du nicht tippst.
 const VERSION = 'puls-v5.12.0';
+// Der letzte gute Datenstand liegt getrennt und überlebt Versionswechsel (sonst startet Puls nach einem Update offline leer)
+const DATA_CACHE = 'puls-data';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'engine.js', 'charts.js', 'crypto.js', 'demo.js', 'coach.js', 'hud.js', 'training.js', 'lifestyle.js', 'sport.js', 'food.js',
   'infekt.js', 'widget.js', 'backup.js',
@@ -16,56 +18,115 @@ self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
+/** Ist das unsere verschlüsselte Datenbox {v, iv, data}? (Nicht die HTML-Seite einer WLAN-Anmeldung oder von GitHub.) */
+async function isBox(res) {
+  if (!res || !res.ok) return false;
+  try {
+    const x = await res.clone().json();
+    return !!x && typeof x === 'object' && !Array.isArray(x) && x.v != null && typeof x.iv === 'string' && typeof x.data === 'string';
+  } catch {
+    return false;
+  }
+}
+
+const dataKey = () => new Request(new URL('data.enc.json', self.registration.scope).pathname);
+/** Frisch aus dem Netz (eine Seitenanfrage lässt sich nicht mit Optionen kopieren – dann über die Adresse). */
+const noStore = (e, url) => fetch(e.request.mode === 'navigate' ? url.href : e.request, { cache: 'no-store', credentials: 'same-origin' });
+
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim()),
+    (async () => {
+      const keys = await caches.keys();
+      // Bis 5.12.0 lag der Datenstand im Versions-Speicher: einmal übernehmen (nur wenn er gültig ist)
+      const data = await caches.open(DATA_CACHE);
+      if (!(await data.match(dataKey()))) {
+        for (const k of keys.filter((x) => x !== DATA_CACHE)) {
+          const old = await (await caches.open(k)).match(dataKey());
+          if (await isBox(old)) {
+            await data.put(dataKey(), old);
+            break;
+          }
+        }
+      }
+      await Promise.all(keys.filter((k) => k !== VERSION && k !== DATA_CACHE).map((k) => caches.delete(k)));
+      await self.clients.claim();
+    })(),
   );
 });
 
-/** Gespeicherte Antwort, markiert als „älterer Stand“ (die App lädt dann gleich nochmal). */
-async function stale(res) {
+/** Gespeicherte Antwort, markiert als „älterer Stand“ (die App zeigt das an und lädt gleich nochmal). ``why``: slow, offline, server, invalid. */
+async function stale(res, why = '') {
   const headers = new Headers(res.headers);
   headers.set('x-puls-stale', '1');
+  if (why) headers.set('x-puls-why', why);
   return new Response(await res.blob(), { status: res.status, statusText: res.statusText, headers });
 }
 
 function dataResponse(e, url) {
-  const key = new Request(url.pathname);
-  const net = fetch(e.request, { cache: 'no-store' }).then((res) => {
-    if (res.ok) {
+  const key = dataKey();
+  const fromCache = async (why) => {
+    const hit = await (await caches.open(DATA_CACHE)).match(key);
+    return hit ? stale(hit, why) : null;
+  };
+  // Nur eine gültige Box wird zum neuen „letzten Stand“ – Fehlerseiten (503, HTML mit 200) nie
+  const net = noStore(e, url).then(async (res) => {
+    const ok = await isBox(res);
+    if (ok) {
       const copy = res.clone();
-      caches.open(VERSION).then((c) => c.put(key, copy));
+      await caches
+        .open(DATA_CACHE)
+        .then((c) => c.put(key, copy))
+        .catch(() => {});
     }
-    return res;
+    return { res, ok };
   });
   e.waitUntil(net.then(() => {}, () => {})); // Netz im Hintergrund zu Ende laden, auch nach der Antwort
   return new Promise((resolve) => {
     let done = false;
     const finish = (res) => {
-      if (!done) {
+      if (!done && res) {
         done = true;
         resolve(res);
       }
     };
-    const fromCache = async () => {
-      const cached = await caches.match(key);
-      if (cached) finish(await stale(cached));
-      return !!cached;
-    };
-    const timer = setTimeout(fromCache, DATA_WAIT_MS);
+    const timer = setTimeout(() => fromCache('slow').then(finish), DATA_WAIT_MS);
     net.then(
-      (res) => {
+      async ({ res, ok }) => {
         clearTimeout(timer);
-        finish(res);
+        // Server-Fehler oder falsche Antwort: lieber den letzten Stand; gibt es keinen, sieht die App den Fehler
+        finish(ok ? res : (await fromCache(res.ok ? 'invalid' : 'server')) || res);
       },
       async () => {
         clearTimeout(timer);
-        if (!(await fromCache())) finish(Response.error());
+        finish((await fromCache('offline')) || Response.error());
       },
     );
   });
+}
+
+/** Laufzeitdateien vom Abruf (push.json, …): immer zuerst aus dem Netz, gespeichert nur als Notfall ohne Netz. */
+async function runtimeResponse(e, url) {
+  const key = new Request(url.pathname);
+  try {
+    const res = await noStore(e, url);
+    if (res.ok) {
+      const copy = res.clone();
+      e.waitUntil(caches.open(VERSION).then((c) => c.put(key, copy)).catch(() => {}));
+    }
+    return res;
+  } catch {
+    const hit = await (await caches.open(VERSION)).match(key);
+    if (hit) return stale(hit, 'offline');
+    // Unbekannte Seite ohne Netz: lieber die App als eine Fehlerseite
+    return (e.request.mode === 'navigate' && (await (await caches.open(VERSION)).match('index.html'))) || Response.error();
+  }
+}
+
+/** Gehört die Adresse zur App selbst (Seite, Code, Symbole, Schriften)? */
+function isAppFile(url) {
+  const scope = new URL(self.registration.scope).pathname;
+  const rel = url.pathname.startsWith(scope) ? url.pathname.slice(scope.length) : url.pathname;
+  return rel === '' || SHELL.includes(rel) || /^(vendor|icons|fonts)\//.test(rel);
 }
 
 self.addEventListener('fetch', (e) => {
@@ -76,15 +137,23 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(dataResponse(e, url));
     return;
   }
+  if (!isAppFile(url)) {
+    e.respondWith(runtimeResponse(e, url));
+    return;
+  }
 
   // App-Dateien: sofort aus dem Speicher, im Hintergrund beim Server nachfragen
+  const wantsHtml = e.request.mode === 'navigate' || /(\/|\.html)$/.test(url.pathname);
   e.respondWith(
-    caches.match(e.request, { ignoreSearch: true }).then((cached) => {
+    caches.open(VERSION).then(async (shell) => {
+      const cached = await shell.match(e.request, { ignoreSearch: true });
       const net = fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' }).then((res) => {
-        if (res.ok) {
+        // Umgeleitet (WLAN-Anmeldung) oder HTML statt Code: nicht speichern
+        const html = /text\/html/i.test(res.headers.get('content-type') || '');
+        if (res.ok && !res.redirected && (wantsHtml || !html)) {
           const copy = res.clone();
           // Aufrufe aus dem Widget (?tab=…, ?log=…) nicht einzeln speichern
-          caches.open(VERSION).then((c) => c.put(url.search && e.request.mode === 'navigate' ? url.origin + url.pathname : e.request, copy));
+          shell.put(url.search && e.request.mode === 'navigate' ? url.origin + url.pathname : e.request, copy).catch(() => {});
         }
         return res;
       });
@@ -92,7 +161,7 @@ self.addEventListener('fetch', (e) => {
         e.waitUntil(net.then(() => {}, () => {}));
         return cached;
       }
-      return net.catch(() => (e.request.mode === 'navigate' ? caches.match('index.html') : Response.error()));
+      return net.catch(async () => (e.request.mode === 'navigate' ? (await shell.match('index.html')) || Response.error() : Response.error()));
     }),
   );
 });

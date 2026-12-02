@@ -26,10 +26,26 @@ export async function deriveRawKey(passphrase, saltB64, iterations) {
   return toB64(bits);
 }
 
+/** Hat die Antwort die Form unserer Datenbox {v, iv, data}? (z. B. nicht die HTML-Seite einer WLAN-Anmeldung) */
+export const isBox = (x) => !!x && typeof x === 'object' && !Array.isArray(x) && x.v != null && typeof x.iv === 'string' && typeof x.data === 'string';
+
+/** Entschlüsseln. Kaputter Inhalt (kein Base64, kein JSON) meldet BAD_DATA – nicht „falsches Passwort“. */
 export async function decryptBox(box, rawKeyB64) {
+  let iv;
+  let data;
+  try {
+    iv = b64(box.iv);
+    data = b64(box.data);
+  } catch {
+    throw new Error('BAD_DATA');
+  }
   const key = await crypto.subtle.importKey('raw', b64(rawKeyB64), 'AES-GCM', false, ['decrypt']);
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(box.iv) }, key, b64(box.data));
-  return JSON.parse(new TextDecoder().decode(plain));
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+  try {
+    return JSON.parse(new TextDecoder().decode(plain));
+  } catch {
+    throw new Error('BAD_DATA');
+  }
 }
 
 /** Entschlüsselt mit Passwort; ``cache`` ist {salt, iter, key} oder null. */
@@ -38,7 +54,8 @@ export async function openBox(box, passphrase, cache) {
   if (key) {
     try {
       return { data: await decryptBox(box, key), cache };
-    } catch {
+    } catch (e) {
+      if (e.message === 'BAD_DATA') throw e;
       key = null;
     }
   }
@@ -47,8 +64,8 @@ export async function openBox(box, passphrase, cache) {
   try {
     const data = await decryptBox(box, key);
     return { data, cache: { salt: box.salt, iter: box.iter, key } };
-  } catch {
-    throw new Error('WRONG_PASSPHRASE');
+  } catch (e) {
+    throw new Error(e.message === 'BAD_DATA' ? 'BAD_DATA' : 'WRONG_PASSPHRASE');
   }
 }
 

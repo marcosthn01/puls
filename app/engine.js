@@ -47,6 +47,12 @@ export function addDays(iso, n) {
   return d.toISOString().slice(0, 10);
 }
 export const weekday = (iso) => new Date(iso + 'T12:00:00Z').getUTCDay(); // 0 = Sonntag
+/** Echter Kalendertag im Format JJJJ-MM-TT (nicht „meta“, „2026-1-5“ oder „2026-02-30“). */
+export function isDayKey(k) {
+  if (typeof k !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(k)) return false;
+  const t = new Date(k + 'T12:00:00Z');
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === k;
+}
 const isWeekend = (iso) => [0, 6].includes(weekday(iso));
 
 export function fmtClock(min) {
@@ -513,11 +519,66 @@ export function illnessRisk(model, i = model.days.length - 1, { feel = null, jou
 
 // ---------------------------------------------------------------- Gesamtauswertung
 
+export const MAX_DAYS = 800; // mehr als der Abruf speichert (730) – schützt vor Endlos-Schleifen bei kaputten Schlüsseln
+
+const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const isPair = (p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]);
+const isLevel = (l) => isPair(l) && [0, 1, 2, 3].includes(l[2]); // [Start, Ende, 0 Tief/1 Leicht/2 REM/3 Wach]
+
+/** Liste säubern: nur passende Einträge; keine Liste → Feld weg. */
+function cleanList(obj, key, ok) {
+  if (!isObj(obj) || !(key in obj)) return obj;
+  const { [key]: list, ...rest } = obj;
+  return Array.isArray(list) ? { ...rest, [key]: list.filter(ok) } : rest;
+}
+
+/**
+ * Entschlüsselte Daten vor der Auswertung prüfen: nur echte Tage bis morgen (JJJJ-MM-TT), jeder Tag ein Objekt,
+ * Aktivitäten, Schlafphasen und Tagesverläufe als Listen. Alles andere bleibt unverändert.
+ * Kein Objekt → Fehler BAD_DATA.
+ */
+export function sanitizeStore(store, { now = new Date() } = {}) {
+  if (!isObj(store)) throw new Error('BAD_DATA');
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const tomorrow = addDays(`${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`, 1);
+  const days = {};
+  for (const [k, raw] of Object.entries(isObj(store.days) ? store.days : {})) {
+    if (!isDayKey(k) || k > tomorrow || !isObj(raw)) continue;
+    let d = raw;
+    // Teilbereiche, die der Abruf immer als Objekt schreibt: sonst weg (statt „NaN“ in den Karten)
+    for (const f of ['sleep', 'hrv', 'stats', 'hr', 'stressDay']) {
+      if (f in d && !isObj(d[f])) {
+        const { [f]: _, ...rest } = d;
+        d = rest;
+      }
+    }
+    if ('acts' in d) d = { ...d, acts: Array.isArray(d.acts) ? d.acts.filter(isObj) : [] };
+    if (isObj(d.sleep)) d = { ...d, sleep: cleanList(d.sleep, 'levels', isLevel) };
+    if (isObj(d.hr)) d = { ...d, hr: cleanList(d.hr, 'series', isPair) };
+    if (isObj(d.stressDay)) d = { ...d, stressDay: cleanList(cleanList(d.stressDay, 'stress', isPair), 'bb', isPair) };
+    days[k] = d;
+  }
+  const out = { ...store, days };
+  if ('illness' in store) {
+    const ill = store.illness;
+    if (!isObj(ill)) delete out.illness;
+    else {
+      out.illness = { ...ill };
+      for (const [key, ok] of [['pos', isObj], ['neg', (x) => typeof x === 'string'], ['cal', isObj]]) {
+        if (key in ill) out.illness[key] = Array.isArray(ill[key]) ? ill[key].filter(ok) : [];
+      }
+    }
+  }
+  return out;
+}
+
 export function analyze(store, userSettings = {}) {
-  const keys = Object.keys(store?.days || {}).sort();
+  const keys = Object.keys(store?.days || {}).filter(isDayKey).sort();
   if (!keys.length) return { empty: true, status: store?.status || null, generated: store?.generated || null };
+  const lastKey = keys[keys.length - 1];
+  const oldest = addDays(lastKey, -(MAX_DAYS - 1));
   const dates = [];
-  for (let d = keys[0]; d <= keys[keys.length - 1]; d = addDays(d, 1)) dates.push(d);
+  for (let d = keys[0] < oldest ? oldest : keys[0]; d <= lastKey && dates.length < MAX_DAYS; d = addDays(d, 1)) dates.push(d);
   const raws = dates.map((date) => store.days[date] || {});
   const S = resolveSettings(userSettings, store.profile || {}, raws, Number(dates[dates.length - 1].slice(0, 4)));
   const days = [];

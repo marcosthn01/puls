@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { openBox } from '../app/crypto.js';
+import { decryptBox, isBox, openBox } from '../app/crypto.js';
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
 
@@ -337,4 +337,88 @@ from puls_sync import clean_illness
 print(json.dumps(clean_illness(decrypt_json(json.load(open(sys.argv[1])), "test-passwort-123"))))
 `, file]).toString();
   assert.deepEqual(JSON.parse(out), { pos: [{ s: '2026-10-04', src: 'journal' }], neg: ['2026-09-01'], conf: { '2026-11-01': { a: 2 }, '2026-11-02': { u: 1 } } });
+});
+
+// ---------------------------------------------------------------- Kaputte oder unerwartete Daten
+
+test('sanitizeStore: echte Daten (Demo mit Aktivitäten wie im Test real.mjs) bleiben unverändert', () => {
+  const s = makeDemoStore({ now: NOW });
+  const keys = Object.keys(s.days).sort();
+  s.days[keys.at(-1)].acts = [{ id: 991, type: 'indoor_cycling', ptype: 2, name: 'Gym', start: '07:10', dur: 3300, moving: 3200, avgHr: 138, maxHr: 161, pwr: 182, np: 190, maxPwr: 410, cad: 88, maxCad: 104, resp: 27.5, kcal: 520, zones: [300, 1500, 1200, 300, 0] }];
+  s.days[keys.at(-2)].acts = [{ id: 992, type: 'strength_training', name: 'Push', start: '18:00', dur: 3900, avgHr: 112, sets: 18, reps: 164, ex: [{ c: 'BENCH_PRESS', s: 4, r: 32 }] }];
+  s.illness = { pos: [{ s: '2026-10-01', src: 'user' }], neg: ['2026-09-20'], cal: [{ s: '2026-08-01', e: '2026-08-04' }], ics: '' };
+  s.labels = { 991: 'push' };
+  const sorted = (o) => JSON.stringify(o, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v));
+  assert.equal(sorted(E.sanitizeStore(s, { now: NOW })), sorted(s));
+});
+
+test('sanitizeStore: fremde Schlüssel, Zukunft, kaputte Tage und Listen fallen weg', () => {
+  const s = makeDemoStore({ now: NOW, days: 20 });
+  const keys = Object.keys(s.days).sort();
+  const d = keys.at(-1);
+  Object.assign(s.days, { meta: { x: 1 }, '2026-1-5': { stats: { steps: 1 } }, '2026-02-30': {}, '2027-06-01': { stats: { steps: 1 } }, [keys[0]]: null, [keys[1]]: [1, 2] });
+  s.days['2026-11-10'] = { stats: { steps: 5 } }; // morgen ist erlaubt (Zeitzonen)
+  s.days[d].acts = { 0: { type: 'cycling' } };
+  s.days[keys[2]].acts = [null, 'x', { type: 'walking', dur: 60 }];
+  s.days[d].sleep.levels = [[0, 30, 1], [0, null, 9], 'x', [30, 60, 3]];
+  s.days[d].hr.series = [[0, 60], [10, null], 'x'];
+  s.days[d].stressDay = { stress: 'kaputt', bb: [[0, 50], null] };
+  s.days[keys[3]].sleep = [];
+  s.days[keys[3]].hr = 'x';
+  s.illness = { pos: 'x', neg: [null, '2026-10-01'], cal: [null, { s: '2026-09-01' }] };
+  const c = E.sanitizeStore(s, { now: NOW });
+  const ck = Object.keys(c.days);
+  for (const k of ['meta', '2026-1-5', '2026-02-30', '2027-06-01', keys[0], keys[1]]) assert.ok(!ck.includes(k), k);
+  assert.ok(ck.includes('2026-11-10'));
+  assert.deepEqual(c.days[d].acts, []);
+  assert.deepEqual(c.days[keys[2]].acts, [{ type: 'walking', dur: 60 }]);
+  assert.deepEqual(c.days[d].sleep.levels, [[0, 30, 1], [30, 60, 3]]);
+  assert.deepEqual(c.days[d].hr.series, [[0, 60]]);
+  assert.equal(c.days[d].stressDay.stress, undefined);
+  assert.deepEqual(c.days[d].stressDay.bb, [[0, 50]]);
+  assert.ok(!('sleep' in c.days[keys[3]]) && !('hr' in c.days[keys[3]]));
+  assert.deepEqual(c.days[keys[3]].stats, s.days[keys[3]].stats); // der Rest des Tages bleibt
+  assert.deepEqual(c.illness, { pos: [], neg: ['2026-10-01'], cal: [{ s: '2026-09-01' }] });
+  assert.equal(s.days.meta.x, 1); // das Original bleibt unangetastet
+  // Auswertung läuft durch
+  const m = E.analyze(c, {});
+  assert.equal(m.days.at(-1).date, '2026-11-10');
+  // Kein Objekt: BAD_DATA; ohne days: leer, aber gültig
+  for (const bad of [null, [], 'x', 3]) assert.throws(() => E.sanitizeStore(bad), /BAD_DATA/);
+  assert.ok(E.analyze(E.sanitizeStore({ v: 1 }), {}).empty);
+  assert.equal(E.sanitizeStore({ v: 1, illness: null }).illness, undefined);
+});
+
+test('analyze: fremder Tagesschlüssel (meta) hängt nicht, höchstens 800 Tage', () => {
+  for (const key of ['meta', '2026-1-5', '2026-02-30', '9999-12-31']) {
+    const s = makeDemoStore({ now: NOW, days: 60 });
+    s.days[key] = { stats: { steps: 1 } };
+    const t0 = performance.now();
+    const m = E.analyze(s, {});
+    assert.ok(performance.now() - t0 < 1000, `${key} zu langsam`);
+    assert.ok(m.days.length <= E.MAX_DAYS);
+  }
+  const s = makeDemoStore({ now: NOW, days: 30 });
+  s.days['2020-01-01'] = { stats: { steps: 1 } }; // Lücke von fast 7 Jahren
+  const m = E.analyze(s, {});
+  assert.equal(m.days.length, E.MAX_DAYS);
+  assert.equal(m.days.at(-1).date, Object.keys(s.days).sort().at(-1));
+  assert.ok(E.isDayKey('2028-02-29') && !E.isDayKey('2027-02-29') && !E.isDayKey('2026-13-01') && !E.isDayKey(20261201));
+});
+
+test('Datenbox: Form prüfen, kaputter Inhalt ist BAD_DATA statt „falsches Passwort“', async () => {
+  const box = { v: 1, iter: 1000, salt: 'c2FsdA==', iv: 'aXY=', data: 'ZGF0YQ==' };
+  assert.ok(isBox(box));
+  for (const bad of [null, [], 'x', { v: 1, iv: 'a' }, { iv: 'a', data: 'b' }, { v: 1, iv: 1, data: 'b' }]) assert.ok(!isBox(bad));
+  const { webcrypto } = await import('node:crypto');
+  const raw = Buffer.alloc(32, 7);
+  const key = await webcrypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+  const iv = Buffer.alloc(12, 1);
+  const seal = async (text) => ({ v: 1, iv: iv.toString('base64'), data: Buffer.from(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text))).toString('base64') });
+  assert.deepEqual(await decryptBox(await seal('{"a":1}'), raw.toString('base64')), { a: 1 });
+  await assert.rejects(decryptBox(await seal('<!doctype html>'), raw.toString('base64')), /BAD_DATA/);
+  await assert.rejects(decryptBox({ v: 1, iv: '%%%', data: '!!!' }, raw.toString('base64')), /BAD_DATA/);
+  // Mit gemerktem Schlüssel: kaputter Inhalt führt nicht zum Sperrbildschirm
+  const cache = { salt: 's', iter: 1, key: raw.toString('base64') };
+  await assert.rejects(openBox({ ...(await seal('kein json')), salt: 's', iter: 1 }, null, cache), /BAD_DATA/);
 });
