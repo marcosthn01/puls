@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crypto_box  # noqa: E402
 from crypto_box import CryptoError, box_salt, check_passphrase, decrypt_json, encrypt_json, import_key, import_public, open_import  # noqa: E402
-from garmin_auth import LOGIN_BLOCK_H, AuthProblem, GarminUnavailable, MfaRequired, connect, error_class, save_tokens  # noqa: E402
+from garmin_auth import LOGIN_BLOCK_H, MFA_FLAG, AuthProblem, GarminUnavailable, MfaRequired, connect, error_class, save_tokens  # noqa: E402
 from garmin_data import (  # noqa: E402
     normalize_activity,
     normalize_stress,
@@ -630,8 +630,26 @@ def write_store(
 
 
 def explicit_login(inputs: dict[str, Any]) -> bool:
-    """Passwort-Login nur auf ausdrücklichen Wunsch: Eingabe ``source=login`` („Neu anmelden“)."""
+    """Passwort-Login ausdrücklich gewünscht: Eingabe ``source=login`` („Neu anmelden“)."""
     return str(inputs.get("source") or "").strip().lower() == "login"
+
+
+def login_allowed(inputs: dict[str, Any], env: dict[str, str], cache_dir: Path, fresh: bool) -> bool:
+    """Darf dieser Lauf sich mit Passwort anmelden, wenn die gespeicherte Anmeldung abgelaufen ist?
+
+    Ja beim allerersten Lauf, bei „Neu anmelden“ (``source=login``) und – wie bisher – wenn du den
+    Abruf selbst startest (App „Jetzt synchronisieren“), solange Garmin keinen Bestätigungscode
+    verlangt. Zeitplan, Morgenwache, Verlauf und Kurzbefehl melden sich nie mit Passwort an.
+    Die Sperrzeit nach einem abgelehnten Login und ein wartender Code gelten in jedem Fall.
+    """
+    if fresh or explicit_login(inputs):
+        return True
+    by_hand = (
+        env.get("GITHUB_EVENT_NAME", "workflow_dispatch") == "workflow_dispatch"
+        and not str(inputs.get("source") or "").strip()
+        and not inputs.get("walk")
+    )
+    return by_hand and not (cache_dir / MFA_FLAG).exists()
 
 
 def login_blocked(store: dict, now: dt.datetime) -> bool:
@@ -750,8 +768,8 @@ def run(
     if inputs.get("labels"):
         store["labels"] = kalender.merge_labels(store.get("labels"), inputs.get("labels"))
 
-    # Passwort-Login nur auf ausdrücklichen Wunsch (oder beim allerersten Lauf) – automatische Läufe
-    # sollen bei Garmin keine Code-Mails und keine Kontosperre auslösen
+    # Passwort-Login nur beim ersten Lauf, bei „Neu anmelden“ oder von Hand gestartet (ohne Code-Pflicht) –
+    # automatische Läufe sollen bei Garmin keine Code-Mails und keine Kontosperre auslösen
     try:
         api = connect(
             garmin_module.Garmin,
@@ -762,7 +780,7 @@ def run(
             secret_tokens=env.get("GARMIN_TOKENS") or None,
             mfa_code=str(inputs.get("mfa_code") or "").strip() or None,
             errors=garmin_module,
-            allow_login=fresh or explicit_login(inputs),
+            allow_login=login_allowed(inputs, env, cache_dir, fresh),
             login_blocked=login_blocked(store, now),
             log=log,
         )

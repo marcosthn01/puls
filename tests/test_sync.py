@@ -863,8 +863,9 @@ def test_password_login_only_when_asked_for(tmp_path):
     mod, _ = fake_module()
     assert run(tmp_path, mod, **CREDS) == 0  # allererster Lauf: Login mit Passwort erlaubt
     mod2, calls = fake_module(valid_tokens=("tok-2",))  # gespeicherte Anmeldung abgelaufen
-    for event in ("schedule", "workflow_dispatch", "push"):
-        assert run(tmp_path, mod2, event=event, **CREDS) == 1
+    for event, inputs in (("schedule", {}), ("push", {}), ("workflow_dispatch", {"source": "wache"}),
+                          ("workflow_dispatch", {"walk": "x"})):
+        assert run(tmp_path, mod2, inputs=inputs, event=event, **CREDS) == 1
     assert calls and all(c == ("login", True) for c in calls)  # nur Token-Versuche, kein Passwort
     st = read_store(tmp_path)["status"]
     assert st["auth"] == "error" and "auth_block_until" not in st
@@ -1030,3 +1031,17 @@ def test_broken_token_saving_does_not_stop_saving_the_data(tmp_path, monkeypatch
     assert read_store(tmp_path)["days"]["2026-11-09"]["pad"]["total"] == 3800
     log = capsys.readouterr().out
     assert "Aufräumen abgebrochen (OSError in " in log and "Platte" not in log
+
+
+def test_started_by_hand_may_log_in_again_unless_garmin_wants_a_code(tmp_path):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    # „Jetzt synchronisieren“ in der App (workflow_dispatch ohne source): wie bisher Login mit Passwort
+    mod2, calls = fake_module(valid_tokens=("tok-2",))
+    assert run(tmp_path, mod2, event="workflow_dispatch", **CREDS) == 0
+    assert calls[-1] == ("login", False) and read_store(tmp_path)["status"]["auth"] == "ok"
+    # Verlangt Garmin einen Code (Merker gesetzt), nur noch „Neu anmelden“ bzw. Code-Eingabe
+    (tmp_path / "cache" / garmin_auth.MFA_FLAG).write_text("1")
+    mod3, calls3 = fake_module(valid_tokens=("tok-3",))
+    assert run(tmp_path, mod3, event="workflow_dispatch", **CREDS) == 1
+    assert calls3 and all(c == ("login", True) for c in calls3)
