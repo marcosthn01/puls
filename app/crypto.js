@@ -2,8 +2,19 @@
 // Der abgeleitete Schlüssel wird je Salt zwischengespeichert, damit das Öffnen schnell geht.
 
 const enc = new TextEncoder();
-const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const b64 = (s) => {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+};
+// In Stücken – große Inhalte (Backup mit Fotos) sprengen sonst den Aufruf-Stapel
+const toB64 = (buf) => {
+  const bytes = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
 
 export async function deriveRawKey(passphrase, saltB64, iterations) {
   const material = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveBits']);
@@ -48,4 +59,10 @@ export async function sealBox(obj, cache) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(obj)));
   return { v: 1, alg: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', iter: cache.iter, salt: cache.salt, iv: toB64(iv), data: toB64(data) };
+}
+
+/** Neuen Schlüssel ({salt, iter, key}) mit eigenem Salt aus einem Passwort ableiten – z. B. für Demo-Backups. */
+export async function newKey(passphrase, iterations = 600000) {
+  const salt = toB64(crypto.getRandomValues(new Uint8Array(16)));
+  return { salt, iter: iterations, key: await deriveRawKey(passphrase, salt, iterations) };
 }

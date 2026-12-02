@@ -2,7 +2,8 @@
 
 import * as E from './engine.js';
 import { arcGauge, bars, esc, hrCurve, hypnogram, innerOrb, lines, rangeBar, ring, sleepWindows, strainGauge, orb, startOrbs } from './charts.js';
-import { openBox, sealBox } from './crypto.js';
+import { newKey, openBox, sealBox } from './crypto.js';
+import * as Backup from './backup.js';
 import * as Inf from './infekt.js';
 import * as Coach from './coach.js';
 import * as Hud from './hud.js';
@@ -42,6 +43,7 @@ const LS = {
   recipes: 'puls.recipes',
   illSent: 'puls.illSent',
   ics: 'puls.ics',
+  backupAt: 'puls.backupAt',
 };
 
 const PUSH_KINDS = [
@@ -255,14 +257,103 @@ const INFO = {
 };
 
 let toastTimer = null;
-function toast(text) {
+/** Kurze Meldung unten. Mit ``onTap`` zum Antippen (z. B. „Analyse fertig – ansehen“). */
+function toast(text, onTap = null) {
   document.querySelector('.toast')?.remove();
-  const el = document.createElement('div');
-  el.className = 'toast';
+  const el = document.createElement(onTap ? 'button' : 'div');
+  el.className = onTap ? 'toast tap' : 'toast';
   el.textContent = text;
+  if (onTap) {
+    el.addEventListener('click', () => {
+      el.remove();
+      onTap();
+    });
+  }
   document.body.appendChild(el);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.remove(), 3500);
+  toastTimer = setTimeout(() => el.remove(), onTap ? 8000 : 3500);
+}
+
+// ------------------------------------------------------------------ Eingaben beim Neuzeichnen behalten
+
+// Was beim letzten Zeichnen drinstand (Chips an/aus, Abschnitte offen) – geändert hat es dann der Nutzer
+const baseOn = new WeakMap();
+const baseOpen = new WeakMap();
+function markBase(root) {
+  root.querySelectorAll('[data-q]').forEach((el) => baseOn.set(el, el.classList.contains('on')));
+  root.querySelectorAll('details').forEach((el) => baseOpen.set(el, el.open));
+}
+/** Stabiler Name eines Elements: id, sonst seine data-Attribute, sonst Art und Reihenfolge. */
+function fieldKeys(root, sel) {
+  const seen = {};
+  return [...root.querySelectorAll(sel)].map((el) => {
+    let k = el.id ? `#${el.id}` : Object.keys(el.dataset).length ? `${el.tagName}${JSON.stringify(Object.entries(el.dataset).sort())}` : el.tagName;
+    if (el.tagName === 'DETAILS') k = `details:${el.querySelector('summary')?.textContent.trim() || ''}`;
+    seen[k] = (seen[k] || 0) + 1;
+    return [`${k}~${seen[k]}`, el];
+  });
+}
+const FIELDS = 'input:not([type=file]):not([type=hidden]):not([type=button]):not([type=submit]), textarea, select';
+function fieldDirty(el) {
+  if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
+  if (el.tagName === 'SELECT') {
+    const def = [...el.options].find((o) => o.defaultSelected) || el.options[0];
+    return el.value !== (def?.value ?? '');
+  }
+  return el.value !== el.defaultValue;
+}
+/** Merkt Eingaben, die der Nutzer gemacht hat: Feldwerte, Chips, offene Abschnitte, Fokus mit Cursor und Scroll. */
+function snapFields(root, { idsOnly = false } = {}) {
+  const snap = { fields: {}, chips: {}, open: {}, focus: null, scroll: root.querySelector('.sheet')?.scrollTop || 0 };
+  for (const [k, el] of fieldKeys(root, FIELDS)) {
+    if (idsOnly && !el.id && el !== document.activeElement) continue; // das Feld, in dem du gerade tippst, immer
+    if (fieldDirty(el)) snap.fields[k] = el.type === 'checkbox' || el.type === 'radio' ? { checked: el.checked } : { value: el.value };
+  }
+  for (const [k, el] of fieldKeys(root, '[data-q]')) if (baseOn.has(el) && el.classList.contains('on') !== baseOn.get(el)) snap.chips[k] = el.classList.contains('on');
+  for (const [k, el] of fieldKeys(root, 'details')) if (baseOpen.has(el) && el.open !== baseOpen.get(el)) snap.open[k] = el.open;
+  const a = document.activeElement;
+  if (a && a !== document.body && root.contains(a) && a.matches(FIELDS)) {
+    const hit = fieldKeys(root, FIELDS).find(([, el]) => el === a);
+    let sel = null;
+    try {
+      sel = a.selectionStart == null ? null : [a.selectionStart, a.selectionEnd];
+    } catch {
+      sel = null; // Zahl- und Zeitfelder kennen keinen Cursor
+    }
+    if (hit) snap.focus = { key: hit[0], sel };
+  }
+  return snap;
+}
+function restoreFields(root, snap) {
+  if (!snap) return;
+  for (const [k, el] of fieldKeys(root, FIELDS)) {
+    const v = snap.fields[k];
+    if (!v) continue;
+    if ('checked' in v) el.checked = v.checked;
+    else if (el.tagName !== 'SELECT' || [...el.options].some((o) => o.value === v.value)) el.value = v.value;
+  }
+  for (const [k, el] of fieldKeys(root, '[data-q]')) if (k in snap.chips) el.classList.toggle('on', snap.chips[k]);
+  for (const [k, el] of fieldKeys(root, 'details')) if (k in snap.open) el.open = snap.open[k];
+  const sheet = root.querySelector('.sheet');
+  if (sheet && snap.scroll) sheet.scrollTop = snap.scroll;
+  if (snap.focus) {
+    const el = fieldKeys(root, FIELDS).find(([k]) => k === snap.focus.key)?.[1];
+    if (el) {
+      el.focus({ preventScroll: true });
+      try {
+        if (snap.focus.sel) el.setSelectionRange(...snap.focus.sel);
+      } catch {
+        /* Feld ohne Cursor */
+      }
+      if (!['checkbox', 'radio'].includes(el.type) && el.tagName !== 'SELECT' && fieldDirty(el)) commitOnBlur(el);
+    }
+  }
+}
+/** Mitten im Tippen neu gebaut: Safari meldet „change“ (speichert) dann nicht mehr – beim Verlassen nachholen. */
+function commitOnBlur(el) {
+  let done = false;
+  el.addEventListener('change', () => (done = true), { once: true });
+  el.addEventListener('blur', () => !done && el.isConnected && el.dispatchEvent(new Event('change', { bubbles: true })), { once: true });
 }
 
 // ------------------------------------------------------------------ Journal (Morgen-Check)
@@ -352,6 +443,7 @@ function setStore(store, { animate = true } = {}) {
   }
   state.animate = animate;
   render();
+  if (!state.demo && ls.get(LS.onboarded)) askPersist();
 }
 
 async function loadData({ silent = false } = {}) {
@@ -701,6 +793,7 @@ function setTab(tab) {
   else if (!['trends', 'settings'].includes(state.tab)) state.backTab = state.tab;
   state.tab = tab;
   state.animate = true;
+  if (tab === 'settings') state.storageInfo = undefined;
   render();
   window.scrollTo({ top: 0 });
   if (tab === 'coach') scrollChat();
@@ -805,23 +898,35 @@ function statusBanner() {
   return '';
 }
 
+let appShown = ''; // welche Seite gerade gezeichnet ist (Ansicht + Tab)
+/** Seite zeichnen. Dieselbe Seite neu (neue Daten, Abruf, Bericht): aufgeklappte Abschnitte, Felder mit id und das Feld, in dem du tippst, behalten. */
+function paintApp(shown, html) {
+  const snap = appShown === shown ? snapFields(app, { idsOnly: true }) : null;
+  app.innerHTML = html;
+  appShown = shown;
+  markBase(app);
+  restoreFields(app, snap);
+}
 function render() {
   renderTabbar();
-  renderSheet();
+  renderSheet(); // offenes Blatt nur neu, wenn ein anderes dran ist – Eingaben bleiben
   renderOnboarding();
   const anim = state.animate;
   state.animate = false;
   document.body.classList.toggle('chatmode', state.view === 'main' && state.tab === 'coach');
   if (state.view === 'loading') {
+    appShown = '';
     app.innerHTML = '<div class="lock"><div class="spinner"></div></div>';
     return;
   }
   if (state.view === 'lock') {
+    appShown = '';
     app.innerHTML = viewLock();
     return;
   }
   if (state.view === 'nodata') {
-    app.innerHTML = state.tab === 'settings' ? simpleHeader('Einstellungen', true) + viewSettings() : viewNoData();
+    // Auch ohne Daten (z. B. Garmin-Code in den Einstellungen) bleibt, was du eingibst
+    paintApp(`nodata|${state.tab}`, state.tab === 'settings' ? simpleHeader('Einstellungen', true) + viewSettings() : viewNoData());
     return;
   }
   const draft = document.getElementById('askbox')?.value || '';
@@ -830,7 +935,7 @@ function render() {
   if (DAY_TABS.includes(state.tab)) head = dayHeader();
   else if (state.tab === 'coach') head = simpleHeader('Coach', false, `<button class="chip" data-act="chat-new" aria-label="Neuer Chat">${I.plus}Neu</button>`);
   else head = simpleHeader(state.tab === 'trends' ? 'Trends' : 'Einstellungen', true);
-  app.innerHTML = `${head}<div class="screen${anim ? ' anim' : ''}">${state.tab === 'heute' ? statusBanner() : ''}${views[state.tab](anim)}</div>`;
+  paintApp(`${state.view}|${state.tab}`, `${head}<div class="screen${anim ? ' anim' : ''}">${state.tab === 'heute' ? statusBanner() : ''}${views[state.tab](anim)}</div>`);
   if (draft && document.getElementById('askbox')) document.getElementById('askbox').value = draft;
   if (anim) animateCounts();
   startOrbs(app);
@@ -1559,49 +1664,112 @@ function nutritionCard(m, i) {
 /** Speicher für Mahlzeiten und Vorschaubilder – nur auf diesem iPhone (IndexedDB, sonst localStorage ohne Fotos). */
 const FoodDB = (() => {
   let dbp = null;
-  const open = () =>
-    (dbp ||= new Promise((resolve, reject) => {
+  const LS_FOOD = 'puls.food'; // Notspeicher, wenn IndexedDB nicht will (voll, gesperrt)
+  /** Verbindung vergessen (und schließen) – der nächste Zugriff öffnet neu. */
+  const reset = () => {
+    const old = dbp;
+    dbp = null;
+    old?.then((db) => db.close(), () => {});
+  };
+  const open = () => {
+    if (dbp) return dbp;
+    const p = new Promise((resolve, reject) => {
       if (!('indexedDB' in self)) return reject(new Error('kein IndexedDB'));
       const r = indexedDB.open('puls-food', 1);
       r.onupgradeneeded = () => {
         r.result.createObjectStore('meals', { keyPath: 'id' });
         r.result.createObjectStore('photos');
       };
-      r.onsuccess = () => resolve(r.result);
+      r.onsuccess = () => {
+        const db = r.result;
+        // iOS schließt die Verbindung gern im Hintergrund – dann beim nächsten Zugriff neu öffnen
+        db.onclose = () => {
+          if (dbp === p) dbp = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          if (dbp === p) dbp = null;
+        };
+        resolve(db);
+      };
       r.onerror = () => reject(r.error);
-    }));
-  const run = async (name, mode, fn) => {
-    const db = await open();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(name, mode);
-      const req = fn(tx.objectStore(name));
-      tx.oncomplete = () => resolve(req?.result);
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
     });
+    dbp = p;
+    p.catch(() => {
+      if (dbp === p) dbp = null;
+    });
+    return p;
   };
-  const LS_FOOD = 'puls.food';
+  /** Eine Transaktion; ``fn`` gibt die Anfrage zurück oder eine Funktion, die am Ende das Ergebnis liefert. */
+  const run = async (name, mode, fn, again = true) => {
+    try {
+      const db = await open();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(name, mode);
+        const req = fn(tx.objectStore(name));
+        tx.oncomplete = () => resolve(typeof req === 'function' ? req() : req?.result);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('abgebrochen'));
+      });
+    } catch (err) {
+      if (!again) throw err;
+      reset(); // einmal mit frischer Verbindung versuchen
+      return run(name, mode, fn, false);
+    }
+  };
+  const spare = () => {
+    const v = ls.get(LS_FOOD, []);
+    return Array.isArray(v) ? v : [];
+  };
+  /** Einträge aus dem Notspeicher nehmen (nur genau diese Fassung – inzwischen Neueres bleibt). */
+  const dropSpare = (gone) => {
+    const list = spare();
+    const left = list.filter((m) => !(gone.has(m.id) && (gone.get(m.id) == null || gone.get(m.id) === JSON.stringify(m))));
+    if (left.length === list.length) return;
+    if (left.length) ls.set(LS_FOOD, left);
+    else ls.del(LS_FOOD);
+  };
   return {
     async all() {
+      const extra = spare();
+      let rows;
       try {
-        return (await run('meals', 'readonly', (st) => st.getAll())) || [];
+        rows = (await run('meals', 'readonly', (st) => st.getAll())) || [];
       } catch {
-        return ls.get(LS_FOOD, []);
+        return extra;
       }
+      if (extra.length) {
+        // Datenbank geht wieder: Notspeicher zurückschreiben
+        try {
+          await run('meals', 'readwrite', (st) => {
+            for (const m of extra) st.put(m);
+          });
+          dropSpare(new Map(extra.map((m) => [m.id, JSON.stringify(m)])));
+        } catch {
+          /* bleibt im Notspeicher */
+        }
+      }
+      return Backup.mergeMeals(rows, extra);
     },
     async put(meal) {
       try {
         await run('meals', 'readwrite', (st) => st.put(meal));
+        dropSpare(new Map([[meal.id, null]])); // ältere Fassung im Notspeicher würde sonst gewinnen
       } catch {
-        ls.set(LS_FOOD, [...ls.get(LS_FOOD, []).filter((m) => m.id !== meal.id), meal]);
+        try {
+          localStorage.setItem(LS_FOOD, JSON.stringify([...spare().filter((m) => m.id !== meal.id), meal]));
+        } catch {
+          throw new Error('Kein Platz mehr auf diesem iPhone – die Mahlzeit ist nicht gespeichert.');
+        }
       }
     },
     async del(id) {
+      dropSpare(new Map([[id, null]]));
       try {
         await run('meals', 'readwrite', (st) => st.delete(id));
         await run('photos', 'readwrite', (st) => st.delete(id));
       } catch {
-        ls.set(LS_FOOD, ls.get(LS_FOOD, []).filter((m) => m.id !== id));
+        /* egal */
       }
     },
     async photo(id) {
@@ -1609,6 +1777,20 @@ const FoodDB = (() => {
         return await run('photos', 'readonly', (st) => st.get(id));
       } catch {
         return null;
+      }
+    },
+    /** Alle Vorschaubilder { id: Bild } – fürs Backup. */
+    async photos() {
+      try {
+        return (
+          (await run('photos', 'readonly', (st) => {
+            const keys = st.getAllKeys();
+            const vals = st.getAll();
+            return () => Object.fromEntries(keys.result.map((k, i) => [k, vals.result[i]]));
+          })) || {}
+        );
+      } catch {
+        return {};
       }
     },
     async putPhoto(id, dataUrl) {
@@ -1647,7 +1829,12 @@ async function saveMeal(meal) {
     return;
   }
   state.food = [...state.food.filter((m) => m.id !== meal.id), meal];
-  await FoodDB.put(meal);
+  try {
+    await FoodDB.put(meal);
+  } catch (err) {
+    toast(err.message);
+  }
+  askPersist(); // spätestens mit der ersten Mahlzeit: Speicher dauerhaft machen
 }
 async function deleteMeal(id) {
   if (state.demo) {
@@ -1666,7 +1853,7 @@ function wantThumbs(meals) {
   if (!missing.length) return;
   for (const m of missing) state.thumbs[m.id] = null;
   Promise.all(missing.map(async (m) => (state.thumbs[m.id] = (await FoodDB.photo(m.id)) || ''))).then(() => {
-    if (state.sheet?.type === 'meal') renderSheet();
+    if (state.sheet?.type === 'meal') renderSheet(true);
     else if (state.tab === 'essen') render();
   });
 }
@@ -1865,12 +2052,12 @@ async function addFoodPhotos(files) {
     job.images = [];
     for (const f of files) job.images.push((await imageToJpeg(f, 1568, 0.82)).split(',')[1]);
     job.thumb = await imageToJpeg(files[0], 420, 0.72);
-    renderSheet();
+    if (state.sheet?.type === 'food-wait') renderSheet(true);
     await runFoodJob(job);
   } catch (err) {
     job.busy = false;
     job.error = err?.message || 'Foto konnte nicht gelesen werden.';
-    if (state.sheet?.type === 'food-wait') renderSheet();
+    if (state.sheet?.type === 'food-wait') renderSheet(true);
   }
 }
 function startMealJob({ images, thumb, date, time }) {
@@ -1899,16 +2086,24 @@ async function enrichMeal(meal) {
   return { ...meal, items };
 }
 
+/** Analyse fertig, aber ein anderes Blatt ist offen (oder die Kamera): nichts darüberlegen, nur Bescheid geben. */
+const sheetBusyElsewhere = () => (state.sheet && state.sheet.type !== 'food-wait') || document.body.classList.contains('cam-open');
+/** Hinweis zum Antippen – bei offener Kamera erst danach, sonst läge er unsichtbar darunter. */
+function toastWhenFree(text, onTap) {
+  if (document.body.classList.contains('cam-open')) return setTimeout(() => toastWhenFree(text, onTap), 600);
+  toast(text, onTap);
+}
+
 async function runFoodJob(job) {
   job.busy = true;
   job.error = null;
   job.step = 'Claude erkennt dein Essen …';
-  if (state.sheet?.type === 'food-wait') renderSheet();
+  if (state.sheet?.type === 'food-wait') renderSheet(true);
   try {
     if (state.demo) throw new Error('In der Demo gibt es keine Foto-Analyse – richte dafür den KI-Coach ein.');
     const { result, model } = await Coach.analyzeMeal({ images: job.images || [], text: job.text || '', time: job.time, about: foodAbout(job.date), meals: job.addTo || null });
     job.step = 'Gleiche mit der Datenbank ab …';
-    if (state.sheet?.type === 'food-wait') renderSheet();
+    if (state.sheet?.type === 'food-wait') renderSheet(true);
     let meal = await enrichMeal(Food.mealFromAnalysis(result, { id: job.id, date: job.date, time: job.time, src: job.images?.length ? 'foto' : 'text', note: job.text || '', model }));
     // Nachschlag zu einer bestehenden Mahlzeit?
     const target = job.addTo && result.zu_mahlzeit && result.zu_mahlzeit !== 'neu' ? findMeal(result.zu_mahlzeit) : null;
@@ -1924,11 +2119,14 @@ async function runFoodJob(job) {
     await saveMeal(meal);
     state.foodJob = null;
     if (state.tab === 'essen' || state.tab === 'heute') render();
-    openSheet({ type: 'meal', id: meal.id, fresh: true });
+    const show = () => openSheet({ type: 'meal', id: meal.id, fresh: true });
+    if (sheetBusyElsewhere()) toastWhenFree('Analyse fertig – ansehen', show);
+    else show();
   } catch (err) {
     job.busy = false;
     job.error = err?.message || 'Die Analyse hat nicht geklappt.';
-    if (state.sheet?.type === 'food-wait') renderSheet();
+    if (state.sheet?.type === 'food-wait') renderSheet(true);
+    else if (state.foodJob === job) toastWhenFree('Die Analyse hat nicht geklappt – ansehen', () => state.foodJob && openSheet({ type: 'food-wait' }));
   }
 }
 
@@ -1936,8 +2134,9 @@ async function runFoodJob(job) {
 async function correctMeal(id, text) {
   const meal = findMeal(id);
   if (!meal || !text.trim()) return;
+  const here = () => state.sheet?.type === 'meal' && state.sheet.id === id;
   state.foodFix = { id, busy: true };
-  renderSheet();
+  renderSheet(true);
   try {
     const previous = { titel: meal.title, mahlzeit: meal.type, lebensmittel: meal.items.map((x) => ({ name: x.name, menge: x.menge, gramm: x.g, kcal: x.kcal, eiweiss: x.p, kohlenhydrate: x.c, fett: x.f })), fazit: meal.fazit };
     const { result, model } = await Coach.analyzeMeal({ text, time: meal.time, about: foodAbout(meal.date), previous });
@@ -1945,11 +2144,14 @@ async function correctMeal(id, text) {
     next.photo = meal.photo;
     await saveMeal(next);
     state.foodFix = null;
+    // Korrektur ist drin: Feld leeren (bei Fehler bleibt der Text zum erneuten Versuch)
+    const fx = here() && document.getElementById('food-fix');
+    if (fx) fx.value = '';
     toast('Neu berechnet.');
   } catch (err) {
     state.foodFix = { id, error: err?.message || 'Hat nicht geklappt.' };
   }
-  renderSheet();
+  if (here()) renderSheet(true);
   if (state.tab === 'essen' || state.tab === 'heute') render();
 }
 
@@ -2147,7 +2349,7 @@ async function startRecipeJob({ images = [], wish = '' } = {}) {
   } catch (err) {
     state.recipeJob = { ...state.recipeJob, busy: false, error: err?.message || 'Hat nicht geklappt.' };
   }
-  if (state.sheet?.type === 'recipes') renderSheet();
+  if (state.sheet?.type === 'recipes') renderSheet(true);
   if (state.tab === 'essen') render();
 }
 
@@ -2962,15 +3164,29 @@ async function askCoach(text) {
 
 function openSheet(sheet) {
   state.sheet = sheet;
-  renderSheet();
+  renderSheet(true);
 }
 function closeSheet() {
+  if (state.sheet?.type === 'backup' && !state.backup?.busy) state.backup = null; // Datei nicht im Speicher halten
   state.sheet = null;
-  renderSheet();
+  renderSheet(true);
 }
 
-function renderSheet() {
+/** Welches Blatt offen ist: Typ + Datum + Id (+ Nummer/Thema). */
+const sheetKey = (sh) => (sh ? [sh.type, sh.date, sh.id, sh.idx, sh.key, sh.time].map((x) => x ?? '').join('|') : '');
+let sheetShown = '';
+
+/**
+ * Blatt zeichnen. Ohne ``force`` nur, wenn ein anderes Blatt dran ist – so löschen Hintergrund-Neuaufbauten
+ * (neue Daten, Abruf, Bericht) keine Eingaben. Mit ``force`` (Fortschritt, nach dem Speichern) wird neu gebaut,
+ * Feldwerte, Chips, offene Abschnitte, Fokus und Cursor bleiben dabei erhalten.
+ */
+function renderSheet(force = false) {
   const sh = state.sheet;
+  const key = sheetKey(sh);
+  if (!force && key === sheetShown) return;
+  const snap = sh && key === sheetShown ? snapFields(sheetEl) : null;
+  sheetShown = key;
   if (!sh) {
     sheetEl.innerHTML = '';
     sheetEl.hidden = true;
@@ -3045,7 +3261,7 @@ function renderSheet() {
       <label class="field"><span>Schritte pro Tag</span><input data-goal="steps" type="number" inputmode="numeric" step="500" min="1000" max="40000" value="${g.steps}"></label>
       <button class="btn" data-act="goals-save">Speichern</button>`;
   } else if (sh.type === 'act') {
-    const d = state.model.days[state.sel];
+    const d = (sh.date && state.model.days[state.model.index[sh.date]]) || state.model.days[state.sel];
     const a = d.acts[sh.idx];
     if (a) {
       const t = (k, v, u = '') => (v == null || v === '' ? '' : tile(k, v, u));
@@ -3184,6 +3400,21 @@ function renderSheet() {
       <p class="small">Kurzbefehle → <b>Automation</b> → <b>+</b> → <b>App</b> → <b>PitPat</b> → <b>Wird geschlossen</b> → <b>Sofort ausführen</b> → Kurzbefehl <b>Puls Walking-Pad</b>.</p>
       <p class="muted small" style="margin-top:10px">Etwa 1 Minute nach dem Laufen steht die Einheit unter Heute → Dein Tag. Was die Uhr in der Zeit schon gezählt hat, zieht Puls ab – nichts zählt doppelt.</p>
       <button class="btn" data-act="sheet-close" style="margin-top:12px">Fertig</button>`;
+  } else if (sh.type === 'backup') {
+    const b = state.backup || {};
+    const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    const status = b.busy
+      ? '<div class="rp-wait"><span class="spinner small"></span><span>Backup wird erstellt …</span></div>'
+      : b.error
+        ? `<p class="error">${esc(b.error)}</p><button class="btn" data-act="backup">Nochmal versuchen</button>`
+        : b.file
+          ? `<div class="okline bk-ready"><span class="dt-ic" style="color:var(--green)">${I.check}</span><span><b>Fertig</b> · ${mbText(b.file.size)} MB · ${n(b.days, 'Tag', 'Tage')} · ${n(b.meals, 'Mahlzeit', 'Mahlzeiten')}${b.photos ? ` · ${n(b.photos, 'Foto', 'Fotos')}` : ''}</span></div><button class="btn" data-act="backup-save">Sichern</button>`
+          : '';
+    body = `<h3>Komplett-Backup</h3>
+      <p class="muted small">${state.demo ? 'Demo: Gesichert werden nur die Demo-Daten, verschlüsselt mit einem Demo-Schlüssel.' : 'Alles, was nur auf diesem iPhone liegt: Morgen-Check und Lifestyle, Profil, Ziele, Einstellungen, Infekt-Angaben, eigene Fragen und dein Essen mit Fotos. Die Datei ist mit deinem Daten-Passwort verschlüsselt.'} Puls lädt sie nirgends hoch – leg sie z. B. in „Dateien“ oder iCloud Drive ab.</p>
+      <div class="bk-status">${status}</div>
+      <p class="muted small">Einspielen: Einstellungen → Komplett-Backup → Einspielen. Was schon auf dem iPhone ist, bleibt – das Backup ergänzt nur, was fehlt.</p>
+      <button class="btn ghost" data-act="sheet-close" style="margin-top:8px">Schließen</button>`;
   } else if (sh.type === 'setup-push') {
     body = `<h3>Benachrichtigungen</h3>
       <p class="muted">Puls meldet sich nur, wenn es etwas zu sagen gibt:</p>
@@ -3193,7 +3424,12 @@ function renderSheet() {
       <button class="btn" data-act="enable-push" style="margin-top:12px">Benachrichtigungen erlauben</button>`;
   }
   sheetEl.hidden = false;
-  sheetEl.innerHTML = `<div class="backdrop" data-act="sheet-close"></div><div class="sheet" role="dialog"><div class="grab"></div>${body}</div>`;
+  // Gleiches Blatt neu: ohne Hochfahr-Animation, sonst springt es bei jedem Fortschritt
+  const still = snap ? ' still' : '';
+  sheetEl.innerHTML = `<div class="backdrop${still}" data-act="sheet-close"></div><div class="sheet${still}" role="dialog"><div class="grab"></div>${body}</div>`;
+  markBase(sheetEl);
+  restoreFields(sheetEl, snap);
+  if (snap && sh.type === 'pad-log') document.getElementById('pad-est').innerHTML = padEstimate();
 }
 
 let breathTimer = null;
@@ -3264,7 +3500,7 @@ sheetEl.addEventListener('change', async (e) => {
   else if (el.dataset.foodTime != null && /^\d{2}:\d{2}$/.test(el.value)) next = { ...meal, time: el.value };
   if (!next) return;
   await saveMeal(next);
-  if (el.dataset.foodG != null) renderSheet();
+  if (el.dataset.foodG != null) renderSheet(true);
   render();
 });
 
@@ -3317,7 +3553,7 @@ sheetEl.addEventListener('click', async (e) => {
     const meal = findMeal(t.dataset.id);
     if (!meal) return;
     await saveMeal(Food.removeItem(meal, Number(t.dataset.idx)));
-    renderSheet();
+    renderSheet(true);
     return render();
   }
   if (act === 'food-fix') return correctMeal(t.dataset.id, document.getElementById('food-fix')?.value || '');
@@ -3333,6 +3569,8 @@ sheetEl.addEventListener('click', async (e) => {
     return pickFoodPhoto(t.dataset.date);
   }
   if (act === 'sport-set') return setSport(t.dataset.id, t.dataset.sport);
+  if (act === 'backup') return makeBackup();
+  if (act === 'backup-save') return saveBackup();
   if (act === 'life-at') {
     const time = document.getElementById('life-time')?.value || null;
     logLife(t.dataset.id, time);
@@ -3385,7 +3623,7 @@ sheetEl.addEventListener('click', async (e) => {
       const list = ls.get(LS.customQ, []);
       list.push({ id: `c_${Date.now().toString(36)}`, label });
       ls.set(LS.customQ, list);
-      renderSheet();
+      renderSheet(true); // angetippte Chips bleiben an
     }
   }
   if (act === 'profile-done') {
@@ -3494,9 +3732,187 @@ document.addEventListener('click', (e) => {
   else {
     state.onboarding = null;
     ls.set(LS.onboarded, true);
+    askPersist();
   }
   render();
 });
+
+// ------------------------------------------------------------------ Speicher: dauerhaft machen, Komplett-Backup
+
+let persistAsked = false;
+/** Den Browser bitten, den Speicher von Puls nicht von selbst zu räumen (z. B. bei Platzmangel). */
+async function askPersist() {
+  if (persistAsked || state.demo) return;
+  persistAsked = true;
+  try {
+    if (!navigator.storage?.persist || (await navigator.storage.persisted?.())) return;
+    await navigator.storage.persist();
+    state.storageInfo = undefined;
+  } catch {
+    /* geht nicht – dafür gibt es das Backup */
+  }
+}
+
+async function readStorage() {
+  const out = { usage: null, persisted: null };
+  try {
+    out.usage = (await navigator.storage.estimate()).usage ?? null;
+  } catch {
+    /* unbekannt */
+  }
+  try {
+    out.persisted = await navigator.storage.persisted();
+  } catch {
+    /* unbekannt */
+  }
+  return out;
+}
+const mbText = (bytes) => (bytes < 0.1 * 1048576 ? 'unter 0,1' : de1(bytes / 1048576));
+/** „Speicher 3,2 MB · dauerhaft ja“ – wird beim Öffnen der Einstellungen einmal gelesen. */
+function storageLine() {
+  if (state.storageInfo === undefined) {
+    state.storageInfo = null;
+    readStorage().then((info) => {
+      state.storageInfo = info;
+      if (state.tab === 'settings') render();
+    });
+  }
+  const s = state.storageInfo;
+  const parts = [];
+  if (s?.usage != null) parts.push(`Speicher ${mbText(s.usage)} MB`);
+  if (s?.persisted != null) parts.push(`dauerhaft ${s.persisted ? 'ja' : 'nein'}`);
+  const at = !state.demo && ls.get(LS.backupAt, 0);
+  if (!state.demo) parts.push(at ? `letztes Backup ${ago(at)}` : 'noch kein Backup');
+  return parts.length ? `<p class="small bk-line">${parts.join(' · ')}</p>` : '';
+}
+
+/** Was ins Backup gehört: Puls-Teil → Schlüssel im Speicher des Geräts. */
+const BACKUP_LS = {
+  journal: LS.journal,
+  profile: LS.profile,
+  goals: LS.goals,
+  settings: LS.settings,
+  splits: LS.splits,
+  pushPrefs: LS.pushPrefs,
+  reportAuto: LS.reportAuto,
+  ics: LS.ics,
+  customQ: LS.customQ,
+  illness: LS.illness,
+  illAsked: LS.illAsked,
+  sportAsked: LS.sportAsked,
+};
+
+/** Was gerade auf dem Gerät liegt – in der Demo nur die Demo-Daten. */
+async function backupLocal() {
+  if (state.demo) return { data: { journal: state.demoJournal, illness: state.demoIll, illAsked: state.demoAsked }, food: { meals: state.demoFood || [], photos: {} } };
+  const data = {};
+  for (const [k, key] of Object.entries(BACKUP_LS)) {
+    const v = ls.get(key, null);
+    if (v != null) data[k] = v;
+  }
+  return { data, food: { meals: await FoodDB.all(), photos: await FoodDB.photos() } };
+}
+
+/** Backup bauen und verschlüsseln (mit dem Schlüssel deines Daten-Passworts), danach „Sichern“ anbieten. */
+async function makeBackup() {
+  if (state.backup?.busy) return;
+  state.backup = { busy: true };
+  openSheet({ type: 'backup' });
+  try {
+    const cache = state.demo ? await newKey(Backup.DEMO_PASS, 100000) : ls.get(LS.key);
+    if (!cache?.key) throw new Error('Öffne Puls zuerst mit deinem Daten-Passwort – damit wird das Backup verschlüsselt.');
+    const local = await backupLocal();
+    const payload = Backup.backupPayload({ data: local.data, meals: local.food.meals, photos: local.food.photos, demo: state.demo });
+    const env = await Backup.sealBackup(payload, cache);
+    const file = new File([JSON.stringify(env)], `puls-backup-${todayIso()}${state.demo ? '-demo' : ''}.json`, { type: 'application/json' });
+    state.backup = { file, days: Object.keys(payload.data.journal || {}).length, meals: payload.food.meals.length, photos: Object.keys(payload.food.photos).length };
+  } catch (err) {
+    state.backup = { error: err?.message || 'Das Backup hat nicht geklappt.' };
+  }
+  if (state.sheet?.type === 'backup') renderSheet(true);
+}
+
+/** Datei übers Teilen-Blatt sichern (Dateien, iCloud Drive …), sonst herunterladen. Kein Upload. */
+async function saveBackup() {
+  const f = state.backup?.file;
+  if (!f) return;
+  const done = () => {
+    if (!state.demo) ls.set(LS.backupAt, Date.now());
+    state.storageInfo = undefined;
+  };
+  try {
+    if (navigator.canShare?.({ files: [f] })) {
+      await navigator.share({ files: [f], title: 'Puls-Backup' });
+      done();
+      return toast('Backup gesichert.');
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') return; // im Teilen-Blatt abgebrochen
+  }
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(f), download: f.name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  done();
+}
+
+const backupInput = Object.assign(document.createElement('input'), { type: 'file', accept: 'application/json,.json' });
+backupInput.hidden = true;
+backupInput.id = 'backup-file';
+document.body.append(backupInput);
+backupInput.addEventListener('change', () => {
+  const f = backupInput.files?.[0];
+  backupInput.value = '';
+  if (f) restoreBackup(f);
+});
+
+/** Backup einspielen: entschlüsseln und zusammenführen – nichts auf dem Gerät wird überschrieben. */
+async function restoreBackup(file) {
+  let env;
+  try {
+    env = Backup.checkBackup(JSON.parse(await file.text()));
+  } catch {
+    return toast('Das ist keine Puls-Backup-Datei.');
+  }
+  if (!!env.demo !== state.demo) return toast(env.demo ? 'Das ist ein Demo-Backup – es lässt sich nur in der Demo einspielen.' : 'In der Demo lassen sich nur Demo-Backups einspielen.');
+  let payload;
+  try {
+    payload = await Backup.openBackup(env, state.demo ? Backup.DEMO_PASS : ls.get(LS.pass), state.demo ? null : ls.get(LS.key));
+  } catch (err) {
+    if (err?.message === 'NO_BACKUP') return toast('Das ist keine Puls-Backup-Datei.');
+    const pass = prompt(err?.message === 'WRONG_PASSPHRASE' ? 'Dieses Backup ist mit einem anderen Passwort verschlüsselt. Dein Daten-Passwort von damals:' : 'Dein Daten-Passwort für dieses Backup:');
+    if (!pass) return toast('Nichts geändert.');
+    try {
+      payload = await Backup.openBackup(env, pass, null);
+    } catch {
+      return toast('Das Passwort passt nicht – nichts geändert.');
+    }
+  }
+  try {
+    const res = Backup.mergeBackup(await backupLocal(), payload);
+    if (state.demo) {
+      if (res.data.journal) state.demoJournal = res.data.journal;
+      if (res.data.illness) state.demoIll = res.data.illness;
+      if (res.data.illAsked) state.demoAsked = res.data.illAsked;
+      if (res.meals.length) state.demoFood = [...(state.demoFood || []), ...res.meals];
+    } else {
+      for (const [k, v] of Object.entries(res.data)) ls.set(BACKUP_LS[k], v);
+      for (const m of res.meals) await FoodDB.put(m);
+      for (const [id, url] of Object.entries(res.photos)) await FoodDB.putPhoto(id, url);
+      state.food = await FoodDB.all();
+      state.thumbs = {};
+    }
+    state.storageInfo = undefined;
+    if (state.store) analyzeStore(state.store, ls.get(LS.settings, {}));
+    render();
+    const { days, meals, other } = res.added;
+    const what = [days ? `${days} ${days === 1 ? 'Tag' : 'Tage'}` : '', meals ? `${meals} ${meals === 1 ? 'Mahlzeit' : 'Mahlzeiten'}` : '', other ? 'Angaben & Einstellungen' : ''].filter(Boolean);
+    toast(what.length ? `Eingespielt: ${what.join(', ')}.` : 'Alles schon da – nichts geändert.');
+  } catch (err) {
+    toast(err?.message || 'Einspielen hat nicht geklappt.');
+  }
+}
 
 // ------------------------------------------------------------------ Einstellungen (Unterseite)
 
@@ -3616,6 +4032,12 @@ function viewSettings() {
   <section class="card"><h2>Essen</h2>
     <p class="muted small">Mahlzeiten und Foto-Vorschauen bleiben nur auf diesem iPhone. Zur Analyse geht das Foto einmal an Claude (über deinen Schlüssel, ca. 2–4 Cent pro Foto mit Opus, mit Sonnet etwa die Hälfte).</p>
     <div class="illq-btns"><button class="btn ghost" data-act="food-export">Exportieren</button><button class="btn ghost" data-act="food-wipe">Alles löschen</button></div>
+  </section>
+
+  <section class="card"><h2>Komplett-Backup</h2>
+    <p class="muted small">Morgen-Check, Profil, Ziele, Einstellungen, Infekt-Angaben, eigene Fragen und Essen mit Fotos liegen nur auf diesem iPhone. Das Backup sichert alles in eine verschlüsselte Datei – Puls lädt sie nirgends hoch.</p>
+    ${storageLine()}
+    <div class="illq-btns"><button class="btn" data-act="backup">Erstellen</button><button class="btn ghost" data-act="backup-restore">Einspielen</button></div>
   </section>
 
   ${setup.push ? `<section class="card"><h2>Benachrichtigungen</h2>
@@ -3813,9 +4235,16 @@ app.addEventListener('click', async (e) => {
         await FoodDB.clear();
         state.food = [];
         state.thumbs = {};
+        state.storageInfo = undefined;
         toast('Essens-Tagebuch gelöscht.');
         render();
       }
+      break;
+    case 'backup':
+      makeBackup();
+      break;
+    case 'backup-restore':
+      backupInput.click();
       break;
     case 'recipe-fridge':
       if (!state.demo && !Coach.coachConfig().apiKey) openSheet({ type: 'setup-coach' });
@@ -3865,7 +4294,7 @@ app.addEventListener('click', async (e) => {
       openSheet({ type: t.dataset.act });
       break;
     case 'act':
-      openSheet({ type: 'act', idx: Number(t.dataset.idx) });
+      openSheet({ type: 'act', idx: Number(t.dataset.idx), date: state.model.days[state.sel]?.date });
       break;
     case 'day-prev':
       selectDay(state.sel - 1);

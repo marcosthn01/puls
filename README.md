@@ -259,6 +259,12 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
 - **Fehlschläge:**
   - GitHub schickt dir eine E-Mail, wenn ein Sync fehlschlägt.
   - Die App zeigt dann oben einen Hinweis und weiter den letzten Stand.
+- **Was nur auf dem iPhone liegt:** Morgen-Check und Lifestyle, Profil, Ziele, Einstellungen,
+  Infekt-Angaben, eigene Fragen und das Essen mit Fotos. Puls bittet das iPhone, diesen Speicher nicht
+  von selbst zu räumen (Einstellungen: „Speicher … · dauerhaft ja/nein“). Unter Einstellungen →
+  **Komplett-Backup** sicherst du alles in eine Datei, verschlüsselt mit deinem Daten-Passwort (z. B. in
+  „Dateien“ oder iCloud Drive). Puls lädt sie nirgends hoch. „Einspielen“ führt zusammen: Was schon auf
+  dem iPhone ist, bleibt, das Backup ergänzt nur, was fehlt.
 - **Kein Medizinprodukt.** Bei Beschwerden zum Arzt.
 
 ## Fehlerbehebung
@@ -288,6 +294,7 @@ app/          Web-App (ohne Build-Schritt, ohne externe Bibliotheken)
   vendor/     Anthropic-SDK als Browser-Datei
   charts.js   Diagramme (SVG)
   crypto.js   Entschlüsselung (WebCrypto)
+  backup.js   Komplett-Backup und Essens-Notspeicher zusammenführen
   demo.js     Beispieldaten
   sw.js       Offline-Fähigkeit
 sync/         Garmin-Abruf (Python 3.12+)
