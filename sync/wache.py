@@ -6,6 +6,8 @@ meldet ``found=true``, sobald sie da sind – dann startet der Workflow den norm
 Daten veröffentlicht und die Morgen-Benachrichtigung schickt.
 
 Meldet sich nur mit gespeicherten Tokens an (nie mit Passwort), damit Garmin keine Codes verschickt.
+Garmin erneuert die Tokens unterwegs – am Ende legt die Wache sie in ihren eigenen Zwischenspeicher
+(``--tokens``), den der Workflow sichert. Abruf und Wache nehmen dann jeweils den neuesten Stand.
 Bremst Garmin (HTTP 429), pausiert die Wache länger (15, 30, dann 60 Min.). Lehnt Garmin die
 Anmeldung ab, hört sie auf – weiteres Fragen würde nur das Konto gefährden.
 Ins Log kommen keine Gesundheitswerte.
@@ -25,7 +27,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from crypto_box import CryptoError, check_passphrase  # noqa: E402
-from garmin_auth import AuthProblem, connect, error_class, http_status, is_outage  # noqa: E402
+from garmin_auth import AuthProblem, connect, error_class, http_status, is_outage, save_tokens  # noqa: E402
 from garmin_data import normalize_sleep  # noqa: E402
 
 START_MIN = 4 * 60  # ab 04:00 Uhr
@@ -122,7 +124,9 @@ def set_output(key: str, value: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", default=".puls-cache")
+    parser.add_argument("--tokens", default=None, help="Eigener Ordner für die Garmin-Tokens (wird gesichert)")
     args = parser.parse_args(argv)
+    tokens_dir = Path(args.tokens) if args.tokens else None
 
     set_output("found", "false")
     set_output("again", "false")
@@ -150,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
             mfa_code=None,
             errors=garminconnect,
             allow_login=False,
+            token_dirs=[tokens_dir] if tokens_dir else (),
             log=log,
         )
     except AuthProblem as e:
@@ -161,14 +166,22 @@ def main(argv: list[str] | None = None) -> int:
         return night_ready(api.get_sleep_data(today.isoformat()), today, tz)
 
     t0 = time.monotonic()
-    result = watch(
-        check,
-        clock,
-        time.sleep,
-        lambda: time.monotonic() - t0,
-        too_many=error_class(garminconnect, "GarminConnectTooManyRequestsError"),
-        auth_error=error_class(garminconnect, "GarminConnectAuthenticationError"),
-    )
+    try:
+        result = watch(
+            check,
+            clock,
+            time.sleep,
+            lambda: time.monotonic() - t0,
+            too_many=error_class(garminconnect, "GarminConnectTooManyRequestsError"),
+            auth_error=error_class(garminconnect, "GarminConnectAuthenticationError"),
+        )
+    finally:
+        # Unterwegs erneuerte Tokens sichern – sonst meldet sich der Abruf mit einem verbrauchten Stand an
+        if tokens_dir:
+            try:
+                save_tokens(api, tokens_dir, passphrase)
+            except Exception as e:  # noqa: BLE001 – darf die Wache nie stören
+                log(f"Wache: Tokens nicht gesichert ({type(e).__name__}).")
     set_output("found", "true" if result == "found" else "false")
     set_output("again", "true" if result == "budget" else "false")
     return 0

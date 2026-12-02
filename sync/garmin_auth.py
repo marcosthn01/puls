@@ -14,16 +14,18 @@ Schutz vor einer Kontosperre bei Garmin:
 - Ist Garmin nur nicht erreichbar (Netz, Serverfehler), gilt die Anmeldung nicht als abgelaufen
   (``GarminUnavailable``) – dann kein Passwort-Login und keine Sperrzeit.
 
-Garmin erneuert die Tokens regelmäßig. Deshalb werden sie am Ende jedes Laufs wieder
-gespeichert (``save_tokens``).
+Garmin erneuert die Tokens regelmäßig (der Erneuerungs-Token wechselt dabei). Deshalb werden sie
+am Ende jedes Laufs wieder gespeichert (``save_tokens``). Abruf und Morgenwache legen ihre Tokens in
+getrennten Zwischenspeichern ab; angemeldet wird mit dem neuesten Stand (``token_dirs``).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from crypto_box import CryptoError, decrypt_json, encrypt_json
 
@@ -101,9 +103,19 @@ def _read_enc(path: Path, passphrase: str) -> Any:
         return None
 
 
-def _write_enc(path: Path, obj: Any, passphrase: str) -> None:
+def write_atomic(path: Path, text: str) -> None:
+    """Erst in eine Hilfsdatei schreiben, dann umbenennen – bricht der Lauf ab, bleibt die alte Datei ganz."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(encrypt_json(obj, passphrase, iterations=200_000)))
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _write_enc(path: Path, obj: Any, passphrase: str) -> None:
+    write_atomic(path, json.dumps(encrypt_json(obj, passphrase, iterations=200_000)))
 
 
 def save_tokens(api: Any, cache_dir: Path, passphrase: str) -> None:
@@ -112,6 +124,21 @@ def save_tokens(api: Any, cache_dir: Path, passphrase: str) -> None:
     except Exception:
         return
     _write_enc(cache_dir / TOKEN_FILE, {"tokens": tokens, "saved": int(time.time())}, passphrase)
+
+
+def cached_tokens(dirs: Iterable[tuple[str, Path]], passphrase: str) -> list[tuple[str, Any]]:
+    """Gespeicherte Tokens aus mehreren Ordnern (Abruf, Morgenwache) – der neueste Stand zuerst."""
+    found = []
+    for label, folder in dirs:
+        data = _read_enc(Path(folder) / TOKEN_FILE, passphrase)
+        if isinstance(data, dict) and data.get("tokens"):
+            try:
+                saved = float(data.get("saved") or 0)
+            except (TypeError, ValueError):
+                saved = 0.0
+            found.append((saved, label, data["tokens"]))
+    found.sort(key=lambda x: -x[0])  # stabil: bei gleicher Zeit bleibt die Reihenfolge
+    return [(label, tokens) for _, label, tokens in found]
 
 
 def connect(
@@ -126,6 +153,7 @@ def connect(
     errors: Any,
     allow_login: bool = False,
     login_blocked: bool = False,
+    token_dirs: Iterable[Path] = (),
     log: Callable[[str], None] = print,
 ) -> Any:
     """Gibt eine angemeldete Garmin-Instanz zurück oder wirft ``AuthProblem``.
@@ -133,6 +161,7 @@ def connect(
     ``errors`` ist das Modul ``garminconnect`` (für die Fehlerklassen), damit die Tests
     eine Attrappe einsetzen können. ``allow_login``: Passwort-Login erlaubt (ausdrücklich
     gewünscht). ``login_blocked``: Sperrzeit nach einem abgelehnten Login läuft noch.
+    ``token_dirs``: weitere Ordner mit gespeicherten Tokens (z. B. von der Morgenwache).
     """
     too_many = error_class(errors, "GarminConnectTooManyRequestsError")
     pending_path = cache_dir / PENDING_FILE
@@ -169,8 +198,8 @@ def connect(
         return api
 
     # 2) Gespeicherte Tokens
-    cached = _read_enc(cache_dir / TOKEN_FILE, passphrase)
-    sources = [("Zwischenspeicher", (cached or {}).get("tokens")), ("Secret GARMIN_TOKENS", secret_tokens)]
+    folders = [("Zwischenspeicher", cache_dir)] + [("Zwischenspeicher der Wache", Path(d)) for d in token_dirs]
+    sources = cached_tokens(folders, passphrase) + [("Secret GARMIN_TOKENS", secret_tokens)]
     outages = 0
     for label, tokens in sources:
         if not tokens:

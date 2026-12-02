@@ -42,6 +42,8 @@ const LS = {
   sportAsked: 'puls.sportAsked',
   recipes: 'puls.recipes',
   illSent: 'puls.illSent',
+  illLast: 'puls.illLast',
+  mfa: 'puls.mfa',
   ics: 'puls.ics',
   backupAt: 'puls.backupAt',
 };
@@ -460,7 +462,14 @@ function setStore(store, { animate = true } = {}) {
   // Neues Gerät: gelernte Infekte aus den (verschlüsselten) Daten übernehmen
   if (!state.demo && ls.get(LS.illness, null) == null && store.illness) {
     ls.set(LS.illness, { pos: (store.illness.pos || []).filter((x) => x.src !== 'journal'), neg: store.illness.neg || [] });
+    // … samt Kalender-Adresse (sonst trennte der erste Abruf dieses Geräts den Kalender)
+    if (ls.get(LS.ics, null) == null && /^https:\/\/\S+$/.test(String(store.illness.ics || ''))) ls.set(LS.ics, store.illness.ics);
   }
+  // … und die Einstellungen, die der Abruf von deinem anderen Gerät kennt (sonst schickte dieses Gerät leere)
+  const plain = (v) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length;
+  if (!state.demo && ls.get(LS.settings, null) == null && plain(store.settings)) ls.set(LS.settings, store.settings);
+  if (!state.demo && ls.get(LS.pushPrefs, null) == null && plain(store.pushPrefs)) ls.set(LS.pushPrefs, store.pushPrefs);
+  if (!state.demo) noteAcks();
   analyzeStore(store, ls.get(LS.settings, {}));
   state.lastFetch = Date.now();
   if (state.model.empty) {
@@ -694,18 +703,17 @@ async function dispatch(inputs = {}) {
   // Laufband-Einträge, die noch nicht in den Daten sind, bei jedem Abruf mitschicken (doppelt schadet nicht)
   const walks = [...new Set([...(inputs.walk ? [inputs.walk] : []), ...padPending().map((p) => p.walk)])];
   if (walks.length) inputs = { ...inputs, walk: walks.join('\n') };
-  // Infekt-Lernen: deine Angaben verschlüsselt mitschicken, wenn sie sich geändert haben (für die Morgen-Push)
-  let illSent = null;
-  try {
-    const labels = illnessUpload();
-    const txt = JSON.stringify(labels);
-    const cache = ls.get(LS.key);
-    if ((labels.pos.length || labels.neg.length || Object.keys(labels.conf).length || labels.ics || ls.get(LS.illSent, '')) && txt !== ls.get(LS.illSent, '') && cache?.key) {
-      inputs = { ...inputs, illness: JSON.stringify(await sealBox(labels, cache)) };
-      illSent = txt;
+  // Zustand der App verschlüsselt mitschicken (Eingabe „illness“) – bis der Abruf ihn bestätigt, bei jedem Start
+  const cache = ls.get(LS.key);
+  let illLast = null;
+  if (cache?.key && inputs.illness == null) {
+    try {
+      const block = await stateBlock();
+      inputs = { ...inputs, illness: JSON.stringify(await sealBox(block, cache)) };
+      illLast = block.h.ill || null;
+    } catch {
+      /* ohne Zustand starten – der nächste Abruf schickt ihn */
     }
-  } catch {
-    illSent = null;
   }
   const res = await fetch(`https://api.github.com/repos/${gh.repo}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: 'POST',
@@ -721,7 +729,128 @@ async function dispatch(inputs = {}) {
     }[res.status];
     throw new Error(msg || `GitHub antwortet mit ${res.status}.`);
   }
-  if (illSent) ls.set(LS.illSent, illSent);
+  if (illLast) ls.set(LS.illLast, illLast); // zuletzt geschickter Stand (siehe stateBlock)
+}
+
+// ------------------------------------------------------------------ Zustand der App für den Abruf
+//
+// Einstellungen, Push-Auswahl, Abo, Infekt-Angaben und ein Garmin-Code reisen verschlüsselt mit jedem
+// Abruf. Erledigt ist etwas erst, wenn data.enc.json die Bestätigung trägt (status.ack) – GitHub ersetzt
+// wartende Läufe durch neuere, dann ginge es sonst verloren.
+
+/** Kurze Prüfsumme (SHA-256, 16 Hex-Zeichen): Daran erkennt die App, was der Abruf schon hat. */
+async function shortHash(v) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(typeof v === 'string' ? v : JSON.stringify(v)));
+  return [...new Uint8Array(buf).slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+const serverAck = () => {
+  const a = state.store?.status?.ack;
+  return a && typeof a === 'object' ? a : {};
+};
+const MFA_MS = 30 * 60e3; // so lange gilt ein Garmin-Code
+function pendingMfa() {
+  const m = ls.get(LS.mfa);
+  if (m?.code && Date.now() - m.at < MFA_MS) return m;
+  if (m) ls.del(LS.mfa);
+  return null;
+}
+const appSettings = () => ({ settings: ls.get(LS.settings, {}), prefs: ls.get(LS.pushPrefs, {}) });
+
+/**
+ * Der Block: Einstellungen und Push-Auswahl immer, alles andere nur, solange es unbestätigt ist.
+ * Hat ein anderes Gerät inzwischen eigene Infekt-Angaben oder ein eigenes Abo geschickt, bleibt es dabei –
+ * sonst stritten zwei Geräte bei jedem Öffnen darum (mit Test-Nachricht bei jedem Abo-Wechsel).
+ */
+async function stateBlock(ack = serverAck()) {
+  const set = appSettings();
+  const block = { v: 2, set, h: { set: await shortHash(set) } };
+  const ill = illnessUpload();
+  const illH = await shortHash(ill);
+  const anyIll = ill.pos.length || ill.neg.length || Object.keys(ill.conf).length || ill.ics;
+  const illSent = ls.get(LS.illSent, '');
+  // eigener Stand unbestätigt – oder der Abruf hat keinen bzw. noch einen älteren von diesem Gerät
+  const illMine = illH !== illSent || !ack.illHash || ack.illHash === ls.get(LS.illLast, '');
+  if (illH !== ack.illHash && illMine && (anyIll || illSent)) {
+    block.ill = ill;
+    block.h.ill = illH;
+  }
+  const p = ls.get(LS.push);
+  if (p?.sub && p.subHash && p.subHash !== ack.subHash && !p.ok && ack.subBad !== p.subHash) {
+    block.sub = p.sub;
+    block.h.sub = p.subHash;
+  }
+  const mfa = pendingMfa();
+  if (mfa && mfa.h !== ack.mfa) {
+    block.mfa = mfa.code;
+    block.h.mfa = mfa.h;
+  }
+  return block;
+}
+
+/** Was der Abruf bestätigt hat, gilt als erledigt. Merkt sich außerdem, ob die Einstellungen noch offen sind. */
+async function noteAcks() {
+  const ack = serverAck();
+  try {
+    const m = ls.get(LS.mfa);
+    if (m && (m.h === ack.mfa || Date.now() - m.at >= MFA_MS)) ls.del(LS.mfa);
+    if (ack.illHash && ack.illHash === (await shortHash(illnessUpload()))) ls.set(LS.illSent, ack.illHash);
+    const p = ls.get(LS.push);
+    if (p?.subHash) {
+      // bestätigt · der Abruf kennt gar kein Abo mehr (Zustand weg): noch einmal schicken · sonst wie bisher
+      // (ein anderes Abo heißt: ein anderes Gerät hat sich angemeldet – darum wird nicht gestritten)
+      const ok = p.subHash === ack.subHash ? true : !ack.subHash && ack.subBad !== p.subHash ? false : !!p.ok;
+      if (ok !== !!p.ok) ls.set(LS.push, { ...p, ok });
+    }
+    const open = (await shortHash(appSettings())) !== ack.settingsHash;
+    if (open !== state.settingsOpen) {
+      state.settingsOpen = open;
+      if (state.tab === 'settings' && state.view === 'main' && !state.sheet) render();
+    }
+  } catch {
+    /* nächstes Mal */
+  }
+}
+
+/** Ist noch etwas unbestätigt? */
+async function stateOpen() {
+  const b = await stateBlock();
+  return b.h.set !== serverAck().settingsHash || !!(b.ill || b.sub || b.mfa);
+}
+
+/** Garmin-Login pausiert (Sperrzeit nach abgelehntem Login) bis … – oder 0. */
+function blockedUntil() {
+  const t = new Date(state.store?.status?.auth_block_until || 0).getTime();
+  return Number.isFinite(t) && t > Date.now() ? t : 0;
+}
+/** Anmeldung gestört oder Sperrzeit: keine automatischen Abrufe, nur „Neu anmelden“. */
+function authPaused() {
+  const a = state.store?.status?.auth;
+  return (!!a && a !== 'ok') || !!blockedUntil();
+}
+
+let stateTimer = null;
+let stateWaiting = false;
+/** Einstellungen & Co. geändert: gebündelt einen Abruf starten – läuft gerade einer, gleich danach. */
+function queueStateSync(delay = 2000) {
+  if (state.demo || !ghConfig().token) return;
+  state.settingsOpen = true;
+  clearTimeout(stateTimer);
+  stateTimer = setTimeout(() => {
+    if (authPaused() && !pendingMfa()) return; // geht mit „Neu anmelden“ mit
+    if (state.syncing) stateWaiting = true;
+    else triggerSync({}, { quiet: true });
+  }, delay);
+}
+
+/** Garmin-Code: verschlüsselt im Zustand, bis der Abruf ihn bestätigt (ohne Schlüssel wie früher direkt). */
+async function sendMfa(code) {
+  if (!ls.get(LS.key)?.key) return triggerSync({ mfa_code: code });
+  const at = Date.now();
+  ls.set(LS.mfa, { code, at, h: await shortHash(`mfa:${code}:${at}`) });
+  if (state.syncing) {
+    stateWaiting = true;
+    toast('Code gemerkt – er geht gleich nach dem laufenden Abruf raus.');
+  } else triggerSync({}, { mfa: true });
 }
 
 /** Startet den Garmin-Abruf und lädt nach, sobald neue Daten da sind. */
@@ -763,7 +892,7 @@ async function ghStage(gh, run) {
 }
 
 /** Abruf starten und bis zum Ende verfolgen: Stufe und Sekunden sichtbar, Fehler werden gemeldet. */
-async function triggerSync(inputs = {}, { quiet = false } = {}) {
+async function triggerSync(inputs = {}, { quiet = false, mfa = false } = {}) {
   if (state.demo || state.syncing) return;
   const gh = ghConfig();
   if (!gh.token || !gh.repo) {
@@ -779,7 +908,7 @@ async function triggerSync(inputs = {}, { quiet = false } = {}) {
   const arrived = () => state.store?.generated && state.store.generated !== before;
   try {
     await dispatch(inputs);
-    if (!quiet) toast(inputs.mfa_code ? 'Code gesendet – Anmeldung läuft.' : 'Hole neue Daten von Garmin …');
+    if (!quiet) toast(inputs.mfa_code || mfa ? 'Code gesendet – Anmeldung läuft.' : inputs.source === 'login' ? 'Neue Anmeldung bei Garmin läuft …' : 'Hole neue Daten von Garmin …');
     let run = null;
     let apiOk = true;
     for (let k = 0; k < 80 && !arrived(); k++) {
@@ -826,6 +955,13 @@ async function triggerSync(inputs = {}, { quiet = false } = {}) {
     state.syncing = false;
     state.sync = null;
     renderChrome();
+    // Während des Abrufs Geändertes (Einstellungen, Code …) gleich hinterherschicken, falls noch offen
+    if (stateWaiting) {
+      stateWaiting = false;
+      stateOpen()
+        .then((open) => open && queueStateSync(500))
+        .catch(() => {});
+    }
   }
 }
 
@@ -865,6 +1001,8 @@ function watchNight() {
 
 function autoSync() {
   if (state.demo || state.view !== 'main' || state.syncing || !ghConfig().token) return;
+  // Anmeldung gestört oder Sperrzeit: kein automatischer Abruf (der könnte einen Passwort-Login auslösen)
+  if (authPaused()) return;
   const age = Date.now() - new Date(state.store?.generated || 0).getTime();
   if (age < 5 * 60e3 || Date.now() - ls.get(LS.lastTrigger, 0) < 3 * 60e3) return;
   triggerSync({}, { quiet: true });
@@ -872,6 +1010,14 @@ function autoSync() {
 
 async function refresh() {
   if (state.demo) return toast('Demo-Daten');
+  if (ghConfig().token && authPaused()) {
+    await loadData({ silent: true }); // vielleicht klappt es inzwischen wieder
+    if (authPaused()) {
+      toast(state.store?.status?.auth === 'mfa' ? 'Garmin wartet auf deinen Code – gib ihn in den Einstellungen ein.' : 'Garmin-Anmeldung nötig – tippe in den Einstellungen auf „Neu anmelden“.');
+      setTab('settings');
+      return;
+    }
+  }
   if (ghConfig().token) {
     ls.del(LS.lastTrigger);
     triggerSync();
@@ -918,13 +1064,64 @@ async function enablePush() {
       sub = null;
     }
     sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(publicKey) });
-    await dispatch({ push_subscription: JSON.stringify({ subscription: sub, settings: ls.get(LS.settings, {}), prefs: ls.get(LS.pushPrefs, {}) }) });
-    ls.set(LS.push, { publicKey, at: Date.now() });
+    if (!ls.get(LS.key)?.key) throw new Error('Puls ist dafür noch nicht bereit – nach dem nächsten Abruf erneut versuchen.');
+    // Das Abo geht verschlüsselt mit dem Zustand raus – bis der Abruf es bestätigt, bei jedem Start
+    await savePushSub(publicKey, sub);
+    // Anmeldung gestört: kein Abruf (der könnte einen Passwort-Login auslösen) – das Abo geht mit „Neu anmelden“ mit
+    const paused = authPaused();
+    if (!paused) await dispatch({});
     closeSheet();
     render();
-    toast('Fertig – in ca. 1 Minute kommt eine Test-Nachricht.');
+    toast(paused ? 'Fertig – die Test-Nachricht kommt, sobald die Garmin-Anmeldung wieder klappt.' : 'Fertig – in ca. 1 Minute kommt eine Test-Nachricht.');
   } catch (e) {
     toast(e.message || 'Hat nicht geklappt.');
+  }
+}
+
+/** Abo merken (für den Zustand). Bestätigt ist es erst, wenn status.ack.subHash passt. */
+async function savePushSub(publicKey, sub) {
+  const json = typeof sub.toJSON === 'function' ? sub.toJSON() : sub;
+  const subHash = await shortHash(json);
+  ls.set(LS.push, { publicKey, at: Date.now(), sub: json, subHash, ok: serverAck().subHash === subHash });
+  return subHash;
+}
+
+/**
+ * Beim Start: Passt das Abo noch zum Schlüssel auf dem Server? Neuer Schlüssel (Zustand auf dem Server
+ * war weg) oder vom Push-Dienst abgelehntes Abo: neu abonnieren. Unbestätigt oder verloren: mitschicken
+ * (das Abo selbst gilt weiter – neu abonnieren klappt auf dem iPhone oft nur nach Antippen).
+ */
+async function checkPush() {
+  const p = ls.get(LS.push);
+  if (state.demo || !p || !state.store || state.stale || !ghConfig().token) return;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  let dropped = false;
+  try {
+    const res = await fetch(`push.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const { publicKey } = await res.json();
+    if (typeof publicKey !== 'string' || !publicKey) return;
+    const reg = await Promise.race([navigator.serviceWorker.ready, sleepMs(5000).then(() => null)]);
+    if (!reg?.pushManager) return;
+    const ack = serverAck();
+    let sub = await reg.pushManager.getSubscription();
+    const bad = !!p.subHash && ack.subBad === p.subHash; // vom Push-Dienst abgelehnt
+    if (sub && (p.publicKey !== publicKey || bad)) {
+      await sub.unsubscribe().catch(() => {});
+      sub = null;
+      dropped = true;
+    }
+    sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(publicKey) });
+    const json = sub.toJSON();
+    const subHash = await shortHash(json);
+    if (subHash !== p.subHash || publicKey !== p.publicKey || !p.sub) ls.set(LS.push, { publicKey, at: Date.now(), sub: json, subHash, ok: ack.subHash === subHash });
+    if (ack.subHash !== subHash && !ls.get(LS.push)?.ok) queueStateSync();
+  } catch {
+    // Neu abonnieren ging nicht (z. B. nur nach Antippen erlaubt): „Benachrichtigungen“ wieder anbieten
+    if (dropped) {
+      ls.del(LS.push);
+      if (state.view === 'main') render();
+    }
   }
 }
 
@@ -976,19 +1173,37 @@ function renderTabbar() {
 
 // ------------------------------------------------------------------ Rahmen
 
+/** „25 Min.“, „3 Std.“, „2 Tg.“ – wie lange etwas schon so ist. */
+function sinceText(ts) {
+  const min = ts ? (Date.now() - new Date(ts).getTime()) / 60000 : NaN;
+  if (!Number.isFinite(min)) return 'Kurzem';
+  if (min < 60) return `${Math.max(1, Math.round(min))} Min.`;
+  if (min < 60 * 24) return `${Math.round(min / 60)} Std.`;
+  return `${Math.round(min / 1440)} Tg.`;
+}
+/** Garmin war beim letzten Abruf nicht erreichbar (status.sync) – seit dem letzten echten Garmin-Stand. */
+const garminDown = () => !state.demo && state.store?.status?.sync === 'garmin_down';
+const garminDownText = () => `Garmin nicht erreichbar seit ${sinceText(state.store?.garminAt || state.store?.generated)}`;
+
 function syncChip() {
   const st = state.store?.status || {};
   const gen = state.store?.generated;
   const stale = gen && Date.now() - new Date(gen).getTime() > 3 * 3600e3;
-  const cls = state.syncing ? 'busy' : st.auth && st.auth !== 'ok' ? 'bad' : stale ? 'warn' : '';
+  const down = !state.syncing && garminDown();
+  const cls = state.syncing ? 'busy' : st.auth && st.auth !== 'ok' ? 'bad' : stale || down ? 'warn' : '';
   const text = state.demo ? 'Demo' : state.syncing ? 'Aktualisiere …' : ago(gen);
-  return `<button class="chip sync" id="syncchip" data-act="refresh" aria-label="Aktualisieren">${esc(text)}<span class="wchip">${I.watch}<span class="dot ${cls}"></span></span></button>`;
+  // Garmin weg: drei kurze Zeilen, damit es neben „Heute“ in die Kopfzeile passt
+  const label = down ? `<span class="lines"><span>Garmin nicht</span><span>erreichbar</span><span>seit ${esc(sinceText(state.store?.garminAt || state.store?.generated))}</span></span>` : esc(text);
+  return `<button class="chip sync${down ? ' down' : ''}" id="syncchip" data-act="refresh" aria-label="${down ? esc(garminDownText()) : 'Aktualisieren'}">${label}<span class="wchip">${I.watch}<span class="dot ${cls}"></span></span></button>`;
 }
 /** Nur den Sync-Status neu zeichnen (ohne die Seite neu aufzubauen, z. B. während des Chats). */
 function renderChrome() {
   if (state.tab === 'heute' && state.view === 'main') return render();
   const chip = document.getElementById('syncchip');
   if (chip) chip.outerHTML = syncChip();
+  // Einstellungen: nur den Abruf-Knopf auffrischen – ganz neu zeichnen würde gerade Getipptes stören
+  const btn = document.getElementById('garminbtn');
+  if (btn) btn.outerHTML = garminButton();
 }
 
 function weekStrip() {
@@ -1745,7 +1960,7 @@ function setSport(id, sport) {
   closeSheet();
   refreshModel();
   // gleich mitschicken, damit Kalender, Widget und Push es auch wissen
-  if (!state.demo && ghConfig().token) dispatch({}).catch(() => {});
+  if (!state.demo && ghConfig().token && !authPaused()) dispatch({}).catch(() => {});
   toast(sport === 'garmin' ? 'Wieder so, wie Garmin es gespeichert hat.' : sport === 'ok' ? 'Alles klar.' : `Gespeichert: ${Sp.sportLabel({ type: sport })} – gilt jetzt überall in Puls.`);
 }
 
@@ -3376,6 +3591,7 @@ const coachApp = {
     const user = { ...ls.get(LS.settings, {}), ...patch };
     ls.set(LS.settings, user);
     analyzeStore(state.store, user);
+    queueStateSync(); // Widget und Benachrichtigungen rechnen mit denselben Einstellungen
   },
   profile,
   foodBlock: () => Food.foodBlock(foodList(), todayIso(), foodPlan(todayIso()), { sex: state.model?.settings?.sex }),
@@ -3903,7 +4119,7 @@ sheetEl.addEventListener('click', async (e) => {
     render();
     toast(url ? 'Verbunden – Puls gleicht deinen Kalender beim Abruf ab.' : 'Kalender getrennt.');
     ls.del(LS.lastTrigger);
-    triggerSync({}, { quiet: true });
+    if (!authPaused()) triggerSync({}, { quiet: true }); // sonst geht es mit „Neu anmelden“ mit
   }
   if (act === 'ill-save') {
     const sDate = document.getElementById('ill-s')?.value;
@@ -4217,6 +4433,7 @@ async function restoreBackup(file) {
     state.storageInfo = undefined;
     if (state.store) analyzeStore(state.store, ls.get(LS.settings, {}));
     render();
+    if (!state.demo && res.added.other) queueStateSync();
     const { days, meals, other } = res.added;
     const what = [days ? `${days} ${days === 1 ? 'Tag' : 'Tage'}` : '', meals ? `${meals} ${meals === 1 ? 'Mahlzeit' : 'Mahlzeiten'}` : '', other ? 'Angaben & Einstellungen' : ''].filter(Boolean);
     toast(what.length ? `Eingespielt: ${what.join(', ')}.` : 'Alles schon da – nichts geändert.');
@@ -4313,6 +4530,17 @@ function calSubscribeCard() {
   </section>`;
 }
 
+/** Abruf-Knopf der Garmin-Karte: „Jetzt aktualisieren“ – oder bei gestörter Anmeldung nur „Neu anmelden“. */
+function garminButton() {
+  const paused = !state.demo && authPaused();
+  const blocked = blockedUntil();
+  const inner = paused
+    ? `<button class="btn" data-act="relogin" style="margin-top:10px" ${blocked || state.syncing ? 'disabled' : ''}>${state.syncing ? 'Anmeldung läuft …' : 'Neu anmelden'}</button>
+    <p class="muted small" style="margin-top:8px">${blocked ? `Nach einem abgelehnten Login wartet Puls bis ${E.fmtClock(new Date(blocked).getHours() * 60 + new Date(blocked).getMinutes())} Uhr – sonst sperrt Garmin dein Konto.` : 'Automatische Abrufe pausieren, bis die Anmeldung wieder klappt. Garmin schickt dir danach evtl. einen Code.'}</p>`
+    : `<button class="btn" data-act="sync" style="margin-top:10px" ${state.syncing ? 'disabled' : ''}>${state.syncing ? 'Aktualisiere …' : 'Jetzt aktualisieren'}</button>`;
+  return `<div id="garminbtn">${inner}</div>`;
+}
+
 function viewSettings() {
   const m = state.model;
   const S = m && !m.empty ? m.settings : E.resolveSettings(ls.get(LS.settings, {}), state.store?.profile || {}, []);
@@ -4360,7 +4588,8 @@ function viewSettings() {
 
   <section class="card"><h2>Garmin</h2>
     <p class="small">Letzter Abruf: <b>${state.demo ? 'Demo' : ago(state.store?.generated)}</b> · Garmin: <b>${authText}</b></p>
-    <button class="btn" data-act="sync" style="margin-top:10px" ${state.syncing ? 'disabled' : ''}>${state.syncing ? 'Aktualisiere …' : 'Jetzt aktualisieren'}</button>
+    ${garminDown() ? `<p class="small warnline">${esc(garminDownText())} – Puls zeigt den letzten Stand und versucht es von selbst wieder.</p>` : ''}
+    ${garminButton()}
     <details ${st.auth === 'mfa' ? 'open' : ''}><summary>Garmin-Code eingeben</summary>
       <p>Nur nötig, wenn Garmin dir einen Bestätigungscode per E-Mail schickt.</p>
       <input id="mfa" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" style="margin:10px 0">
@@ -4378,7 +4607,7 @@ function viewSettings() {
       <label class="field"><span>Weckzeit</span><input data-setting="wakeTime" type="time" value="${user.wakeTime || ''}"></label>
       <label class="field"><span>Hauptsport</span><select data-setting="sport">${Object.entries(E.SPORTS).map(([k, v]) => opt(k, v, S.sport)).join('')}</select></label>
     </div>
-    <p class="muted small">Leer lassen = automatisch aus deinen Daten.</p>
+    <p class="muted small">Leer lassen = automatisch aus deinen Daten.${!state.demo && ghConfig().token && state.settingsOpen ? ' Geht mit dem nächsten Abruf auch an Widget und Benachrichtigungen.' : ''}</p>
   </section>
 
   <section class="card"><h2>So rechnet Puls</h2>
@@ -4420,6 +4649,7 @@ function saveSetting(el) {
   else delete user[key];
   ls.set(LS.settings, user);
   if (state.store) analyzeStore(state.store, user);
+  queueStateSync(); // gebündelt: mehrere Felder hintereinander ergeben einen Abruf
   render();
   toast('Gespeichert.');
 }
@@ -4664,15 +4894,22 @@ app.addEventListener('click', async (e) => {
     case 'mfa': {
       const code = document.getElementById('mfa')?.value.trim();
       if (!/^\d{4,8}$/.test(code || '')) toast('Bitte den Code aus der Garmin-E-Mail eingeben.');
-      else triggerSync({ mfa_code: code });
+      else sendMfa(code);
       break;
     }
+    case 'relogin':
+      if (blockedUntil()) toast('Garmin-Login pausiert – bitte später noch einmal.');
+      else {
+        ls.del(LS.lastTrigger);
+        triggerSync({ source: 'login' });
+      }
+      break;
     case 'replay-onboarding':
       state.onboarding = 0;
       render();
       break;
     case 'journal-export': {
-      const text = JSON.stringify(ls.get(LS.journal, {}));
+      const text = JSON.stringify(journal()); // in der Demo nur die Demo-Antworten
       try {
         await navigator.clipboard.writeText(text);
         toast('Kopiert – z. B. in Notizen einfügen.');
@@ -4687,7 +4924,8 @@ app.addEventListener('click', async (e) => {
       try {
         const data = JSON.parse(text);
         if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error('Format');
-        ls.set(LS.journal, { ...ls.get(LS.journal, {}), ...data });
+        if (state.demo) state.demoJournal = { ...state.demoJournal, ...data }; // Demo: nichts Echtes überschreiben
+        else ls.set(LS.journal, { ...ls.get(LS.journal, {}), ...data });
         toast(`${Object.keys(data).length} Tage übernommen.`);
         render();
       } catch {
@@ -4729,19 +4967,12 @@ tabbar.addEventListener('click', (e) => {
   if (t) setTab(t.dataset.tab);
 });
 
-let prefTimer = null;
 function savePushPref(el) {
   const prefs = { ...ls.get(LS.pushPrefs, {}), [el.dataset.pushpref]: el.checked };
   ls.set(LS.pushPrefs, prefs);
-  clearTimeout(prefTimer);
-  prefTimer = setTimeout(async () => {
-    try {
-      await dispatch({ push_subscription: JSON.stringify({ prefs }) });
-      toast('Gespeichert – gilt ab dem nächsten Abruf.');
-    } catch (err) {
-      toast(err.message || 'Konnte nicht gespeichert werden.');
-    }
-  }, 1500);
+  // geht verschlüsselt mit dem Zustand raus – mehrere Schalter hintereinander ergeben einen Abruf
+  queueStateSync(1500);
+  toast('Gespeichert – gilt ab dem nächsten Abruf.');
 }
 
 app.addEventListener('change', (e) => {
@@ -5031,4 +5262,5 @@ window.__puls = {
   await loadData();
   applyIntent();
   autoSync();
+  checkPush();
 })();

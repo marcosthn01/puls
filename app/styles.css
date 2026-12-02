@@ -652,6 +652,11 @@ h2.bighead { font-size: 21px; font-weight: 700; letter-spacing: -0.01em; margin:
 .wchip { position: relative; display: inline-grid; place-items: center; color: var(--text); }
 .wchip svg { width: 22px; height: 22px; }
 .wchip .dot { position: absolute; top: 0; right: -1px; width: 7px; height: 7px; box-shadow: 0 0 0 2px #000; }
+/* Garmin nicht erreichbar: längerer Text in drei kurzen Zeilen, statt die Datumsleiste zu quetschen */
+.chip.sync.down { text-align: right; line-height: 1.15; font-size: 11px; color: var(--yellow); padding: 2px 0; }
+.chip.sync.down .lines span { display: block; white-space: nowrap; }
+@media (max-width: 359px) { .chip.sync.down { font-size: 9.5px; } }
+.warnline { color: var(--yellow); margin-top: 6px; }
 
 /* Wochenleiste: dezent */
 .week { margin: 0 0 6px; gap: 2px; }
@@ -1208,6 +1213,8 @@ details.disclose p { font-size: 13.5px; line-height: 1.5; }
 [data-theme="hud"] .datepill > span b { font-weight: 600; }
 [data-theme="hud"] .datepill button { color: var(--hud); }
 [data-theme="hud"] .chip.sync { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; }
+[data-theme="hud"] .chip.sync.down { font-size: 9.5px; letter-spacing: 0.06em; }
+@media (max-width: 359px) { [data-theme="hud"] .chip.sync.down { font-size: 8px; letter-spacing: 0; } }
 [data-theme="hud"] .wchip { color: var(--hud); }
 [data-theme="hud"] .top.v4.simple .ptitle { font-family: var(--mono); font-size: 13px; letter-spacing: 0.3em; color: var(--hud); text-shadow: 0 0 12px rgba(95, 240, 255, 0.5); }
 [data-theme="hud"] .chip:not(.sync) { background: rgba(95, 240, 255, 0.07); border: 1px solid var(--hud-b); border-radius: 2px; color: var(--hud); font-family: var(--mono); font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; }

@@ -6,6 +6,8 @@ name: Puls Morgenwache
 # Gestartet vom Abruf, wenn die Nacht morgens noch fehlt – egal ob der Abruf geplant war oder
 # von der App kam. Prüft alle 3 Minuten nur die Schlafdaten (eine kleine Garmin-Anfrage),
 # zwischen 04:00 und 12:30 Uhr. Meldet sich nur mit gespeicherten Tokens an, nie mit Passwort.
+# Garmin erneuert die Tokens unterwegs: Die Wache sichert sie danach in einem eigenen Speicher
+# (.puls-tokens), bevor sie den Abruf startet – der nimmt dann den neuesten Stand.
 on:
   workflow_dispatch:
 
@@ -33,7 +35,7 @@ jobs:
       - name: Abhängigkeiten installieren
         run: pip install -r sync/requirements.txt
 
-      # Nur lesen: die Wache verändert die gespeicherten Daten nicht.
+      # Nur lesen: die Wache verändert die gespeicherten Daten nicht (gesichert werden nur die Tokens).
       - name: Zwischenspeicher laden
         uses: actions/cache/restore@v6
         with:
@@ -41,13 +43,28 @@ jobs:
           key: puls-wache-${{ github.run_id }}
           restore-keys: puls-
 
+      - name: Garmin-Anmeldung laden
+        uses: actions/cache/restore@v6
+        with:
+          path: .puls-tokens
+          key: garmin-tokens-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: garmin-tokens-
+
       - name: Auf die Nacht warten
         id: wait
         env:
           GARMIN_TOKENS: ${{ secrets.GARMIN_TOKENS }}
           DATA_PASSPHRASE: ${{ secrets.DATA_PASSPHRASE }}
           PULS_TIMEZONE: Europe/Berlin
-        run: python sync/wache.py --cache .puls-cache
+        run: python sync/wache.py --cache .puls-cache --tokens .puls-tokens
+
+      # Vor dem Start des Abrufs: sonst meldet er sich mit einem schon verbrauchten Token an
+      - name: Garmin-Anmeldung sichern
+        if: always() && hashFiles('.puls-tokens/garmin_tokens.enc.json') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: .puls-tokens
+          key: garmin-tokens-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Abruf starten
         if: steps.wait.outputs.found == 'true'

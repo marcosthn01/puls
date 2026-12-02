@@ -221,3 +221,50 @@ def test_netzfehler_als_anmeldefehler_verpackt_beendet_die_wache_nicht():
     slept, sleep = recording(clock)
     assert wache.watch(scripted(wrapped, True), clock.now, sleep, clock.elapsed, auth_error=AuthErr) == "found"
     assert slept == [wache.INTERVAL_S]
+
+
+def test_erneuerte_tokens_landen_im_eigenen_zwischenspeicher(monkeypatch, tmp_path, capsys):
+    # Garmin wechselt beim Erneuern den Erneuerungs-Token – die Wache muss den neuen Stand sichern,
+    # sonst meldet sich der nächste Abruf mit einem verbrauchten Token an.
+    import json
+
+    import garmin_auth
+
+    pw = "ein-langes-test-passwort"
+    cache, tokens = tmp_path / "cache", tmp_path / "tokens"
+    garmin_auth._write_enc(cache / garmin_auth.TOKEN_FILE, {"tokens": json.dumps({"t": "alt"}), "saved": 1}, pw)
+
+    class Client:
+        def __init__(self):
+            self.t = None
+
+        def dumps(self):
+            return json.dumps({"t": self.t})
+
+    class Garmin:
+        def __init__(self, *a, **k):
+            self.client = Client()
+
+        def login(self, tokenstore=None):
+            self.client.t = "alt"
+
+        def get_sleep_data(self, day):
+            self.client.t = "neu"  # unterwegs erneuert
+            return {"dailySleepDTO": {"sleepTimeSeconds": 7 * 3600}}
+
+    monkeypatch.setitem(sys.modules, "garminconnect", types.SimpleNamespace(Garmin=Garmin))
+
+    class Morning(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt.datetime(2026, 11, 10, 6, 30, tzinfo=tz)
+
+    monkeypatch.setattr(wache.dt, "datetime", Morning)
+    monkeypatch.setattr(wache, "normalize_sleep", lambda raw, day, tz, keep_levels: raw)
+    monkeypatch.setenv("DATA_PASSPHRASE", pw)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out.txt"))
+    assert wache.main(["--cache", str(cache), "--tokens", str(tokens)]) == 0
+    assert "found=true" in (tmp_path / "out.txt").read_text()
+    saved = garmin_auth._read_enc(tokens / garmin_auth.TOKEN_FILE, pw)
+    assert json.loads(saved["tokens"]) == {"t": "neu"}
+    assert "neu" not in capsys.readouterr().out

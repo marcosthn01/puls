@@ -1045,3 +1045,156 @@ def test_started_by_hand_may_log_in_again_unless_garmin_wants_a_code(tmp_path):
     mod3, calls3 = fake_module(valid_tokens=("tok-3",))
     assert run(tmp_path, mod3, event="workflow_dispatch", **CREDS) == 1
     assert calls3 and all(c == ("login", True) for c in calls3)
+
+
+# --- Zustand der App: Einstellungen, Push-Auswahl, Infekt-Angaben, Garmin-Code mit Bestätigung -----------
+
+
+def app_block(**parts):
+    """Zustandsblock wie in app.js (stateBlock): verschlüsselt mit dem Daten-Schlüssel."""
+    block = {"v": 2, "h": {}}
+    for key, (value, h) in parts.items():
+        block[key] = value
+        block["h"][key] = h
+    return json.dumps(crypto_box.encrypt_json(block, PASS, iterations=1000))
+
+
+SETTINGS = {"maxHr": 172, "wakeTime": "05:45", "sleepNeed": 510, "sex": "male", "birthYear": 1990, "sport": "rad"}
+
+
+def test_app_state_is_stored_and_confirmed_in_status(tmp_path, monkeypatch, capsys):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    capsys.readouterr()
+    junk = {**SETTINGS, "maxHr": "999", "evil": "<script>", "wakeTime": "25:99"}
+    inputs = {"illness": app_block(
+        set=({"settings": junk, "prefs": {"morning": True, "midday": False, "Böse Art": True}}, "aa11bb22cc33dd44"),
+        ill=({"pos": [{"s": "2026-10-01", "src": "user"}], "neg": ["2026-10-20"], "conf": {}}, "1122334455667788"),
+        sub=({"endpoint": "https://push.example/x"}, "99887766554433aa"),
+    )}
+    assert run(tmp_path, mod, inputs=inputs, event="workflow_dispatch", now=NOW + dt.timedelta(minutes=30)) == 0
+    st = read_store(tmp_path)
+    assert st["settings"] == {"sex": "male", "birthYear": 1990, "sleepNeed": 510, "sport": "rad"}  # ungültige Werte fallen weg
+    assert st["pushPrefs"] == {"morning": True, "midday": False}
+    assert st["illness"]["pos"] == [{"s": "2026-10-01", "src": "user"}] and st["illness"]["neg"] == ["2026-10-20"]
+    # Bestätigung für die App; das Abo bestätigt erst notify.mjs (dort wird es gespeichert)
+    assert st["status"]["ack"] == {"illHash": "1122334455667788", "settingsHash": "aa11bb22cc33dd44"}
+    assert st["status"]["auth"] == "ok" and st["status"]["sync"] == "ok"
+    log = capsys.readouterr().out
+    assert "05:45" not in log and "172" not in log and "push.example" not in log
+    # Die Bestätigung bleibt bei Läufen ohne Block und bei einem Garmin-Ausfall
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=1)) == 0
+    break_calls(monkeypatch, mod, DATA_CALLS + ["get_user_profile"])
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=2)) == 0
+    st = read_store(tmp_path)
+    assert st["status"]["sync"] == "garmin_down" and st["status"]["ack"]["settingsHash"] == "aa11bb22cc33dd44"
+    assert st["settings"] == {"sex": "male", "birthYear": 1990, "sleepNeed": 510, "sport": "rad"}
+
+
+def test_app_state_with_valid_settings_and_old_illness_format(tmp_path):
+    mod, _ = fake_module()
+    inputs = {"illness": app_block(set=({"settings": SETTINGS, "prefs": {}}, "0123456789abcdef"))}
+    assert run(tmp_path, mod, inputs=inputs, event="workflow_dispatch", **CREDS) == 0
+    st = read_store(tmp_path)
+    assert st["settings"] == SETTINGS and st["status"]["ack"] == {"settingsHash": "0123456789abcdef"}
+    # Ältere App: nur Infekt-Angaben, ohne Prüfsumme → übernommen, aber ohne Bestätigung
+    old = json.dumps(crypto_box.encrypt_json({"pos": [{"s": "2026-09-01", "src": "user"}], "neg": [], "conf": {}}, PASS, iterations=1000))
+    assert run(tmp_path, mod, inputs={"illness": old}, event="workflow_dispatch", now=NOW + dt.timedelta(hours=1)) == 0
+    st = read_store(tmp_path)
+    assert st["illness"]["pos"] == [{"s": "2026-09-01", "src": "user"}] and "illHash" not in st["status"]["ack"]
+    assert st["settings"] == SETTINGS  # ohne Block bleiben die Einstellungen
+    # Kaputter Block ändert nichts
+    bad = json.dumps(crypto_box.encrypt_json({"v": 2, "set": "kaputt"}, "ein-anderes-passwort", iterations=1000))
+    assert run(tmp_path, mod, inputs={"illness": bad}, event="workflow_dispatch", now=NOW + dt.timedelta(hours=2)) == 0
+    assert read_store(tmp_path)["settings"] == SETTINGS
+
+
+def test_garmin_code_from_the_app_block_is_used_once(tmp_path):
+    mod, calls = fake_module(needs_mfa=True)
+    assert run(tmp_path, mod, event="workflow_dispatch", **CREDS) == 3
+    calls.clear()
+    code = app_block(mfa=("123456", "c0dec0dec0dec0de"))
+    assert run(tmp_path, mod, inputs={"illness": code}, event="workflow_dispatch", **CREDS) == 0
+    assert calls[0] == ("resume", "123456")
+    st = read_store(tmp_path)["status"]
+    assert st["auth"] == "ok" and st["ack"]["mfa"] == "c0dec0dec0dec0de"
+    # Schickt die App den Code noch einmal (Bestätigung noch nicht gesehen): kein zweiter Versuch, kein Fehler
+    calls.clear()
+    assert run(tmp_path, mod, inputs={"illness": code}, event="workflow_dispatch", **CREDS) == 0
+    assert ("resume", "123456") not in calls and read_store(tmp_path)["status"]["auth"] == "ok"
+    # Neuer Code, aber kein Login wartet: nur bestätigen, die Anmeldung bleibt gültig
+    other = app_block(mfa=("654321", "feedfeedfeedfeed"))
+    assert run(tmp_path, mod, inputs={"illness": other}, event="workflow_dispatch", **CREDS) == 0
+    st = read_store(tmp_path)["status"]
+    assert st["auth"] == "ok" and st["ack"]["mfa"] == "feedfeedfeedfeed"
+
+
+def test_wrong_code_from_the_app_is_confirmed_too(tmp_path):
+    mod, _ = fake_module(needs_mfa=True)
+    assert run(tmp_path, mod, event="workflow_dispatch", **CREDS) == 3
+    assert run(tmp_path, mod, inputs={"illness": app_block(mfa=("111111", "abcdefabcdefabcd"))}, event="workflow_dispatch", **CREDS) == 1
+    st = read_store(tmp_path)["status"]
+    assert st["auth"] == "error" and st["ack"]["mfa"] == "abcdefabcdefabcd"  # angekommen – die App fragt nicht endlos
+
+
+def test_newer_tokens_of_the_watch_are_preferred(tmp_path):
+    mod, _ = fake_module(valid_tokens=("tok-1", "tok-w"))
+    assert run(tmp_path, mod, **CREDS) == 0
+    watch_dir = tmp_path / "wache"
+    # Die Wache hat die Tokens später erneuert (Garmin wechselt dabei den Erneuerungs-Token)
+    garmin_auth._write_enc(watch_dir / garmin_auth.TOKEN_FILE, {"tokens": json.dumps({"di_token": "tok-w"}), "saved": 4_000_000_000}, PASS)
+    found = garmin_auth.cached_tokens([("Zwischenspeicher", tmp_path / "cache"), ("Wache", watch_dir)], PASS)
+    assert [label for label, _ in found] == ["Wache", "Zwischenspeicher"]
+    mod2, calls = fake_module(valid_tokens=("tok-w",))  # der alte Stand gilt nicht mehr
+    assert puls_sync.run(garmin_module=mod2, cache_dir=tmp_path / "cache", site_url=None, out_dir=tmp_path / "site",
+                         env={"DATA_PASSPHRASE": PASS, "GITHUB_EVENT_NAME": "schedule", "BACKFILL_DAYS": "5"},
+                         inputs={}, now=NOW + dt.timedelta(hours=1), pause=0, token_dirs=[watch_dir]) == 0
+    assert calls[0] == ("login", True) and read_store(tmp_path)["status"]["auth"] == "ok"
+    # Ohne den Ordner der Wache wäre die Anmeldung abgelaufen
+    mod3, _ = fake_module(valid_tokens=("tok-w",))
+    garmin_auth._write_enc(tmp_path / "cache" / garmin_auth.TOKEN_FILE, {"tokens": json.dumps({"di_token": "tok-1"}), "saved": 1}, PASS)
+    assert run(tmp_path, mod3, now=NOW + dt.timedelta(hours=2)) == 1
+
+
+def test_files_are_written_atomically(tmp_path, monkeypatch):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    cache = tmp_path / "cache" / "data.enc.json"
+    before = cache.read_text()
+
+    def broken(self, text, *a, **k):  # Platte voll mitten im Schreiben
+        raise OSError("voll")
+
+    monkeypatch.setattr(Path, "write_text", broken)
+    with pytest.raises(OSError):
+        garmin_auth.write_atomic(cache, "{}")
+    monkeypatch.undo()
+    assert cache.read_text() == before  # die alte Datei ist noch ganz
+    assert not [p for p in (tmp_path / "cache").iterdir() if ".tmp-" in p.name]
+
+
+def test_push_backup_and_subscription_ack_survive_later_runs(tmp_path, monkeypatch):
+    """notify.mjs legt den Push-Zustand verschlüsselt in die Daten und bestätigt das Abo – der Abruf lässt beides stehen."""
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    cache = tmp_path / "cache" / "data.enc.json"
+    box = json.loads(cache.read_text())
+    store = crypto_box.decrypt_json(box, PASS)
+    # so wie saveToStore in notify.mjs (gleiches Salt, Sicherung als eigene Box)
+    backup = crypto_box.encrypt_json({"vapid": {"publicKey": "pk", "privateKey": "sk"}, "sent": {}}, PASS, salt=crypto_box.box_salt(box))
+    store["push"] = backup
+    store["status"]["ack"] = {"subHash": "cccc3333dddd4444", "settingsHash": "aa11bb22cc33dd44"}
+    cache.write_text(json.dumps(crypto_box.encrypt_json(store, PASS, salt=crypto_box.box_salt(box))))
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=1)) == 0
+    st = read_store(tmp_path)
+    assert st["push"] == backup and st["status"]["ack"]["subHash"] == "cccc3333dddd4444"
+    # auch bei Garmin-Ausfall und Anmeldefehler
+    break_calls(monkeypatch, mod, DATA_CALLS + ["get_user_profile"])
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=2)) == 0
+    st = read_store(tmp_path)
+    assert st["status"]["sync"] == "garmin_down" and st["push"] == backup and st["status"]["ack"]["subHash"] == "cccc3333dddd4444"
+    monkeypatch.undo()
+    expired, _ = fake_module(valid_tokens=())
+    assert run(tmp_path, expired, now=NOW + dt.timedelta(hours=3)) == 1
+    st = read_store(tmp_path)
+    assert st["status"]["auth"] == "error" and st["push"] == backup and st["status"]["ack"]["subHash"] == "cccc3333dddd4444"

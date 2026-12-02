@@ -250,3 +250,34 @@ def test_sync_wartet_auf_tests_und_veroeffentlicht_nur_gespeicherte_daten():
         assert publish in str(step.get("if")), step
     # Die weiteren Veröffentlichungs-Versuche hängen am ersten (übersprungen = kein Versuch)
     assert "steps.deploy1.outcome == 'failure'" in str(named["Veröffentlichen (2. Versuch)"].get("if"))
+
+
+def test_wache_sichert_die_erneuerte_anmeldung_vor_dem_abruf():
+    """Garmin wechselt beim Erneuern den Token: die Wache sichert ihn, bevor sie den Abruf startet."""
+    steps_ = load(WORKFLOW_DIR / "wache.yml")["jobs"]["wache"]["steps"]
+    named = {str(s.get("name")): s for s in steps_}
+    save = named["Garmin-Anmeldung sichern"]
+    assert str(save["uses"]).startswith("actions/cache/save@") and "always()" in save["if"]
+    assert save["with"]["path"] == ".puls-tokens" and save["with"]["key"].startswith("garmin-tokens-")
+    order = [str(s.get("name")) for s in steps_]
+    assert order.index("Auf die Nacht warten") < order.index("Garmin-Anmeldung sichern") < order.index("Abruf starten")
+    assert order.index("Garmin-Anmeldung sichern") < order.index("An neue Wache übergeben")
+    assert "--tokens .puls-tokens" in named["Auf die Nacht warten"]["run"]
+    # Die Daten selbst sichert die Wache nie (ein alter Stand würde neuere Läufe überschreiben)
+    for s in steps_:
+        if str(s.get("uses", "")).startswith("actions/cache/save@"):
+            assert s["with"]["path"] != ".puls-cache" and not s["with"]["key"].startswith("puls-")
+    # Der Abruf liest den Token-Speicher der Wache mit
+    sync_steps = load(WORKFLOW_DIR / "sync.yml")["jobs"]["sync"]["steps"]
+    names = [str(s.get("name")) for s in sync_steps]
+    restore = sync_steps[names.index("Garmin-Anmeldung der Wache laden")]
+    assert restore["with"]["path"] == ".puls-tokens" and restore["with"]["restore-keys"] == "garmin-tokens-"
+    assert names.index("Garmin-Anmeldung der Wache laden") < names.index("Garmin-Daten holen")
+    assert "--tokens .puls-tokens" in sync_steps[names.index("Garmin-Daten holen")]["run"]
+
+
+def test_dispatch_eingaben_bleiben_bei_hoechstens_zehn():
+    """GitHub erlaubte lange nur 10 Eingaben – der Zustand der App fährt deshalb im Feld „illness“ mit."""
+    wf = load(WORKFLOW_DIR / "sync.yml")
+    on = wf.get("on") or wf.get(True)
+    assert len(on["workflow_dispatch"]["inputs"]) <= 10

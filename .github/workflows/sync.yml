@@ -29,7 +29,7 @@ on:
         type: boolean
         default: false
       push_subscription:
-        description: "Nur für die App: Abo für Benachrichtigungen"
+        description: "Nur für ältere App-Versionen: Abo für Benachrichtigungen (neue schicken es verschlüsselt im Zustand)"
         required: false
         default: ""
       walk:
@@ -45,7 +45,7 @@ on:
         required: false
         default: ""
       illness:
-        description: "Nur für die App: deine Infekte und Antworten fürs Infekt-Lernen (verschlüsselt)"
+        description: "Nur für die App: ihr Zustand, verschlüsselt (Einstellungen, Benachrichtigungen, Infekt-Angaben, Garmin-Code)"
         required: false
         default: ""
       import:
@@ -150,6 +150,15 @@ jobs:
           key: puls-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: puls-
 
+      # Die Morgenwache erneuert die Garmin-Anmeldung unterwegs und sichert sie getrennt –
+      # der Abruf nimmt dann den neuesten Stand (eigener Pfad, damit sich die Speicher nicht mischen)
+      - name: Garmin-Anmeldung der Wache laden
+        uses: actions/cache/restore@v6
+        with:
+          path: .puls-tokens
+          key: garmin-tokens-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: garmin-tokens-
+
       - name: Garmin-Daten holen
         id: sync
         continue-on-error: true
@@ -159,7 +168,7 @@ jobs:
           GARMIN_TOKENS: ${{ secrets.GARMIN_TOKENS }}
           DATA_PASSPHRASE: ${{ secrets.DATA_PASSPHRASE }}
           PULS_TIMEZONE: Europe/Berlin
-        run: python sync/puls_sync.py --cache .puls-cache --site-url "${{ steps.pages.outputs.base_url }}"
+        run: python sync/puls_sync.py --cache .puls-cache --tokens .puls-tokens --site-url "${{ steps.pages.outputs.base_url }}"
 
       - name: Diagnose bereitstellen
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.diag != '' && hashFiles('.puls-cache/diag.json') != '' }}

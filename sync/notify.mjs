@@ -12,13 +12,16 @@
 //   steps     – früher Abend: noch fehlende Schritte oder „geschafft“
 //   bedtime   – kurz vor der empfohlenen Schlafenszeit
 //   pad       – nach dem Walking-Pad (vom iPhone-Kurzbefehl): Schritte heute
-// Schlüssel, Abo und Versandstatus liegen verschlüsselt im Zwischenspeicher (push.enc.json).
+// Schlüssel, Abo und Versandstatus liegen verschlüsselt im Zwischenspeicher (push.enc.json) und als
+// Sicherung zusätzlich verschlüsselt in data.enc.json (Feld „push“): Fehlt der Zwischenspeicher, geht
+// es mit denselben Schlüsseln weiter. Neue Schlüssel gibt es nur, wenn es nirgends einen Zustand gibt.
+// Einstellungen und Push-Auswahl kommen aus den Daten (dort legt der Abruf den Zustand der App ab).
 // Im Log stehen keine Gesundheitswerte, Daten oder Nachrichten-Arten – nur Anzahlen.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { openBox } from '../app/crypto.js';
+import { openBox, sealBox } from '../app/crypto.js';
 import * as E from '../app/engine.js';
 import * as T from '../app/training.js';
 import * as Sp from '../app/sport.js';
@@ -326,15 +329,138 @@ function eventInputs() {
   }
 }
 
-async function loadState(cacheDir, pass) {
-  const file = path.join(cacheDir, 'push.enc.json');
-  if (!fs.existsSync(file)) return null;
+/** Erst in eine Hilfsdatei schreiben, dann umbenennen – bricht der Lauf ab, bleibt die alte Datei ganz. */
+export function writeAtomic(file, text) {
+  const tmp = `${file}.tmp-${process.pid}`;
   try {
-    return await unseal(JSON.parse(fs.readFileSync(file, 'utf8')), pass);
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
+  } finally {
+    if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
+  }
+}
+
+// Abgeleitete Schlüssel je Salt merken: data.enc.json und der Zustand der App teilen sich einen
+const keys = new Map();
+async function openWith(box, pass) {
+  const id = `${box.salt}|${box.iter}`;
+  const { data, cache } = await openBox(box, pass, keys.get(id) || null);
+  keys.set(id, cache);
+  return { data, cache };
+}
+
+/** data.enc.json aus dem Zwischenspeicher: { data, cache } oder null (fehlt). Nicht lesbar: Fehler. */
+export async function readStore(cacheDir, pass) {
+  const file = path.join(cacheDir, 'data.enc.json');
+  if (!fs.existsSync(file)) return null;
+  const { data, cache } = await openWith(JSON.parse(fs.readFileSync(file, 'utf8')), pass);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('kein Objekt');
+  return { data, cache };
+}
+
+/** Zustand der Benachrichtigungen: zuerst push.enc.json, sonst die Sicherung in den Daten. */
+export async function loadState(cacheDir, pass, store = null) {
+  const file = path.join(cacheDir, 'push.enc.json');
+  if (fs.existsSync(file)) {
+    try {
+      const state = await unseal(JSON.parse(fs.readFileSync(file, 'utf8')), pass);
+      if (state?.vapid) return { state, from: 'cache' };
+    } catch {
+      log('Benachrichtigungen: Zwischenspeicher nicht lesbar.');
+    }
+  }
+  const backup = store?.data?.push;
+  if (backup && typeof backup === 'object') {
+    try {
+      const { data } = await openWith(backup, pass);
+      if (data?.vapid) return { state: data, from: 'data' };
+    } catch {
+      log('Benachrichtigungen: Sicherung in den Daten nicht lesbar.');
+    }
+  }
+  return { state: null, from: null };
+}
+
+/**
+ * Dürfen neue Schlüssel erzeugt werden? Nur, wenn es nirgends einen Zustand gibt – neue Schlüssel
+ * machen jedes bestehende Abo ungültig. Sind die Daten da (ohne Sicherung), gab es keinen. Fehlen
+ * sie, weil der Abruf gerade nicht laden konnte, fragt Puls die Seite: Gibt es dort push.json, wird
+ * nichts angelegt.
+ */
+export async function mayCreateKeys({ store, storeBroken, siteUrl = process.env.PULS_SITE_URL, fetchFn = globalThis.fetch }) {
+  if (storeBroken) return false;
+  if (store) return !store.data?.push; // Sicherung da, aber nicht lesbar: lieber nichts überschreiben
+  if (!siteUrl) return true;
+  try {
+    const res = await fetchFn(`${siteUrl.replace(/\/$/, '')}/push.json?t=${Date.now()}`, { signal: AbortSignal.timeout(20000) });
+    if (res.status === 404) return true;
+    return false;
   } catch {
-    log('Benachrichtigungen: alter Zustand nicht lesbar – neu anlegen.');
+    return false;
+  }
+}
+
+/** Zustand der App (Eingabe „illness“, verschlüsselt, Format v2) – oder null. */
+export async function readAppState(raw, pass) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  try {
+    const { data } = await openWith(JSON.parse(text), pass);
+    return data && data.v === 2 ? data : null; // ältere Apps: nur Infekt-Angaben (übernimmt der Abruf)
+  } catch {
+    log('Benachrichtigungen: Zustand der App nicht lesbar.');
     return null;
   }
+}
+
+const HASH = /^[0-9a-f]{8,64}$/;
+const cleanPrefs = (prefs) => Object.fromEntries(Object.keys(KINDS).map((k) => [k, prefs?.[k] !== false]));
+
+/** Einstellungen fürs Modell: aus den Daten (vom Abruf gespeichert), sonst wie früher aus dem Push-Zustand. */
+export function settingsFor(data, state) {
+  const s = data?.settings;
+  return s && typeof s === 'object' && !Array.isArray(s) ? s : state?.settings || {};
+}
+export function prefsFor(data, state) {
+  const p = data?.pushPrefs;
+  return p && typeof p === 'object' && !Array.isArray(p) ? cleanPrefs(p) : state?.prefs;
+}
+
+/** Auswertung wie in der App – mit denselben Einstellungen. */
+export function modelFrom(data, settings) {
+  if (!data) return null;
+  const model = E.analyze(data, settings || {});
+  if (!model.empty) model.labels = data.labels || {};
+  return model;
+}
+
+/**
+ * Push-Zustand als Sicherung in data.enc.json legen und das Abo in status.ack bestätigen.
+ * Geschrieben wird nur, wenn sich etwas geändert hat. Salt und Schlüssel bleiben (die App muss nicht neu rechnen).
+ */
+export async function saveToStore(cacheDir, store, state, pass) {
+  const data = store.data;
+  let old = null;
+  try {
+    old = data.push ? JSON.stringify((await openWith(data.push, pass)).data) : null;
+  } catch {
+    old = null;
+  }
+  const status = data.status && typeof data.status === 'object' && !Array.isArray(data.status) ? data.status : {};
+  const before = JSON.stringify(status.ack || {});
+  const ack = { ...(status.ack && typeof status.ack === 'object' ? status.ack : {}) };
+  // subHash: dieses Abo ist gespeichert · subBad: dieses Abo hat der Push-Dienst abgelehnt (App abonniert neu)
+  for (const [key, value] of [['subHash', state.subscription ? state.subHash : null], ['subBad', state.subscription ? null : state.subBad]]) {
+    if (HASH.test(String(value || ''))) ack[key] = value;
+    else delete ack[key];
+  }
+  if (old === JSON.stringify(state) && JSON.stringify(ack) === before) return false;
+  data.push = await sealBox(state, store.cache);
+  data.status = status;
+  if (Object.keys(ack).length) status.ack = ack;
+  else delete status.ack;
+  writeAtomic(path.join(cacheDir, 'data.enc.json'), JSON.stringify(await sealBox(data, store.cache)));
+  return true;
 }
 
 // ---------------------------------------------------------------- Widget-Datei (für Scriptable)
@@ -408,17 +534,8 @@ export function widgetPayload(model) {
 function writeWidget(cacheDir, pass, model) {
   const name = widgetFileName(pass);
   for (const f of fs.readdirSync(cacheDir)) if (/^w-[0-9a-f]+\.json$/.test(f) && f !== name) fs.unlinkSync(path.join(cacheDir, f));
-  fs.writeFileSync(path.join(cacheDir, name), JSON.stringify(sealWidget(widgetPayload(model), pass)));
+  writeAtomic(path.join(cacheDir, name), JSON.stringify(sealWidget(widgetPayload(model), pass)));
   log('Widget-Datei aktualisiert.');
-}
-
-async function loadModel(cacheDir, pass, settings) {
-  const file = path.join(cacheDir, 'data.enc.json');
-  if (!fs.existsSync(file)) return null;
-  const { data } = await openBox(JSON.parse(fs.readFileSync(file, 'utf8')), pass, null);
-  const model = E.analyze(data, settings || {});
-  if (!model.empty) model.labels = data.labels || {};
-  return model;
 }
 
 function setOutput(key, value) {
@@ -431,29 +548,51 @@ async function plan(cacheDir, pass) {
     log('Lauf: von der App oder von Hand gestartet.');
     return;
   }
-  const state = pass ? await loadState(cacheDir, pass) : null;
+  let store = null;
+  try {
+    store = pass ? await readStore(cacheDir, pass) : null;
+  } catch {
+    store = null;
+  }
+  const { state } = pass ? await loadState(cacheDir, pass, store) : { state: null };
   let model = null;
   try {
-    model = pass ? await loadModel(cacheDir, pass, state?.settings) : null;
+    model = modelFrom(store?.data, settingsFor(store?.data, state));
   } catch {
     model = null;
   }
-  const decision = planRun({ now: localNow(), state, model });
+  const decision = planRun({ now: localNow(), state: state && { ...state, prefs: prefsFor(store?.data, state) }, model });
   setOutput('sync', decision.sync ? 'true' : 'false');
   // Ohne Grund: der verrät im öffentlichen Log, welche Nachricht fällig ist
   log(`Geplanter Lauf: ${decision.sync ? 'Garmin abfragen' : 'nichts zu tun'}.`);
 }
 
+const TEST_MSG = { kind: 'test', title: 'Puls ✓', body: 'Benachrichtigungen sind aktiv: morgens dein Morgenbericht, tagsüber Bewegung und Training, abends dein Abendbericht und die Schlaf-Erinnerung.', tag: 'test' };
+
 async function send(cacheDir, pass) {
   const { default: webpush } = await import('web-push');
   fs.mkdirSync(cacheDir, { recursive: true });
-  let state = await loadState(cacheDir, pass);
-  if (!state?.vapid) {
+  let store = null;
+  let storeBroken = false;
+  try {
+    store = await readStore(cacheDir, pass);
+  } catch {
+    storeBroken = true;
+    log('Benachrichtigungen: Daten nicht lesbar.');
+  }
+  let { state, from } = await loadState(cacheDir, pass, store);
+  if (from === 'data') log('Benachrichtigungen: Zustand aus den Daten wiederhergestellt.');
+  if (!state) {
+    // Neue Schlüssel machen jedes Abo ungültig – deshalb nur, wenn es nirgends einen Zustand gibt
+    if (!(await mayCreateKeys({ store, storeBroken }))) {
+      log('Benachrichtigungen: bisheriger Zustand gerade nicht ladbar – nichts geändert.');
+      return;
+    }
     state = { vapid: webpush.generateVAPIDKeys(), subscription: null, settings: {}, sent: {} };
     log('Benachrichtigungen: neue Schlüssel erzeugt.');
   }
   state.sent ||= {};
-  fs.writeFileSync(path.join(cacheDir, 'push-public.json'), JSON.stringify({ publicKey: state.vapid.publicKey }));
+  writeAtomic(path.join(cacheDir, 'push-public.json'), JSON.stringify({ publicKey: state.vapid.publicKey }));
   webpush.setVapidDetails(site, state.vapid.publicKey, state.vapid.privateKey);
 
   // Ins Log nur die Anzahl, nie die Art (sonst sieht man z. B., ob mittags Stress oder Bewegung kam)
@@ -466,31 +605,51 @@ async function send(cacheDir, pass) {
     } catch (err) {
       if (err?.statusCode === 404 || err?.statusCode === 410) {
         log('Benachrichtigungen: Abo abgelaufen – entfernt.');
+        state.subBad = state.subHash || null;
         state.subscription = null;
+        state.subHash = null;
       } else {
         log(`Benachrichtigung fehlgeschlagen (${err?.statusCode || err?.name || 'Fehler'}).`);
       }
       return false;
     }
   };
+  /** Neues Abo übernehmen; eine Test-Nachricht nur, wenn es wirklich neu ist. */
+  const subscribe = async (sub, hash) => {
+    const same = state.subscription?.endpoint === sub.endpoint && state.subscription?.keys?.auth === sub.keys.auth;
+    state.subscription = sub;
+    state.subHash = HASH.test(String(hash || '')) ? hash : null;
+    state.subBad = null;
+    log('Benachrichtigungen: Abo gespeichert.');
+    if (!same) await push(TEST_MSG);
+  };
 
   const inputs = eventInputs();
   const walkRun = !!String(inputs.walk || '').trim();
+  // Zustand der App (verschlüsselt): Einstellungen, Push-Auswahl, Abo
+  const app = await readAppState(inputs.illness, pass);
+  if (app?.set && typeof app.set === 'object') {
+    if (app.set.settings && typeof app.set.settings === 'object') state.settings = app.set.settings;
+    state.prefs = cleanPrefs(app.set.prefs);
+  }
+  if (app?.sub) {
+    if (validSubscription(app.sub)) await subscribe(app.sub, app.h?.sub);
+    else log('Benachrichtigungen: übergebenes Abo ist ungültig.');
+  }
+  // Ältere App-Versionen schicken Abo und Auswahl noch unverschlüsselt
   const raw = String(inputs.push_subscription || '').trim();
   if (raw) {
     try {
       const parsed = JSON.parse(raw);
       if (parsed.settings && typeof parsed.settings === 'object') state.settings = parsed.settings;
       if (parsed.prefs && typeof parsed.prefs === 'object') {
-        state.prefs = Object.fromEntries(Object.keys(KINDS).map((k) => [k, parsed.prefs[k] !== false]));
+        state.prefs = cleanPrefs(parsed.prefs);
         log('Benachrichtigungen: Auswahl gespeichert.');
       }
       if (parsed.subscription || parsed.endpoint) {
         const sub = parsed.subscription || parsed;
         if (!validSubscription(sub)) throw new Error('ungültig');
-        state.subscription = sub;
-        log('Benachrichtigungen: Abo gespeichert.');
-        await push({ kind: 'test', title: 'Puls ✓', body: 'Benachrichtigungen sind aktiv: morgens dein Morgenbericht, tagsüber Bewegung und Training, abends dein Abendbericht und die Schlaf-Erinnerung.', tag: 'test' });
+        await subscribe(sub, null);
       }
     } catch {
       log('Benachrichtigungen: übergebenes Abo ist ungültig.');
@@ -498,7 +657,8 @@ async function send(cacheDir, pass) {
   }
 
   try {
-    const model = await loadModel(cacheDir, pass, state.settings);
+    const model = modelFrom(store?.data, settingsFor(store?.data, state));
+    const prefs = prefsFor(store?.data, state);
     const now = localNow();
     const last = model && !model.empty ? model.days[model.days.length - 1] : null;
     if (last && last.date === now.date && last.recovery != null) state.morningDone = now.date;
@@ -510,7 +670,7 @@ async function send(cacheDir, pass) {
     if (watch) log('Morgen: Nacht noch nicht bei Garmin – die Morgenwache übernimmt.');
     if (walkRun) {
       // Vom Kurzbefehl nach dem Laufen: nur die Walking-Pad-Bestätigung, sonst nichts abhaken.
-      const msg = padMessage(model, now, state.padSeen?.[now.date], state.prefs);
+      const msg = padMessage(model, now, state.padSeen?.[now.date], prefs);
       if (msg) {
         const ok = state.subscription ? await push(msg) : true;
         if (ok) state.padSeen = { [now.date]: msg.total };
@@ -524,7 +684,7 @@ async function send(cacheDir, pass) {
         log(`Widget-Datei nicht geschrieben (${err?.name || 'Fehler'}).`);
       }
     }
-    for (const msg of walkRun ? [] : dueMessages(model, now, state.sent, state.prefs)) {
+    for (const msg of walkRun ? [] : dueMessages(model, now, state.sent, prefs)) {
       // Wer die App gerade geöffnet hat, sieht alles schon – dann nur als erledigt merken.
       const ok = state.subscription && scheduled ? await push(msg) : true;
       if (ok) state.sent[msg.kind] = now.date;
@@ -534,7 +694,15 @@ async function send(cacheDir, pass) {
   }
 
   log(`${sentCount} Nachricht(en) gesendet.`);
-  fs.writeFileSync(path.join(cacheDir, 'push.enc.json'), JSON.stringify(await seal(state, pass)));
+  writeAtomic(path.join(cacheDir, 'push.enc.json'), JSON.stringify(await seal(state, pass)));
+  // Sicherung in den Daten (falls der Zwischenspeicher fehlt) und Bestätigung des Abos für die App
+  if (store) {
+    try {
+      if (await saveToStore(cacheDir, store, state, pass)) log('Benachrichtigungen: Sicherung in den Daten aktualisiert.');
+    } catch (err) {
+      log(`Benachrichtigungen: Sicherung in den Daten nicht geschrieben (${err?.name || 'Fehler'}).`);
+    }
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

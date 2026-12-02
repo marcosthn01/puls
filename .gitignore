@@ -1,4 +1,5 @@
 .puls-cache/
+.puls-tokens/
 _site/
 __pycache__/
 *.pyc

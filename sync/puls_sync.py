@@ -30,7 +30,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crypto_box  # noqa: E402
 from crypto_box import CryptoError, box_salt, check_passphrase, decrypt_json, encrypt_json, import_key, import_public, open_import  # noqa: E402
-from garmin_auth import LOGIN_BLOCK_H, MFA_FLAG, AuthProblem, GarminUnavailable, MfaRequired, connect, error_class, save_tokens  # noqa: E402
+from garmin_auth import (  # noqa: E402
+    LOGIN_BLOCK_H,
+    MFA_FLAG,
+    PENDING_FILE,
+    AuthProblem,
+    GarminUnavailable,
+    MfaRequired,
+    connect,
+    error_class,
+    save_tokens,
+    write_atomic,
+)
 from garmin_data import (  # noqa: E402
     normalize_activity,
     normalize_stress,
@@ -543,6 +554,111 @@ def clean_ics(raw: Any) -> str | None:
     return url
 
 
+# ---------------------------------------------------------------- Zustand der App
+#
+# Die App schickt bei jedem Start eines Abrufs einen kleinen, verschlüsselten Zustandsblock (Eingabe
+# „illness“, Format v2): {v: 2, set: {settings, prefs}, ill, sub, mfa, h: {set, ill, sub, mfa}}.
+# ``h`` sind Prüfsummen der App. Was übernommen ist, bestätigt der Abruf in status.ack
+# (settingsHash, illHash, mfa; subHash schreibt notify.mjs). Bis dahin schickt die App es erneut –
+# so geht nichts verloren, wenn GitHub einen wartenden Lauf durch einen neueren ersetzt.
+
+STATE_VERSION = 2
+_HASH = re.compile(r"^[0-9a-f]{8,64}$")
+_CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def read_app_state(raw: Any, passphrase: str) -> dict:
+    """Block der App entschlüsseln. Ältere App-Versionen schicken dort nur die Infekt-Angaben."""
+    payload = decrypt_json(json.loads(str(raw)), passphrase)
+    if not isinstance(payload, dict):
+        raise ValueError("kein Objekt")
+    if payload.get("v") == STATE_VERSION:
+        return payload
+    return {"ill": payload}  # alt: ohne Prüfsummen, also ohne Bestätigung
+
+
+def app_hashes(state: dict) -> dict[str, str]:
+    """Gültige Prüfsummen aus dem Block (nur Hex-Zeichen)."""
+    h = state.get("h") if isinstance(state.get("h"), dict) else {}
+    return {k: str(v) for k, v in h.items() if k in ("set", "ill", "sub", "mfa") and _HASH.match(str(v))}
+
+
+def _int_in(value: Any, lo: int, hi: int) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        n = int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+    return n if lo <= n <= hi else None
+
+
+def clean_settings(raw: Any) -> dict:
+    """Einstellungen der App (wie in app.js gespeichert) – nur bekannte Felder mit gültigen Werten."""
+    raw = raw if isinstance(raw, dict) else {}
+    out: dict[str, Any] = {}
+    if raw.get("sex") in ("male", "female"):
+        out["sex"] = raw["sex"]
+    for key, lo, hi in (("birthYear", 1900, 2100), ("maxHr", 100, 240), ("sleepNeed", 240, 720)):
+        n = _int_in(raw.get(key), lo, hi)
+        if n is not None:
+            out[key] = n
+    if _CLOCK.match(str(raw.get("wakeTime") or "")):
+        out["wakeTime"] = raw["wakeTime"]
+    if re.fullmatch(r"[a-z_]{1,20}", str(raw.get("sport") or "")):
+        out["sport"] = raw["sport"]
+    return out
+
+
+def clean_prefs(raw: Any) -> dict[str, bool]:
+    """Auswahl der Benachrichtigungen: {Art: an/aus}."""
+    raw = raw if isinstance(raw, dict) else {}
+    return {str(k): bool(v) for k, v in list(raw.items())[:30] if re.fullmatch(r"[a-z]{1,16}", str(k))}
+
+
+def apply_illness(store: dict, payload: Any) -> None:
+    """Infekt-Angaben der App übernehmen; Kalender-Phasen bleiben, die iCal-Adresse nur, wenn mitgeschickt."""
+    old = store.get("illness") or {}
+    new = clean_illness(payload)
+    ics = clean_ics(payload.get("ics")) if "ics" in payload else old.get("ics")
+    if ics:
+        new["ics"] = ics
+    if old.get("cal"):
+        new["cal"] = old["cal"]
+    store["illness"] = new
+
+
+def apply_app_state(store: dict, state: dict, cache_dir: Path) -> str | None:
+    """Block übernehmen und in status.ack bestätigen. Gibt einen noch offenen Garmin-Code zurück."""
+    h = app_hashes(state)
+    ack = store.setdefault("status", {}).setdefault("ack", {})
+    if not isinstance(ack, dict):
+        ack = store["status"]["ack"] = {}
+    if "ill" in state:
+        try:
+            apply_illness(store, state["ill"])
+            log("Infekt-Lernen: Angaben aus der App übernommen.")
+            if "ill" in h:
+                ack["illHash"] = h["ill"]
+        except (ValueError, TypeError, AttributeError):
+            log("Infekt-Lernen: Angaben nicht lesbar – übersprungen.")
+    if isinstance(state.get("set"), dict):
+        store["settings"] = clean_settings(state["set"].get("settings"))
+        store["pushPrefs"] = clean_prefs(state["set"].get("prefs"))
+        log("App-Zustand: Einstellungen übernommen.")
+        if "set" in h:
+            ack["settingsHash"] = h["set"]
+    code = str(state.get("mfa") or "").strip()
+    if code and "mfa" in h:
+        if h["mfa"] == ack.get("mfa"):
+            return None  # schon verwendet – ein zweites Mal würde die Anmeldung stören
+        ack["mfa"] = h["mfa"]  # angekommen (auch wenn kein Login mehr wartet)
+        if re.fullmatch(r"\d{4,8}", code) and (cache_dir / PENDING_FILE).exists():
+            return code
+        log("Garmin-Code aus der App: es wartet kein Login darauf – übersprungen.")
+    return None
+
+
 def prune(store: dict, today: dt.date) -> None:
     days = store["days"]
     for key in list(days):
@@ -620,11 +736,9 @@ def write_store(
     kalender.apply_sport_labels(store)  # korrigierte Sportarten gelten überall (App, Kalender, Widget, Push)
     box = encrypt_json(store, passphrase, salt=salt)
     text = json.dumps(box, separators=(",", ":"))
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    (cache_dir / STORE_FILE).write_text(text)
+    write_atomic(cache_dir / STORE_FILE, text)
     if extra_out:
-        extra_out.mkdir(parents=True, exist_ok=True)
-        (extra_out / STORE_FILE).write_text(text)
+        write_atomic(extra_out / STORE_FILE, text)
     log(f"Gespeichert: {len(store['days'])} Tage, {len(text) // 1024} KB (verschlüsselt).")
     return True
 
@@ -689,6 +803,7 @@ def run(
     now: dt.datetime | None = None,
     pause: float = PAUSE_S,
     sleep: Callable[[float], None] = time.sleep,
+    token_dirs: list[Path] | None = None,
 ) -> int:
     try:
         passphrase = check_passphrase(env.get("DATA_PASSPHRASE"))
@@ -728,24 +843,16 @@ def run(
 
     # Öffentlicher Import-Schlüssel (für Krank-Einträge aus dem Kalender, ohne dein Passwort zu kennen)
     ikey = import_key(store)
-    (cache_dir / "import-key.json").write_text(json.dumps({"v": 1, "alg": "X25519-HKDF-SHA256-AES256GCM", "pub": import_public(ikey)}))
+    write_atomic(cache_dir / "import-key.json", json.dumps({"v": 1, "alg": "X25519-HKDF-SHA256-AES256GCM", "pub": import_public(ikey)}))
     log(f"Import-Schlüssel (öffentlich): {import_public(ikey)}")
 
-    # Infekt-Lernen: deine Infekte, Antworten und Störfaktoren aus der App (verschlüsselt geschickt)
+    # Zustand der App (verschlüsselt): Einstellungen, Push-Auswahl, Infekt-Angaben, Garmin-Code
+    app_code: str | None = None
     if inputs.get("illness"):
         try:
-            payload = decrypt_json(json.loads(str(inputs["illness"])), passphrase)
-            old = store.get("illness") or {}
-            new = clean_illness(payload)
-            ics = clean_ics(payload.get("ics")) if "ics" in payload else old.get("ics")
-            if ics:
-                new["ics"] = ics
-            if old.get("cal"):
-                new["cal"] = old["cal"]
-            store["illness"] = new
-            log("Infekt-Lernen: Angaben aus der App übernommen.")
+            app_code = apply_app_state(store, read_app_state(inputs["illness"], passphrase), cache_dir)
         except (CryptoError, ValueError, TypeError, AttributeError):
-            log("Infekt-Lernen: Angaben nicht lesbar – übersprungen.")
+            log("App-Zustand: nicht lesbar – übersprungen.")
 
     # Krank-Einträge aus deinem Kalender: verschlüsselt geschickt (Import) …
     if inputs.get("import"):
@@ -778,10 +885,11 @@ def run(
             email=env.get("GARMIN_EMAIL") or None,
             password=env.get("GARMIN_PASSWORD") or None,
             secret_tokens=env.get("GARMIN_TOKENS") or None,
-            mfa_code=str(inputs.get("mfa_code") or "").strip() or None,
+            mfa_code=str(inputs.get("mfa_code") or "").strip() or app_code,
             errors=garmin_module,
             allow_login=login_allowed(inputs, env, cache_dir, fresh),
             login_blocked=login_blocked(store, now),
+            token_dirs=token_dirs or (),
             log=log,
         )
     except GarminUnavailable as e:
@@ -908,7 +1016,10 @@ def run(
         else:
             store["generated"] = stamp
             store["garminAt"] = stamp  # letzter echter Garmin-Stand
+        ack = (store.get("status") or {}).get("ack")
         store["status"] = {"auth": "ok", "sync": status, "checked": stamp}
+        if isinstance(ack, dict) and ack:
+            store["status"]["ack"] = ack  # Bestätigungen für die App bleiben
         saved = save()
         if history_more is not None:
             set_output("history_more", history_more if saved else "false")
@@ -927,6 +1038,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache", default=".puls-cache", help="Ordner für Zwischenspeicher")
     parser.add_argument("--site-url", default=os.getenv("PULS_SITE_URL"), help="URL der App (Fallback für alte Daten)")
     parser.add_argument("--out", default=None, help="Zusätzlich hierhin schreiben (z. B. _site)")
+    parser.add_argument("--tokens", default=None, help="Weiterer Ordner mit Garmin-Tokens (von der Morgenwache)")
     args = parser.parse_args(argv)
 
     import garminconnect  # erst hier, damit die Tests ohne Netzwerk laufen
@@ -938,6 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
         out_dir=Path(args.out) if args.out else None,
         env=dict(os.environ),
         inputs=event_inputs(),
+        token_dirs=[Path(args.tokens)] if args.tokens else None,
     )
 
 
