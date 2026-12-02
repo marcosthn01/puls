@@ -442,13 +442,17 @@ def build_day(
     return record
 
 
-def strip_details(record: dict[str, Any]) -> dict[str, Any]:
-    """Für ältere Tage nur noch Zusammenfassungen behalten (hält die Datei klein)."""
+def strip_details(record: dict[str, Any], keep_steps: bool = False) -> dict[str, Any]:
+    """Für ältere Tage nur noch Zusammenfassungen behalten (hält die Datei klein).
+
+    ``keep_steps``: die Schritte je 15 Minuten bleiben (klein, 96 Zahlen) – für die erwarteten
+    Schritte „sonst um diese Uhrzeit“ im Mittags-Hinweis."""
     out = dict(record)
     if isinstance(out.get("sleep"), dict) and "levels" in out["sleep"]:
         out["sleep"] = {k: v for k, v in out["sleep"].items() if k != "levels"}
     if isinstance(out.get("hr"), dict) and "series" in out["hr"]:
         out["hr"] = {k: v for k, v in out["hr"].items() if k != "series"}
     out.pop("stressDay", None)
-    out.pop("stepsDay", None)
+    if not keep_steps:
+        out.pop("stepsDay", None)
     return out

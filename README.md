@@ -86,16 +86,23 @@ und so auswertet wie Whoop:
   Daten von Garmin (ca. 1 Minute, mit sichtbarem Fortschritt). Fehlt morgens die Nacht noch, wartet
   die Morgenwache darauf und holt sie, sobald sie bei Garmin ist – auch bei geschlossener App.
 - **Benachrichtigungen** (jede einzeln abschaltbar, je höchstens einmal am Tag):
-  - **Morgenbericht**, sobald die Nacht da ist: Recovery, Schlaf, HRV und Ruhepuls gegenüber deinem
-    Normalbereich, Training für heute, Schlafenszeit (bei Infekt-Zeichen als Frühwarnung)
-  - mittags: „Erst 2.100 Schritte“ oder „Stress seit einer Stunde hoch“ – nur wenn es zutrifft
-  - nachmittags: wie viele Minuten bis zum Trainingsziel fehlen, oder „Ziel erreicht“
+  - **Morgenbericht**, sobald die Nacht da ist (ab 4 Uhr): Recovery, Schlaf, HRV und Ruhepuls gegenüber
+    deinem Normalbereich, Training für heute, Schlafenszeit (bei Infekt-Zeichen als Frühwarnung).
+    Kommt die Nacht erst nach 11 Uhr an, gibt es eine Kurzfassung – meist in der Mittags-Nachricht
+  - mittags: „Erst 1.200 Schritte – sonst bist du um diese Zeit bei etwa 2.600“ (gegen den Median
+    gleicher Wochentage der letzten 6 Wochen, erst unter 60 %) oder „Stress seit einer Stunde erhöht“
+    (Uhr-Skala: ab 51 erhöht, ab 76 hoch, und mindestens 15 über deinem Normalwert zu dieser Uhrzeit;
+    Zeiten mit Bewegung zählen nicht) – höchstens 3-mal in 7 Tagen
+  - nachmittags (14–18:30 Uhr): wie viele Minuten bis zum Trainingsziel fehlen, oder „Ziel erreicht“
   - früher Abend: „Noch 2.600 Schritte bis zu deinem Ziel“ oder „Schrittziel geschafft“
   - **Abendbericht** (20–22:30 Uhr): dein Training mit Sportart und Messwerten laut Garmin, Strain gegenüber
     dem Ziel, Schritte, Stress und wann du ins Bett solltest – Tippen öffnet den ausführlichen Abendbericht
   - abends: Erinnerung zum Schlafengehen
   - freitags: fehlende Intensitätsminuten der Woche · sonntags: Wochenbericht
   - nach dem Walking-Pad: kurze Bestätigung mit deinen Schritten heute
+  - Jede Nachricht hat ein Zeitfenster: Lässt GitHub einen geplanten Lauf aus, holt der nächste Lauf im
+    Fenster sie nach (frisch gerechnet, nie veraltet). Ist mehreres auf einmal fällig, kommt **eine**
+    Nachricht. Hast du Puls gerade offen, wird nur still abgehakt; Code-Änderungen schicken nichts.
 - **Morgen-Check** (wie das Whoop-Journal) mit gemessenem Effekt, z. B. „Alkohol: −14 % Recovery“.
 - **Körper-Check** (HRV, Ruhepuls, Atmung, SpO₂), **Stress** (Uhr-Messung aus der HRV) im Tagesverlauf,
   **Puls-Alter** (wie Whoops Healthspan), **Trainingslast**, **Wochenbericht** und **Kalender**.
@@ -198,7 +205,8 @@ Auf der Startseite steht eine Karte mit drei Punkten. Jeder Punkt führt dich Sc
    Der Coach nutzt standardmäßig Claude Opus 5.5; in den Einstellungen kannst du ein günstigeres
    Modell wählen.
 3. **Benachrichtigungen**: „Erlauben“ tippen. Klappt nur, wenn Puls vom Home-Bildschirm geöffnet ist.
-   Welche du bekommst, wählst du danach unter Einstellungen → Benachrichtigungen.
+   Welche du bekommst, wählst du danach unter Einstellungen → Benachrichtigungen. Damit sie pünktlich
+   kommen, dort auch **Pünktlicher mit Kurzbefehl** einrichten (siehe „Gut zu wissen“).
 
 Beide Schlüssel bleiben nur auf deinem iPhone gespeichert.
 
@@ -241,14 +249,25 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
   - Die Uhr synchronisiert im Hintergrund.
   - Morgens hilft es, Garmin Connect kurz zu öffnen.
   - Danach die Puls-App öffnen: Sie lädt beim Öffnen automatisch neu.
-- **Wann abgerufen wird:** beim Öffnen der App; mit Benachrichtigungen zusätzlich mittags,
-  nachmittags, am frühen Abend und zur Schlafenszeit. Geplante Läufe ohne Anlass enden nach
-  Sekunden, ohne Garmin zu fragen. GitHub startet geplante Läufe oft später oder lässt sie ganz aus.
-- **Morgenwache** ([`wache.yml`](.github/workflows/wache.yml)): Findet ein Abruf zwischen 4 und 12:30 Uhr
-  die Nacht noch nicht, prüft die Wache alle 3 Minuten bei Garmin (eine kleine Anfrage, nur mit
-  gespeicherten Tokens). Sobald die Nacht da ist, startet sie den Abruf – dann kommt die
-  Morgen-Benachrichtigung. Gestartet wird sie vom ersten Abruf am Morgen: von der App beim Öffnen oder
-  von einem geplanten Lauf.
+- **Wann abgerufen wird:** beim Öffnen der App; mit Benachrichtigungen zusätzlich, wenn eine Nachricht
+  fällig ist. Geplant ist alle 30 Minuten ein kurzer Lauf; ohne Anlass endet er nach Sekunden, ohne
+  Garmin zu fragen. GitHub startet geplante Läufe aber oft später oder lässt sie ganz aus (oft laufen
+  nur 2–5 am Tag) – zuverlässiger ist der Kurzbefehl unten.
+- **Morgenwache** ([`wache.yml`](.github/workflows/wache.yml)): Fehlt zwischen 4 und 12:30 Uhr die Nacht
+  noch, startet der geplante Lauf die Wache statt eines vollen Abrufs (findet die App sie beim Öffnen
+  nicht, ebenso). Die Wache prüft alle 3 Minuten bei Garmin (eine kleine Anfrage, nur mit gespeicherten
+  Tokens). Sobald die Nacht da ist, startet sie den Abruf – dann kommt der Morgenbericht.
+- **Pünktlicher mit Kurzbefehl** (optional, empfohlen): Eine iOS-Automation stößt Puls zu festen Zeiten
+  an, z. B. um 7, 12, 16 und 21 Uhr. Puls entscheidet dann wie bei einem geplanten Lauf, ob etwas fällig
+  ist (morgens ohne Nacht: Morgenwache). Einrichten musst du ihn selbst, er braucht deinen
+  GitHub-Schlüssel – Anleitung mit Kopier-Knöpfen in der App unter Einstellungen → Benachrichtigungen →
+  **Pünktlicher mit Kurzbefehl**:
+  1. Kurzbefehle → **+** → Name **Puls anstoßen** → Aktion **Inhalte von URL abrufen** mit
+     `https://api.github.com/repos/DEIN-NAME/puls/actions/workflows/sync.yml/dispatches`.
+  2. Methode **POST**, Header **Authorization** = `Bearer <dein GitHub-Schlüssel>`, Haupttext JSON:
+     `ref` = `main`, Wörterbuch `inputs` mit `source` = `plan`.
+  3. Kurzbefehle → **Automation** → **+** → **Tageszeit** → 07:00, täglich → **Sofort ausführen** →
+     **Puls anstoßen**. Dasselbe für 12:00, 16:00 und 21:00.
 - **Schneller Start:** Die App-Dateien kommen aus dem Speicher des iPhones; die Daten wartet Puls
   höchstens 2,5 Sekunden aus dem Netz ab, sonst zeigt es erst den letzten Stand und lädt gleich nach.
 - **Offline und Störungen:** Ohne Netz, bei Server-Fehlern oder einer WLAN-Anmeldeseite zeigt Puls den
@@ -289,6 +308,7 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
 | App fragt plötzlich wieder nach dem Passwort | `DATA_PASSPHRASE` wurde geändert – neues Passwort eingeben. |
 | Werte wirken falsch | Unter **Mehr** Max-Puls, Schlafbedarf und Weckzeit prüfen bzw. selbst setzen. |
 | Alles neu laden | Run workflow mit Haken bei „Alle Tage neu von Garmin laden“. |
+| Benachrichtigungen kommen spät oder gar nicht | GitHub lässt geplante Läufe oft aus. Einstellungen → Benachrichtigungen → **Pünktlicher mit Kurzbefehl** einrichten (z. B. 7, 12, 16 und 21 Uhr). Hast du Puls gerade offen, kommt nichts – das hakt Puls still ab. |
 
 ## Aufbau
 

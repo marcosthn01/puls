@@ -59,6 +59,7 @@ import walkpad  # noqa: E402
 STORE_VERSION = 1
 STORE_FILE = "data.enc.json"
 DETAIL_DAYS = 14
+STEPS_DAYS = 42  # Schritte je 15 Min. 6 Wochen lang: daraus rechnet der Mittags-Hinweis „sonst um diese Zeit“
 MAX_DAYS = 730
 REFRESH_DAYS = 3
 REPAIR_WINDOW = 30
@@ -666,7 +667,7 @@ def prune(store: dict, today: dt.date) -> None:
         if age > MAX_DAYS or not days[key]:
             del days[key]
         elif age >= DETAIL_DAYS:
-            days[key] = strip_details(days[key])
+            days[key] = strip_details(days[key], keep_steps=age < STEPS_DAYS)
 
 
 def counted_days(store: dict) -> list[str]:
@@ -752,15 +753,16 @@ def login_allowed(inputs: dict[str, Any], env: dict[str, str], cache_dir: Path, 
     """Darf dieser Lauf sich mit Passwort anmelden, wenn die gespeicherte Anmeldung abgelaufen ist?
 
     Ja beim allerersten Lauf, bei „Neu anmelden“ (``source=login``) und – wie bisher – wenn du den
-    Abruf selbst startest (App „Jetzt synchronisieren“), solange Garmin keinen Bestätigungscode
-    verlangt. Zeitplan, Morgenwache, Verlauf und Kurzbefehl melden sich nie mit Passwort an.
+    Abruf selbst startest (App: ``source=app``, ältere Apps und „Run workflow“ ohne ``source``),
+    solange Garmin keinen Bestätigungscode verlangt. Zeitplan, Morgenwache, Verlauf und Kurzbefehl
+    (``source=plan``, ``walk``) melden sich nie mit Passwort an.
     Die Sperrzeit nach einem abgelehnten Login und ein wartender Code gelten in jedem Fall.
     """
     if fresh or explicit_login(inputs):
         return True
     by_hand = (
         env.get("GITHUB_EVENT_NAME", "workflow_dispatch") == "workflow_dispatch"
-        and not str(inputs.get("source") or "").strip()
+        and str(inputs.get("source") or "").strip().lower() in ("", "app")
         and not inputs.get("walk")
     )
     return by_hand and not (cache_dir / MFA_FLAG).exists()

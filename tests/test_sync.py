@@ -417,10 +417,31 @@ def test_walkpad_saved_even_when_garmin_needs_code(tmp_path):
     assert len(read_store(tmp_path)["days"]) == 5
 
 
-def test_prune_drops_step_buckets():
-    store = {"days": {"2026-10-01": {"stepsDay": [0] * 96, "pad": {"samples": [[0, 60, 10]]}}}}
+def test_prune_keeps_step_buckets_six_weeks():
+    # Schritte je 15 Min. bleiben 6 Wochen (erwartete Schritte für den Mittags-Hinweis), danach weg
+    steps = [0] * 95 + [10]
+    store = {"days": {
+        "2026-09-20": {"stepsDay": list(steps), "pad": {"samples": [[0, 60, 10]]}},
+        "2026-10-01": {"stepsDay": list(steps), "stressDay": {"stress": [[600, 30]]}, "pad": {"samples": [[0, 60, 10]]}},
+    }}
     puls_sync.prune(store, dt.date(2026, 11, 9))
-    assert store["days"]["2026-10-01"] == {"pad": {"samples": [[0, 60, 10]]}}
+    assert store["days"]["2026-09-20"] == {"pad": {"samples": [[0, 60, 10]]}}
+    assert store["days"]["2026-10-01"] == {"stepsDay": steps, "pad": {"samples": [[0, 60, 10]]}}  # Stress-Kurve nicht
+    assert puls_sync.STEPS_DAYS == 42 > puls_sync.DETAIL_DAYS
+
+
+def test_app_source_may_log_in_like_before_but_plan_shortcut_never(tmp_path):
+    # Die App schickt jetzt source=app: zählt wie „von Hand“ (wie bisher ohne source)
+    env = {"GITHUB_EVENT_NAME": "workflow_dispatch"}
+    cache = tmp_path
+    assert puls_sync.login_allowed({"source": "app"}, env, cache, fresh=False)
+    assert puls_sync.login_allowed({}, env, cache, fresh=False)
+    for inputs in ({"source": "plan"}, {"source": "wache"}, {"source": "verlauf"}, {"source": "app", "walk": "x"}):
+        assert not puls_sync.login_allowed(inputs, env, cache, fresh=False), inputs
+    assert not puls_sync.login_allowed({"source": "app"}, {"GITHUB_EVENT_NAME": "schedule"}, cache, fresh=False)
+    (cache / garmin_auth.MFA_FLAG).write_text("1")  # Garmin will einen Code: nur noch „Neu anmelden“
+    assert not puls_sync.login_allowed({"source": "app"}, env, cache, fresh=False)
+    assert puls_sync.login_allowed({"source": "login"}, env, cache, fresh=False)
 
 
 def test_history_loads_back_to_the_first_day_of_the_watch(tmp_path, monkeypatch):

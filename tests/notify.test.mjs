@@ -39,7 +39,7 @@ test('Nachmittags kommt ein Hinweis zum Trainingsziel', () => {
 
 test('Abends kommt die Schlaf-Erinnerung kurz vor der Schlafenszeit', () => {
   const bed = E.bedtimePlan(model, model.days.length - 1).options[0].bed;
-  const msgs = dueMessages(model, { ...at(0), minutes: 1440 + bed - 30 }, { morning: today, afternoon: today });
+  const msgs = dueMessages(model, { ...at(0), minutes: 1440 + bed - 30 }, { morning: today, afternoon: today, evening: today });
   assert.equal(msgs.filter((x) => x.kind === 'bedtime').length, 1);
   assert.match(msgs.find((x) => x.kind === 'bedtime').body, /Ins Bett um \d\d:\d\d/);
   assert.ok(!dueMessages(model, { ...at(0), minutes: 1440 + bed - 150 }, { morning: today }).some((x) => x.kind === 'bedtime'));
@@ -56,17 +56,48 @@ test('Zeitplan: morgens bis die Nacht da ist, sonst nur mit Anlass', () => {
   const bed = E.bedtimePlan(model, model.days.length - 1).options[0].bed;
   assert.equal(planRun({ now: { ...at(0), minutes: 1440 + bed - 30 }, state: { ...sub, sent: {} }, model }).sync, true);
   assert.equal(planRun({ now: { ...at(0), minutes: 1440 + bed - 100 }, state: { ...sub, sent: { steps: today } }, model }).sync, false);
-  assert.equal(planRun({ now: at(14, 45), state: { ...sub, sent: {} }, model }).sync, false);
-  // Mittag und früher Abend
-  assert.equal(planRun({ now: at(12, 17), state: { ...sub, sent: {} }, model }).sync, true);
-  assert.equal(planRun({ now: at(12, 17), state: { ...sub, sent: { midday: today } }, model }).sync, false);
-  assert.equal(planRun({ now: at(12, 17), state: null, model }).sync, false);
+  assert.equal(planRun({ now: at(3, 50), state: { ...sub, sent: {} }, model }).sync, false); // vor 4 Uhr
+  // Mittag und früher Abend (Morgen schon erledigt)
+  const done = { ...sub, morningDone: today };
+  assert.equal(planRun({ now: at(12, 47), state: { ...done, sent: { morning: today } }, model }).sync, true);
+  assert.equal(planRun({ now: at(12, 47), state: { ...done, sent: { morning: today, midday: today } }, model }).sync, false);
+  assert.equal(planRun({ now: at(12, 47), state: { morningDone: today }, model }).sync, false); // ohne Abo
   assert.equal(planRun({ now: at(18, 17), state: { ...sub, sent: {} }, model }).sync, true);
-  assert.equal(planRun({ now: at(18, 17), state: { ...sub, sent: { steps: today } }, model }).sync, false);
+  assert.equal(planRun({ now: at(18, 17), state: { ...sub, sent: { steps: today, afternoon: today } }, model }).sync, false);
   // abgewählte Arten lösen keinen Lauf aus
-  const off = { ...sub, sent: {}, prefs: { midday: false, steps: false } };
-  assert.equal(planRun({ now: at(12, 17), state: off, model }).sync, false);
+  const off = { ...done, sent: { morning: today }, prefs: { midday: false, steps: false, afternoon: false } };
+  assert.equal(planRun({ now: at(12, 47), state: off, model }).sync, false);
   assert.equal(planRun({ now: at(18, 17), state: off, model }).sync, false);
+});
+
+test('Morgenfenster ab 4 Uhr: um 04:08, 04:38 und 04:58 ist der Morgen dran', () => {
+  const last = model.days[model.days.length - 1];
+  const noNight = { ...model, days: [...model.days.slice(0, -1), { ...last, sleep: null }] };
+  for (const [h, m] of [[4, 8], [4, 38], [4, 58]]) {
+    // Nacht fehlt noch: Morgenwache statt vollem Abruf (auch ohne Benachrichtigungen und ohne Daten)
+    for (const [st, mdl] of [[{ ...sub, sent: {} }, noNight], [null, null]]) {
+      const r = planRun({ now: at(h, m), state: st, model: mdl });
+      assert.equal(r.kind, 'morning');
+      assert.deepEqual([r.sync, r.watch], [false, true], `${h}:${m}`);
+    }
+    // Nacht ist schon da: gleich abrufen
+    const r = planRun({ now: at(h, m), state: { ...sub, sent: {} }, model });
+    assert.deepEqual([r.kind, r.sync, r.watch], ['morning', true, false]);
+  }
+  // Wache und Planer haben dasselbe Fenster
+  assert.equal(planRun({ now: at(3, 59), state: null, model: null }).sync || planRun({ now: at(3, 59), state: null, model: null }).watch, false);
+  assert.equal(planRun({ now: at(12, 29), state: null, model: noNight }).watch, true);
+  assert.equal(planRun({ now: at(12, 30), state: null, model: noNight }).watch, false);
+  // Morgenbericht ab 4 Uhr, sobald die Nacht da ist
+  assert.ok(dueMessages(model, at(4, 38), {}).some((x) => x.kind === 'morning'));
+});
+
+test('Morgen-Abruf erledigt, Bericht aber nicht verschickt: der nächste Lauf holt ihn nach', () => {
+  // z. B. kam die Nacht mit einem Code-Push – der verschickt nichts
+  const st = { ...sub, morningDone: today, sent: {} };
+  const r = planRun({ now: at(9, 8), state: st, model });
+  assert.deepEqual([r.sync, r.kind], [true, 'morning']);
+  assert.equal(planRun({ now: at(9, 8), state: { ...st, sent: { morning: today } }, model }).sync, false);
 });
 
 /** Modell mit geänderten Werten für heute. */
@@ -263,8 +294,17 @@ function runNotify(cmd, env = {}, inputs = null) {
 test('Log: geplanter Lauf ohne Grund (der verriete die fällige Nachricht)', () => {
   const r = runNotify('plan', { GITHUB_EVENT_NAME: 'schedule' });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^Geplanter Lauf: (Garmin abfragen|nichts zu tun)\.\n$/);
-  assert.match(r.output, /^sync=(true|false)\n$/);
+  assert.match(r.stdout, /^Geplanter Lauf: (Garmin abfragen|Morgenwache starten|nichts zu tun)\.\n$/);
+  assert.match(r.output, /^sync=(true|false)\nwatch=(true|false)\n$/);
+  // Morgens ohne Nacht: die Morgenwache übernimmt, kein voller Abruf
+  const early = runNotify('plan', { GITHUB_EVENT_NAME: 'schedule', PULS_NOW: '2026-11-29T03:08:00Z' });
+  assert.equal(early.stdout, 'Geplanter Lauf: Morgenwache starten.\n');
+  assert.equal(early.output, 'sync=false\nwatch=true\n');
+  // Kurzbefehl mit source=plan wird wie ein geplanter Lauf entschieden, die App startet sofort
+  const short = runNotify('plan', { GITHUB_EVENT_NAME: 'workflow_dispatch', PULS_NOW: '2026-11-29T03:38:00Z' }, { source: 'plan' });
+  assert.equal(short.output, 'sync=false\nwatch=true\n');
+  const app = runNotify('plan', { GITHUB_EVENT_NAME: 'workflow_dispatch', PULS_NOW: '2026-11-29T03:38:00Z' }, { source: 'app' });
+  assert.equal(app.output, 'sync=true\nwatch=false\n');
 });
 
 test('Log: gesendete Nachrichten nur als Anzahl, ohne Art', () => {
@@ -478,4 +518,334 @@ test('Log bleibt ohne Werte, auch mit Zustand der App', async () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- P07: pünktlich und sinnvoll (Fenster, Nachholen, Bündeln, Quelle, Mittags-Hinweis) ---
+
+import { bundle, evaluate, expectedSteps, isPlanned, middayHint, morningShort, notifyMode, openKinds, recentHints, stressCheck, ttlFor, MIDDAY_MAX_WEEK } from '../sync/notify.mjs';
+
+test('Quelle: nur die App hakt still ab, Code-Pushes schicken nichts, alles andere zählt wie geplant', () => {
+  assert.equal(notifyMode('push', {}), 'off');
+  assert.equal(notifyMode('workflow_dispatch', { source: 'app' }), 'quiet');
+  assert.equal(notifyMode('workflow_dispatch', { source: 'login' }), 'quiet'); // „Neu anmelden“ in der App
+  for (const source of ['', 'wache', 'verlauf', 'plan', 'kurzbefehl']) assert.equal(notifyMode('workflow_dispatch', { source }), 'send', source);
+  assert.equal(notifyMode('workflow_dispatch', { source: '', diag: 'abc' }), 'send'); // Diagnose
+  assert.equal(notifyMode('schedule', {}), 'send');
+  assert.ok(isPlanned('schedule', {}) && isPlanned('workflow_dispatch', { source: 'plan' }));
+  assert.ok(!isPlanned('workflow_dispatch', { source: 'app' }) && !isPlanned('push', {}));
+});
+
+test('Zwei fällige Arten ergeben genau eine Nachricht (Morgen-Kurzfassung in der Mittags-Nachricht)', () => {
+  const lazy = todayWith({ steps: 1200, stepGoal: 9000 }, null);
+  const { messages } = evaluate(lazy, at(12, 30), {});
+  assert.deepEqual(messages.map((x) => x.kind).sort(), ['midday', 'morning']);
+  const morning = messages.find((x) => x.kind === 'morning');
+  assert.ok(morning.short, 'nach 11 Uhr Kurzfassung');
+  assert.doesNotMatch(morning.title, /Morgenbericht/);
+  assert.match(morning.title, /Recovery \d+ %/);
+  assert.match(morning.body, /^Schlaf \d+:\d\d Std\. · .*ins Bett um \d\d:\d\d$/);
+  const one = bundle(messages);
+  assert.equal(one.kind, 'bundle');
+  assert.deepEqual(one.kinds, ['midday', 'morning']); // Mittag vorn, Morgen dahinter
+  assert.match(one.title, /^Erst 1\.200 Schritte/);
+  assert.ok(one.body.includes(morning.title) && one.body.includes(morning.body));
+  assert.match(one.url, /\?tab=heute$/);
+  // Eine Nachricht bleibt, wie sie ist
+  assert.equal(bundle([morning]), morning);
+  assert.equal(bundle([]), null);
+  // Vor 11 Uhr der volle Morgenbericht
+  assert.ok(!evaluate(lazy, at(10, 30), {}).messages.find((x) => x.kind === 'morning').short);
+  assert.equal(morningShort(lazy).title, evaluate(lazy, at(11, 5), {}).messages.find((x) => x.kind === 'morning').title);
+  // Lebensdauer beim Push-Dienst: bis zum Ende des Fensters (nichts Veraltetes am Abend)
+  assert.equal(ttlFor(one, at(12, 30)), 2 * 3600);
+  assert.equal(ttlFor({ kind: 'afternoon' }, at(18, 20)), 30 * 60);
+});
+
+test('Nachmittag: breites Fenster, Text passt zur Uhrzeit, verpasst wird nachgeholt', () => {
+  const st = { ...sub, morningDone: today, sent: { morning: today, midday: today } };
+  // 14:00–18:30 – um 14:20 und 17:40 offen, um 18:40 vorbei
+  assert.deepEqual(openKinds({ now: at(14, 20), state: st, model }), ['afternoon']);
+  assert.ok(openKinds({ now: at(17, 40), state: st, model }).includes('afternoon'));
+  assert.ok(!openKinds({ now: at(18, 40), state: st, model }).includes('afternoon'));
+  const early = dueMessages(model, at(15), { morning: today }).find((x) => x.kind === 'afternoon');
+  const late = dueMessages(model, at(17, 40), { morning: today }).find((x) => x.kind === 'afternoon');
+  assert.ok(early && late);
+  if (/Min\./.test(early.title)) {
+    assert.match(early.title, /^Noch \d+ Min\./);
+    assert.match(late.title, /^Heute fehlen noch \d+ Min\./);
+    assert.match(late.body, /morgen geht es weiter/);
+  }
+  assert.ok(!dueMessages(model, at(17, 55), { morning: today, afternoon: today }).some((x) => x.kind === 'afternoon'));
+});
+
+test('Geprüft ohne Anlass zählt als erledigt – kein Lauf nach dem anderen', () => {
+  const fine = todayWith({ steps: 6000, stepGoal: 9000 }, null);
+  const r = evaluate(fine, at(12, 30), { morning: today });
+  assert.deepEqual(r.messages, []);
+  assert.deepEqual(r.checked, ['midday']);
+  // Abendbericht enthält die Schritte: Schritt-Nachricht ist damit erledigt
+  const ev = evaluate(model, at(20, 15), { morning: today, afternoon: today });
+  assert.ok(ev.messages.some((x) => x.kind === 'evening') && !ev.messages.some((x) => x.kind === 'steps'));
+  assert.ok(ev.checked.includes('steps'));
+  // Ohne Daten von heute wird nichts abgehakt
+  assert.deepEqual(evaluate(model, at(12, 30, E.addDays(today, 1)), {}).checked, []);
+});
+
+test('Stress mittags: Uhr-Skala und eigene Basis, Bewegung zählt nicht', () => {
+  const pts = (v, to = 12 * 60 + 30) => Array.from({ length: 8 }, (_, k) => [to - 70 + k * 10, v]);
+  /** Vortage mit ruhigem Mittag (Basis ~30), heute ``v``. */
+  function withBase(v, { base = 30, days = 14, extra = {} } = {}) {
+    const copy = structuredClone(store);
+    const keys = Object.keys(copy.days).sort();
+    for (const k of keys.slice(-days - 1, -1)) copy.days[k].stressDay = { stress: pts(base), bb: [] };
+    const key = keys.at(-1);
+    Object.assign(copy.days[key].stats, { steps: 6000, stepGoal: 9000 });
+    copy.days[key].stressDay = { stress: pts(v), bb: [] };
+    Object.assign(copy.days[key], extra);
+    return E.analyze(copy, {});
+  }
+  const i = model.days.length - 1;
+  const midday = (m) => dueMessages(m, at(12, 30), { morning: today }).find((x) => x.kind === 'midday');
+  // früher reichte Ø 50 – auf der Uhr ist das „niedrig“: kein Hinweis mehr
+  assert.equal(midday(withBase(50)), undefined);
+  const raised = midday(withBase(60));
+  assert.match(raised.title, /^Stress seit einer Stunde erhöht \(Ø 60\)/);
+  assert.match(raised.body, /Sonst um diese Zeit Ø 30\./);
+  assert.match(midday(withBase(80)).title, /^Stress seit einer Stunde hoch \(Ø 80\)/);
+  // gegen die eigene Basis: wer mittags immer bei 55 liegt, bekommt bei 60 nichts
+  assert.equal(midday(withBase(60, { base: 55 })), undefined);
+  assert.equal(stressCheck(withBase(60, { base: 55 }), i, at(12, 30)).base, 55);
+  // ohne Basis (zu wenig Tage) nur ab „hoch“
+  const noBase = (v) => {
+    const copy = structuredClone(store);
+    for (const k of Object.keys(copy.days)) delete copy.days[k].stressDay;
+    const key = Object.keys(copy.days).sort().at(-1);
+    Object.assign(copy.days[key].stats, { steps: 6000, stepGoal: 9000 });
+    copy.days[key].stressDay = { stress: pts(v), bb: [] };
+    return E.analyze(copy, {});
+  };
+  assert.equal(midday(noBase(70)), undefined);
+  assert.match(midday(noBase(78)).title, /hoch \(Ø 78\)/);
+  // Bewegung herausgerechnet: zügig gegangen (viele Schritte je 15 Min.) oder eine Einheit
+  const walk = Array(96).fill(50);
+  for (let k = 44; k < 50; k++) walk[k] = 1400; // 11:00–12:30
+  assert.equal(midday(withBase(80, { extra: { stepsDay: walk } })), undefined);
+  const ride = { id: 7, type: 'cycling', start: '11:15', dur: 3600, avgHr: 140 };
+  assert.equal(midday(withBase(80, { extra: { acts: [ride] } })), undefined);
+});
+
+// Bürowochen simulieren: 6 Wochen Vorlauf, dann 4 Wochen, jeden Tag um 12:30 ein Mittags-Lauf
+function officeStore({ weeks = 10, lazyFrom = null } = {}) {
+  const end = '2026-11-29'; // Sonntag
+  const days = weeks * 7;
+  const s = makeDemoStore({ now: new Date(`${end}T12:30:00`), days });
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const gauss = () => Array.from({ length: 6 }, rnd).reduce((a, b) => a + b, 0) - 3;
+  for (const [date, day] of Object.entries(s.days)) {
+    const wd = E.weekday(date);
+    const weekend = wd === 0 || wd === 6;
+    const lazy = lazyFrom && date >= lazyFrom && !weekend;
+    const mult = Math.exp(0.18 * gauss()) * (lazy ? 0.4 : 1);
+    const slots = Array.from({ length: 96 }, (_, k) => {
+      const h = k / 4;
+      let v = 0;
+      if (weekend) v = h >= 8.5 && h < 22 ? (h >= 10 && h < 12 ? 500 : 180) : 0;
+      else if (h >= 6.75 && h < 7.5) v = 120; // zu Hause
+      else if (h >= 7.5 && h < 8) v = 300; // Weg zur Arbeit
+      else if (h >= 8 && h < 12) v = 70; // Schreibtisch
+      else if (h >= 12 && h < 12.5) v = 250; // Mittagspause
+      else if (h >= 12.5 && h < 17) v = 70;
+      else if (h >= 17 && h < 22) v = 160;
+      return Math.max(0, Math.round(v * mult * (1 + 0.3 * gauss())));
+    });
+    const stress = [];
+    for (let m = 0; m < 1440; m += 10) {
+      const h = m / 60;
+      const v = h < 6.75 || h >= 23 ? 10 + 4 * gauss() : !weekend && h >= 9 && h < 17 ? 36 + 9 * gauss() : 26 + 8 * gauss();
+      stress.push([m, Math.max(0, Math.min(100, Math.round(v)))]);
+    }
+    delete day.pad;
+    day.stepsDay = slots;
+    day.stressDay = { stress, bb: [] };
+    day.stats = { ...day.stats, steps: slots.reduce((a, b) => a + b, 0), stepGoal: 8000 };
+  }
+  return s;
+}
+
+/** Stand um 12:30 an ``date``: nur Tage bis dahin, heute nur bis 12:30. */
+function middayModel(s, date) {
+  const days = {};
+  for (const k of Object.keys(s.days).sort()) if (k <= date) days[k] = structuredClone(s.days[k]);
+  const d = days[date];
+  d.stepsDay = d.stepsDay.map((v, k) => (k < 50 ? v : 0));
+  d.stats.steps = d.stepsDay.reduce((a, b) => a + b, 0);
+  d.stressDay.stress = d.stressDay.stress.filter((p) => p[0] <= 12 * 60 + 30);
+  delete d.acts;
+  return E.analyze({ ...s, days }, {});
+}
+
+function simulate(s, from, to) {
+  let hints = [];
+  const byWeek = {};
+  let oldRule = 0;
+  for (let date = from; date <= to; date = E.addDays(date, 1)) {
+    const m = middayModel(s, date);
+    const now = at(12, 30, date);
+    const msg = dueMessages(m, now, { morning: date }, { bedtime: false }, { hints }).find((x) => x.kind === 'midday');
+    const d = m.days[m.days.length - 1];
+    if (d.stats.steps < 0.35 * 8000) oldRule++;
+    const monday = E.addDays(date, -((E.weekday(date) + 6) % 7));
+    byWeek[monday] ||= 0;
+    if (msg) {
+      byWeek[monday]++;
+      hints = [...recentHints(hints, date), date];
+      assert.ok(recentHints(hints, date).length <= MIDDAY_MAX_WEEK);
+    }
+  }
+  return { byWeek, oldRule };
+}
+
+test('Mittags-Hinweis über 4 normale Bürowochen höchstens 3-mal pro Woche', () => {
+  const s = officeStore();
+  const i = Object.keys(s.days).sort().indexOf('2026-11-25');
+  assert.ok(i > 0);
+  // erwartete Schritte kommen aus dem eigenen Verlauf gleicher Wochentage
+  const m = middayModel(s, '2026-11-25');
+  const usual = expectedSteps(m, m.days.length - 1, 12 * 60 + 30);
+  assert.ok(usual > 1500 && usual < 3500, String(usual));
+  const { byWeek, oldRule } = simulate(s, '2026-11-02', '2026-11-29');
+  assert.equal(Object.keys(byWeek).length, 4);
+  for (const [week, n] of Object.entries(byWeek)) assert.ok(n <= 3, `${week}: ${n}`);
+  const total = Object.values(byWeek).reduce((a, b) => a + b, 0);
+  // die alte Regel (unter 35 % des Tagesziels) hätte fast jeden Werktag gemeldet
+  assert.ok(oldRule >= 15, `alte Regel: ${oldRule}`);
+  assert.ok(total <= 4, `neue Regel: ${total}`);
+});
+
+test('Mittags-Hinweis: träge Woche meldet sich, aber höchstens 3-mal in 7 Tagen', () => {
+  const s = officeStore({ lazyFrom: '2026-11-23' });
+  const { byWeek } = simulate(s, '2026-11-23', '2026-11-29');
+  assert.equal(byWeek['2026-11-23'], 3);
+  // ohne Verlauf (keine Schritte je 15 Min.) gilt wie bisher das Tagesziel
+  const lazy = todayWith({ steps: 1200, stepGoal: 9000 }, null);
+  assert.equal(expectedSteps(lazy, lazy.days.length - 1, 750), null);
+  assert.ok(middayHint(lazy, lazy.days.length - 1, at(12, 30)));
+  // Deckel erreicht: abgehakt, ohne Nachricht
+  const capped = evaluate(lazy, at(12, 30), { morning: today }, {}, { hints: [E.addDays(today, -1), E.addDays(today, -3), E.addDays(today, -6)] });
+  assert.deepEqual([capped.messages, capped.checked], [[], ['midday']]);
+  // eine Woche später zählt der alte Hinweis nicht mehr
+  assert.equal(evaluate(lazy, at(12, 30), { morning: today }, {}, { hints: [E.addDays(today, -7), E.addDays(today, -8), E.addDays(today, -9)] }).messages.length, 1);
+});
+
+// Ende-zu-Ende wie in GitHub Actions: feste Uhrzeit (PULS_NOW), web-push-Attrappe
+const pushState = async (dir) => unseal(readJson(cacheFile(dir, 'push.enc.json')), PASS);
+async function lazyNoonData(dir, hhmm = '12:30', steps = 1200) {
+  const s = makeDemoStore({ now: new Date(`2026-11-09T${hhmm}:00`) });
+  Object.assign(s.days['2026-11-09'].stats, { steps, stepGoal: 9000 });
+  await writeData(dir, s);
+}
+const BERLIN = (hhmm) => `2026-11-09T${String(Number(hhmm.slice(0, 2)) - 1).padStart(2, '0')}:${hhmm.slice(3)}:00Z`; // Winterzeit
+
+test('Code-Push: keine Nachricht und keine Markierung – der nächste Lauf schickt alles als eine Nachricht', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'puls-p07-'));
+  try {
+    await lazyNoonData(dir);
+    const inputs = { illness: await block({ sub: SUB }, { sub: 'cccc3333dddd4444' }) };
+    // Abo kam mit (Test-Nachricht), der Lauf selbst ist ein Code-Push
+    const r1 = await notifyIn(dir, 'send', { env: { GITHUB_EVENT_NAME: 'push', PULS_NOW: BERLIN('12:30') }, inputs });
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.deepEqual(r1.sent.map((x) => x.msg.kind), ['test']);
+    let st = await pushState(dir);
+    assert.deepEqual(st.sent, {});
+    assert.equal(st.morningDone, '2026-11-09'); // die Nacht ist da – der Planer holt den Bericht nach
+    // Verlauf-Etappe zählt wie ein geplanter Lauf: genau eine Nachricht mit beiden Arten
+    const r2 = await notifyIn(dir, 'send', { env: { PULS_NOW: BERLIN('12:47') }, inputs: { source: 'verlauf' } });
+    assert.equal(r2.sent.length, 1, JSON.stringify(r2.sent));
+    assert.deepEqual(r2.sent[0].msg.kinds, ['midday', 'morning']);
+    assert.match(r2.stdout, /^1 Nachricht\(en\) gesendet\.$/m);
+    st = await pushState(dir);
+    assert.deepEqual([st.sent.morning, st.sent.midday], ['2026-11-09', '2026-11-09']);
+    assert.deepEqual(st.midHints, ['2026-11-09']);
+    // nicht doppelt
+    const r3 = await notifyIn(dir, 'send', { env: { GITHUB_EVENT_NAME: 'schedule', PULS_NOW: BERLIN('13:17') } });
+    assert.equal(r3.sent.length, 0);
+    for (const line of [...r2.stdout.trim().split('\n'), ...r3.stdout.trim().split('\n')]) assert.doesNotMatch(line.replace('Nachricht(en)', ''), KIND_WORDS, line);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('App offen (source=app): still abgehakt, nichts gesendet', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'puls-p07-'));
+  try {
+    await lazyNoonData(dir);
+    const r = await notifyIn(dir, 'send', { env: { PULS_NOW: BERLIN('12:30') }, inputs: { source: 'app', illness: await block({ sub: SUB }, { sub: 'cccc3333dddd4444' }) } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.sent.map((x) => x.msg.kind), ['test']);
+    const st = await pushState(dir);
+    assert.deepEqual([st.sent.morning, st.sent.midday], ['2026-11-09', '2026-11-09']);
+    assert.equal(st.midHints, undefined); // nicht gesendet – zählt nicht zum Wochen-Deckel
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Verpasster Nachmittag wird um 17:40 nachgeholt, aber nicht doppelt', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'puls-p07-'));
+  try {
+    await lazyNoonData(dir, '17:40', 7000);
+    // Abo einrichten (Code-Push: sonst nichts), dann waren alle Läufe von 14 bis 17:40 Uhr ausgefallen
+    await notifyIn(dir, 'send', { env: { GITHUB_EVENT_NAME: 'push', PULS_NOW: BERLIN('17:40') }, inputs: { illness: await block({ sub: SUB }, { sub: 'cccc3333dddd4444' }) } });
+    const r1 = await notifyIn(dir, 'send', { env: { GITHUB_EVENT_NAME: 'schedule', PULS_NOW: BERLIN('17:40') } });
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.equal(r1.sent.length, 1);
+    assert.equal(r1.sent[0].msg.kind, 'afternoon');
+    assert.match(r1.sent[0].msg.title, /^(Heute fehlen noch \d+ Min\.|Ziel-Strain erreicht|Genug)/);
+    assert.equal((await pushState(dir)).sent.afternoon, '2026-11-09');
+    const r2 = await notifyIn(dir, 'send', { env: { GITHUB_EVENT_NAME: 'schedule', PULS_NOW: BERLIN('17:55') } });
+    assert.equal(r2.sent.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Roter Tag: „Genug für heute“ bleibt bis 17 Uhr möglich', () => {
+  const last = model.days[model.days.length - 1];
+  const red = (strain) => ({ ...model, days: [...model.days.slice(0, -1), { ...last, zone: 'red', strain }] });
+  const calm = red(last.target.low - 1);
+  assert.deepEqual(evaluate(calm, at(15), { morning: today }).checked, []); // noch offen
+  assert.ok(evaluate(calm, at(17, 10), { morning: today }).checked.includes('afternoon'));
+  const much = evaluate(red(last.target.high + 2), at(15, 30), { morning: today }).messages.find((x) => x.kind === 'afternoon');
+  assert.equal(much.title, 'Genug für heute');
+});
+
+test('Ohne Nacht kein Trainingsziel: Nachmittag gilt als geprüft (kein Garmin-Abruf alle 30 Min.)', () => {
+  const copy = structuredClone(store);
+  const key = Object.keys(copy.days).sort().at(-1);
+  delete copy.days[key].sleep;
+  delete copy.days[key].hrv;
+  const noNight = E.analyze(copy, {});
+  assert.equal(noNight.days.at(-1).target, null);
+  const st = { ...sub, sent: { midday: today } };
+  assert.deepEqual(openKinds({ now: at(14, 17), state: st, model: noNight }), ['afternoon']);
+  const r = evaluate(noNight, at(14, 17), st.sent);
+  assert.deepEqual([r.messages, r.checked], [[], ['afternoon']]);
+  // danach ist nichts mehr offen
+  assert.deepEqual(openKinds({ now: at(14, 47), state: { ...st, sent: { ...st.sent, afternoon: today } }, model: noNight }), []);
+});
+
+test('Abendbericht und Schlafenszeit im selben Lauf: eine Nachricht ohne doppelte Bettzeit', () => {
+  const bed = E.bedtimePlan(model, model.days.length - 1).options[0].bed;
+  const now = { ...at(0), minutes: 1440 + bed - 30 };
+  assert.ok(now.minutes >= 20 * 60 && now.minutes < 22 * 60 + 30, 'Demo: Schlafenszeit im Abendfenster');
+  const r = evaluate(model, now, { morning: today, afternoon: today });
+  assert.deepEqual(r.messages.map((x) => x.kind), ['evening']);
+  assert.ok(r.checked.includes('bedtime'));
+  assert.match(bundle(r.messages).body, /ins Bett um \d\d:\d\d/);
+  // Die Erinnerung allein verfällt kurz nach der Schlafenszeit, nicht erst um Mitternacht
+  const only = evaluate(model, now, { morning: today, afternoon: today, evening: today }).messages;
+  assert.deepEqual(only.map((x) => x.kind), ['bedtime']);
+  assert.equal(ttlFor(only[0], now), 45 * 60);
+  assert.equal(ttlFor(bundle([only[0], { kind: 'steps', title: 'x', body: 'y' }]), now), Math.max(45 * 60, (20 * 60 + 30 - now.minutes) * 60));
 });

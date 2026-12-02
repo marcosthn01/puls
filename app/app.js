@@ -51,8 +51,8 @@ const LS = {
 const PUSH_KINDS = [
   ['morning', 'Morgenbericht', 'sobald deine Nacht da ist: Recovery, Schlaf, HRV, Training und Schlafenszeit'],
   ['evening', 'Abendbericht', '20–22:30 Uhr: dein Training laut Garmin, Strain, Schritte und wann du ins Bett solltest'],
-  ['midday', 'Bewegung & Stress', 'mittags, wenn du wenig gelaufen bist oder Stress hast'],
-  ['afternoon', 'Trainingsziel', 'nachmittags: was bis zum Ziel fehlt'],
+  ['midday', 'Bewegung & Stress', 'mittags, wenn du deutlich weniger gelaufen bist als sonst oder dein Stress über deinem Normalwert liegt – höchstens 3-mal pro Woche'],
+  ['afternoon', 'Trainingsziel', '14–18:30 Uhr: was bis zum Ziel fehlt'],
   ['steps', 'Schritte', 'früher Abend: fehlende Schritte oder „geschafft“'],
   ['bedtime', 'Schlafenszeit', 'kurz bevor du ins Bett solltest'],
   ['weekly', 'Woche', 'freitags Wochenziel, sonntags Wochenbericht'],
@@ -698,6 +698,8 @@ const ghHeaders = (token) => ({ Authorization: `Bearer ${token}`, Accept: 'appli
 
 async function dispatch(inputs = {}) {
   const gh = ghConfig();
+  // Quelle „app“: Du hast Puls offen – fällige Benachrichtigungen werden dann nur still abgehakt
+  if (!inputs.source) inputs = { ...inputs, source: 'app' };
   const own = ls.get(LS.splits, {});
   if (Object.keys(own).length && inputs.labels == null) inputs = { ...inputs, labels: JSON.stringify(own) };
   // Laufband-Einträge, die noch nicht in den Daten sind, bei jedem Abruf mitschicken (doppelt schadet nicht)
@@ -3914,6 +3916,27 @@ function renderSheet(force = false) {
       <p class="small">Kurzbefehle → <b>Automation</b> → <b>+</b> → <b>App</b> → <b>PitPat</b> → <b>Wird geschlossen</b> → <b>Sofort ausführen</b> → Kurzbefehl <b>Puls Walking-Pad</b>.</p>
       <p class="muted small" style="margin-top:10px">Etwa 1 Minute nach dem Laufen steht die Einheit unter Heute → Dein Tag. Was die Uhr in der Zeit schon gezählt hat, zieht Puls ab – nichts zählt doppelt.</p>
       <button class="btn" data-act="sheet-close" style="margin-top:12px">Fertig</button>`;
+  } else if (sh.type === 'setup-plan') {
+    const gh = ghConfig();
+    const url = `https://api.github.com/repos/${gh.repo || 'DEIN-NAME/puls'}/actions/workflows/${WORKFLOW}/dispatches`;
+    const copy = (label, value) => `<button class="copyrow" data-act="copy" data-copy="${esc(value)}"><span>${label}</span><b>Kopieren</b></button>`;
+    body = `<h3>Pünktliche Benachrichtigungen</h3>
+      <p class="muted">GitHub lässt geplante Läufe oft aus oder startet sie spät. Ein Kurzbefehl auf deinem iPhone stößt Puls zu festen Uhrzeiten an – dann kommen Morgenbericht, Mittag und Abend pünktlicher. Puls prüft selbst, ob etwas fällig ist, und fragt Garmin nur dann.</p>
+      ${gh.token ? '' : '<p class="small" style="margin:8px 0"><b>Zuerst:</b> „Automatisch aktualisieren“ einrichten – der Kurzbefehl nutzt denselben Schlüssel.</p>'}
+      <h4>1 · Kurzbefehl bauen (1 Aktion)</h4>
+      <ol class="steps small">
+        <li>App <b>Kurzbefehle</b> → <b>+</b>. Oben auf den Namen tippen → <b>Puls anstoßen</b>.</li>
+        <li>Aktion <b>Inhalte von URL abrufen</b>. Ins URL-Feld die Adresse einfügen ↓.</li>
+        <li>Pfeil <b>›</b> antippen: Methode <b>POST</b> · <b>Header hinzufügen</b>: Schlüssel <b>Authorization</b>, Text = Schlüssel ↓.</li>
+        <li><b>Haupttext anfordern: JSON</b> → <b>Neues Feld hinzufügen</b> → Text: <b>ref</b> = <b>${esc(gh.branch || 'main')}</b>. Nochmal → Wörterbuch: <b>inputs</b> → darin Text: <b>source</b> = <b>plan</b>.</li>
+        <li>Unten <b>▶</b> antippen und den Zugriff auf GitHub <b>erlauben</b>.</li>
+      </ol>
+      ${copy('URL', url)}
+      ${copy('Schlüssel (Authorization)', gh.token ? `Bearer ${gh.token}` : '')}
+      <h4>2 · Zu festen Zeiten starten</h4>
+      <p class="small">Kurzbefehle → <b>Automation</b> → <b>+</b> → <b>Tageszeit</b> → <b>07:00</b>, täglich → <b>Sofort ausführen</b> → Kurzbefehl <b>Puls anstoßen</b>. Genauso für <b>12:00</b>, <b>16:00</b> und <b>21:00</b>.</p>
+      <p class="muted small" style="margin-top:10px">Morgens wartet Puls auf deine Nacht, falls sie noch nicht bei Garmin ist. Ist gerade nichts fällig, endet der Lauf nach wenigen Sekunden. Der Schlüssel bleibt im Kurzbefehl auf deinem iPhone.</p>
+      <button class="btn" data-act="sheet-close" style="margin-top:12px">Fertig</button>`;
   } else if (sh.type === 'backup') {
     const b = state.backup || {};
     const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
@@ -3932,8 +3955,8 @@ function renderSheet(force = false) {
   } else if (sh.type === 'setup-push') {
     body = `<h3>Benachrichtigungen</h3>
       <p class="muted">Puls meldet sich nur, wenn es etwas zu sagen gibt:</p>
-      <ul class="steps"><li><b>Morgens</b>, sobald deine Nacht da ist: Recovery, Ziel und Schlaf.</li><li><b>Mittags</b>: wenn du kaum gelaufen bist oder dein Stress hoch ist.</li><li><b>Nachmittags</b>: wie viel Training bis zu deinem Ziel fehlt.</li><li><b>Früher Abend</b>: wie viele Schritte noch fehlen.</li><li><b>Abends</b>: wann du ins Bett solltest.</li></ul>
-      <p class="muted small">Nur wenn es etwas zu sagen gibt – jede Art einzeln abschaltbar in den Einstellungen.</p>
+      <ul class="steps"><li><b>Morgens</b>, sobald deine Nacht da ist: Recovery, Ziel und Schlaf.</li><li><b>Mittags</b>: wenn du deutlich weniger gelaufen bist als sonst oder dein Stress über deinem Normalwert liegt.</li><li><b>Nachmittags</b>: wie viel Training bis zu deinem Ziel fehlt.</li><li><b>Früher Abend</b>: wie viele Schritte noch fehlen.</li><li><b>Abends</b>: dein Abendbericht und wann du ins Bett solltest.</li></ul>
+      <p class="muted small">Nur wenn es etwas zu sagen gibt – jede Art einzeln abschaltbar in den Einstellungen. Ist mehreres auf einmal fällig, kommt eine Nachricht.</p>
       ${isStandalone() ? '' : '<p class="small" style="margin:8px 0"><b>Wichtig:</b> Das klappt nur, wenn du Puls vom Home-Bildschirm aus öffnest.</p>'}
       <button class="btn" data-act="enable-push" style="margin-top:12px">Benachrichtigungen erlauben</button>`;
   }
@@ -4581,6 +4604,7 @@ function viewSettings() {
 
   ${setup.push ? `<section class="card"><h2>Benachrichtigungen</h2>
     ${PUSH_KINDS.map(([k, label, sub]) => `<label class="toggle"><span><b>${label}</b><small>${sub}</small></span><input type="checkbox" data-pushpref="${k}" ${ls.get(LS.pushPrefs, {})[k] === false ? '' : 'checked'}><i></i></label>`).join('')}
+    <button class="setrow" data-act="setup-plan"><span>Pünktlicher mit Kurzbefehl</span><span class="muted">Anleitung</span></button>
   </section>` : ''}
 
   ${widgetCard()}
@@ -4738,6 +4762,7 @@ app.addEventListener('click', async (e) => {
     case 'setup-coach':
     case 'setup-push':
     case 'setup-pad':
+    case 'setup-plan':
       openSheet({ type: t.dataset.act });
       break;
     case 'profile':

@@ -3,21 +3,25 @@ name: Puls Sync
 # Holt deine Garmin-Daten, verschlüsselt sie und veröffentlicht die App auf GitHub Pages.
 #
 # Wann abgerufen wird:
-# - Wenn du Puls öffnest (die App startet den Lauf selbst).
-# - Morgens: fehlt die Nacht noch, startet die Morgenwache (wache.yml). Sie prüft alle 3 Min. bei
-#   Garmin und startet den Abruf, sobald die Nacht da ist – dann kommt die Benachrichtigung.
-#   Die geplanten Morgen-Läufe stoßen das nur an (GitHub lässt geplante Läufe manchmal aus).
-# - Mit Benachrichtigungen zusätzlich: mittags (Bewegung, Stress), nachmittags (Trainingsziel,
-#   freitags Wochenziel, sonntags Wochenbericht), früher Abend (Schritte) und zur Schlafenszeit.
+# - Wenn du Puls öffnest (die App startet den Lauf selbst, source=app).
+# - Morgens ab 04:00: fehlt die Nacht noch, startet der geplante Lauf die Morgenwache (wache.yml)
+#   statt eines vollen Abrufs. Sie prüft alle 3 Min. bei Garmin und startet den Abruf, sobald die
+#   Nacht da ist – dann kommt der Morgenbericht.
+# - Mit Benachrichtigungen zusätzlich, wenn etwas fällig ist: mittags (Bewegung, Stress), nachmittags
+#   (Trainingsziel, freitags Wochenziel, sonntags Wochenbericht), früher Abend (Schritte), Abendbericht
+#   und zur Schlafenszeit. Jede Nachricht hat ein Zeitfenster: Lässt GitHub einen Lauf aus (das passiert
+#   oft), holt der nächste im Fenster sie nach. Mehrere fällige Nachrichten kommen als eine.
+# - Zuverlässiger als der Zeitplan: ein iPhone-Kurzbefehl zu festen Uhrzeiten mit source=plan
+#   (Anleitung in der App unter Einstellungen → Benachrichtigungen). Er wird wie ein geplanter Lauf
+#   entschieden.
 # - Wenn der iPhone-Kurzbefehl Walking-Pad-Schritte schickt (input "walk").
-# Geplante Läufe ohne Anlass enden nach wenigen Sekunden, ohne Garmin zu fragen.
+# Geplante Läufe ohne Anlass enden nach wenigen Sekunden, ohne Garmin zu fragen. Code-Pushes schicken
+# keine Benachrichtigungen; Morgenwache, Verlauf-Etappen und Diagnose zählen wie geplante Läufe.
 # Zeiten im Zeitplan sind UTC (Deutschland = UTC+1 im Winter, UTC+2 im Sommer).
 on:
   schedule:
-    - cron: "8,38 3-9 * * *"      # Morgen-Fenster (nicht zur vollen Stunde: da lässt GitHub öfter aus)
-    - cron: "17,47 11 * * *"      # Mittag (Bewegung, Stress)
-    - cron: "17 14,15 * * *"      # Nachmittag (Trainingsziel)
-    - cron: "17,47 17-23 * * *"   # Abend (Schritte, Schlaf-Erinnerung)
+    - cron: "8,38 2-9 * * *"      # Morgen ab 04:08 Ortszeit (nicht zur vollen Stunde: da lässt GitHub öfter aus)
+    - cron: "17,47 10-23 * * *"   # tagsüber und abends alle 30 Min. – nur mit Anlass wird Garmin gefragt
   workflow_dispatch:
     inputs:
       mfa_code:
@@ -37,7 +41,7 @@ on:
         required: false
         default: ""
       source:
-        description: "Wer den Abruf startet (z. B. die Morgenwache). „login“ = neu bei Garmin anmelden (E-Mail + Passwort)"
+        description: "Wer den Abruf startet (app, wache, verlauf). „plan“ = wie ein geplanter Lauf (Kurzbefehl). „login“ = neu bei Garmin anmelden (E-Mail + Passwort)"
         required: false
         default: ""
       labels:
@@ -76,7 +80,8 @@ concurrency:
 
 jobs:
   plan:
-    if: github.event_name == 'schedule'
+    # Zeitplan und Kurzbefehl (source=plan): erst entscheiden, ob es einen Anlass gibt
+    if: github.event_name == 'schedule' || inputs.source == 'plan'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -98,6 +103,16 @@ jobs:
           PULS_TIMEZONE: Europe/Berlin
         run: node sync/notify.mjs plan .puls-cache
 
+      # Morgens ohne Nacht: die Wache wartet auf sie und startet dann den Abruf (kein voller Abruf jetzt)
+      - name: Morgenwache starten
+        if: steps.plan.outputs.watch == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          busy=$(gh run list --repo "${{ github.repository }}" --workflow wache.yml --limit 5 --json status --jq '[.[] | select(.status != "completed")] | length')
+          if [ "$busy" = "0" ]; then gh workflow run wache.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"; echo "Morgenwache gestartet."; else echo "Morgenwache läuft schon."; fi
+
       # GitHub pausiert geplante Läufe nach 60 Tagen ohne Repo-Aktivität – das verhindert es.
       - name: Zeitplan aktiv halten
         continue-on-error: true
@@ -107,9 +122,9 @@ jobs:
 
   sync:
     needs: [plan, tests]
-    # Von der App gestartet: sofort (ohne Planungsschritt). Geplant: nur wenn es einen Anlass gibt.
+    # Von der App gestartet: sofort (ohne Planungsschritt). Geplant oder Kurzbefehl: nur mit Anlass.
     # Nach einem Push erst die Tests: sind sie rot, wird nichts veröffentlicht.
-    if: ${{ !cancelled() && needs.tests.result != 'failure' && (github.event_name != 'schedule' || needs.plan.outputs.sync == 'true') }}
+    if: ${{ !cancelled() && needs.tests.result != 'failure' && ((github.event_name != 'schedule' && inputs.source != 'plan') || needs.plan.outputs.sync == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment:

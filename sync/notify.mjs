@@ -4,14 +4,18 @@
 //   node sync/notify.mjs send .puls-cache   → verschickt fällige Benachrichtigungen
 //
 // Nachrichten (je höchstens einmal am Tag, nur wenn es etwas zu sagen gibt):
-//   morning   – Morgenbericht, sobald die neue Nacht da ist: Recovery, Schlaf, HRV, Training, Schlafenszeit
+//   morning   – Morgenbericht, sobald die neue Nacht da ist (ab 04:00): Recovery, Schlaf, HRV, Training,
+//               Schlafenszeit; ab 11 Uhr nur noch als Kurzfassung (meist in der Mittags-Nachricht)
 //   evening   – Abendbericht (20–22:30 Uhr): Training mit Sportart, Strain gegenüber Ziel, Schritte, Schlafenszeit
-//   midday    – Stress seit einer Stunde hoch, sonst: noch kaum Schritte
-//   afternoon – Trainingsziel: wie viel noch fehlt oder „erreicht“; Energie niedrig
+//   midday    – Stress deutlich über deiner Basis, sonst: deutlich weniger Schritte als sonst um diese
+//               Zeit (höchstens 3-mal in 7 Tagen)
+//   afternoon – Trainingsziel (14–18:30 Uhr): wie viel noch fehlt oder „erreicht“
 //   weekly    – freitags Intensitätsminuten der Woche, sonntags Wochenbericht
 //   steps     – früher Abend: noch fehlende Schritte oder „geschafft“
 //   bedtime   – kurz vor der empfohlenen Schlafenszeit
 //   pad       – nach dem Walking-Pad (vom iPhone-Kurzbefehl): Schritte heute
+// Jede Art hat ein Gültigkeitsfenster (WINDOWS): Lässt GitHub einen geplanten Lauf aus, holt der nächste
+// im Fenster sie nach. Sind in einem Lauf mehrere fällig, kommt eine gebündelte Nachricht.
 // Schlüssel, Abo und Versandstatus liegen verschlüsselt im Zwischenspeicher (push.enc.json) und als
 // Sicherung zusätzlich verschlüsselt in data.enc.json (Feld „push“): Fehlt der Zwischenspeicher, geht
 // es mit denselben Schlüsseln weiter. Neue Schlüssel gibt es nur, wenn es nirgends einen Zustand gibt.
@@ -53,8 +57,11 @@ export async function unseal(box, passphrase) {
 
 // ------------------------------------------------------------------ Zeit
 
+// Nur für Tests: feste Uhrzeit (PULS_NOW, ISO-Zeitpunkt) – in GitHub Actions nie gesetzt
+const clock = () => (process.env.PULS_NOW ? new Date(process.env.PULS_NOW) : new Date());
+
 /** Datum, Minute des Tages und Wochentag in der Zeitzone des Nutzers. */
-export function localNow(date = new Date(), zone = tz) {
+export function localNow(date = clock(), zone = tz) {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
       .formatToParts(date)
@@ -64,14 +71,23 @@ export function localNow(date = new Date(), zone = tz) {
   return { date: iso, minutes: Number(parts.hour) * 60 + Number(parts.minute), weekday: E.weekday(iso) };
 }
 
-const WINDOWS = {
-  morning: [5 * 60, 11 * 60 + 30],
-  midday: [12 * 60, 14 * 60 + 30], // Sommerzeit + Verspätung der Läufe
-  afternoon: [15 * 60, 17 * 60 + 30],
+/** Morgens: fehlt die Nacht noch bei Garmin? Dann soll die Morgenwache übernehmen (wache.py: 04:00–12:30). */
+export const NIGHT_WATCH = [4 * 60, 12 * 60 + 30];
+
+// Gültigkeitsfenster je Art (Ortszeit, Minuten). GitHub lässt viele geplante Läufe aus: Was fällig und
+// noch nicht erledigt ist, holt der nächste Lauf im Fenster nach – Texte werden dabei frisch gerechnet.
+export const WINDOWS = {
+  morning: [NIGHT_WATCH[0], 14 * 60 + 30], // ab 11 Uhr als Kurzfassung (meist mit dem Mittag gebündelt)
+  midday: [12 * 60, 14 * 60 + 30],
+  afternoon: [14 * 60, 18 * 60 + 30],
+  weekly: [14 * 60, 21 * 60],
   steps: [18 * 60, 20 * 60 + 30],
-  report: [20 * 60, 22 * 60 + 30], // Abendbericht
-  evening: [19 * 60, 24 * 60],
+  evening: [20 * 60, 22 * 60 + 30], // Abendbericht
+  bedtime: [19 * 60, 24 * 60], // genauer: bedtimeWindow
 };
+const SHORT_FROM = 11 * 60; // ab hier wird der Morgenbericht zur Kurzfassung
+const LATE_AFTERNOON = 17 * 60; // ab hier klingt der Trainings-Hinweis nach „heute noch“
+export const MIDDAY_MAX_WEEK = 3; // höchstens so viele Mittags-Hinweise in 7 Tagen
 const inWin = (m, [a, b]) => m >= a && m < b;
 
 /** Welche Arten der Nutzer bekommen möchte (Standard: alle). */
@@ -98,37 +114,58 @@ function bedtimeWindow(model, now) {
 
 // ------------------------------------------------------------------ Entscheidungen (rein, getestet)
 
-/** Soll ein geplanter Lauf Garmin abfragen? Läufe ohne Anlass enden sofort. */
-/** Morgens: fehlt die Nacht noch bei Garmin? Dann soll die Morgenwache übernehmen. */
-export const NIGHT_WATCH = [4 * 60, 12 * 60 + 30];
 export function needsNightWatch(model, now) {
   if (!inWin(now.minutes, NIGHT_WATCH)) return false;
   const last = model && !model.empty ? model.days[model.days.length - 1] : null;
   return !(last && last.date === now.date && last.sleep);
 }
 
+/**
+ * Arten, die jetzt in ihrem Fenster liegen und heute noch offen sind (gewünscht, nicht erledigt).
+ * Der Morgenbericht zählt erst, wenn die Nacht in den Daten ist (morningDone) – davor wartet die Wache.
+ */
+export function openKinds({ now, state, model }) {
+  if (!state?.subscription) return [];
+  const sent = state.sent || {};
+  const open = (k) => wants(state, k) && sent[k] !== now.date && inWin(now.minutes, WINDOWS[k]);
+  const out = ['midday', 'afternoon', 'steps', 'evening'].filter(open);
+  if (state.morningDone === now.date && open('morning')) out.unshift('morning');
+  if ((now.weekday === 0 || now.weekday === 5) && open('weekly')) out.push('weekly');
+  if (open('bedtime') && bedtimeWindow(model, now)) out.push('bedtime');
+  return out;
+}
+
+/**
+ * Was ein geplanter Lauf tun soll: Garmin abfragen (sync), die Morgenwache starten (watch) oder nichts.
+ * Morgens ab 04:00 (wie die Wache): Fehlt die Nacht, wartet die Wache auf sie – kein voller Abruf.
+ * Sonst nur mit Anlass: eine fällige, noch nicht erledigte Nachricht in ihrem Fenster.
+ */
 export function planRun({ now, state, model }) {
-  const sent = state?.sent || {};
-  const subscribed = !!state?.subscription;
-  const open = (kind) => subscribed && wants(state, kind) && sent[kind] !== now.date;
-  const m = now.minutes;
-  if (inWin(m, WINDOWS.morning)) {
-    if (state?.morningDone === now.date) return { sync: false, reason: 'Morgen-Abruf heute schon erledigt' };
-    return { sync: true, reason: 'Morgen: auf die neue Nacht warten' };
+  if (inWin(now.minutes, NIGHT_WATCH) && state?.morningDone !== now.date) {
+    if (needsNightWatch(model, now)) return { sync: false, watch: true, kind: 'morning', reason: 'Morgen: Nacht fehlt noch – Morgenwache starten' };
+    return { sync: true, watch: false, kind: 'morning', reason: 'Morgen: neue Nacht abholen' };
   }
-  if (!subscribed) return { sync: false, reason: 'keine Benachrichtigungen eingerichtet' };
-  if (inWin(m, WINDOWS.midday)) return open('midday') ? { sync: true, reason: 'Mittag: Bewegung und Stress prüfen' } : { sync: false, reason: 'Mittag erledigt' };
-  if (inWin(m, WINDOWS.afternoon)) {
-    const weekly = (now.weekday === 0 || now.weekday === 5) && open('weekly');
-    return open('afternoon') || weekly ? { sync: true, reason: 'Nachmittag: Trainingsziel prüfen' } : { sync: false, reason: 'Nachmittag erledigt' };
-  }
-  if (inWin(m, WINDOWS.report) && open('evening')) return { sync: true, reason: 'Abend: Abendbericht' };
-  if (inWin(m, WINDOWS.steps) && open('steps')) return { sync: true, reason: 'Abend: Schritte prüfen' };
-  if (inWin(m, WINDOWS.evening)) {
-    if (open('bedtime') && bedtimeWindow(model, now)) return { sync: true, reason: 'Abend: bald Schlafenszeit' };
-    return { sync: false, reason: 'Abend: nichts fällig' };
-  }
-  return { sync: false, reason: 'kein Zeitfenster' };
+  if (!state?.subscription) return { sync: false, watch: false, reason: 'keine Benachrichtigungen eingerichtet' };
+  const kinds = openKinds({ now, state, model });
+  return kinds.length ? { sync: true, watch: false, kind: kinds[0], kinds, reason: `fällig: ${kinds.join(', ')}` } : { sync: false, watch: false, reason: 'nichts fällig' };
+}
+
+/**
+ * Wie ein Lauf mit fälligen Nachrichten umgeht: „send“ (senden), „quiet“ (still abhaken – du hast die
+ * App gerade offen) oder „off“ (Code-Push: gar nichts, auch nichts abhaken). Still nur, wenn die App
+ * den Lauf gestartet hat (source=app, bei „Neu anmelden“ source=login). Zeitplan, Morgenwache,
+ * Verlauf-Etappen, Diagnose, Kurzbefehl und Starts von Hand zählen wie geplante Läufe.
+ */
+export function notifyMode(event, inputs = {}) {
+  if (event === 'push') return 'off';
+  const source = String(inputs?.source || '').trim().toLowerCase();
+  if (event === 'workflow_dispatch' && (source === 'app' || source === 'login')) return 'quiet';
+  return 'send';
+}
+
+/** Ist dies ein geplanter Lauf (Zeitplan oder Kurzbefehl mit source=plan)? Dann entscheidet planRun. */
+export function isPlanned(event, inputs = {}) {
+  return event === 'schedule' || String(inputs?.source || '').trim().toLowerCase() === 'plan';
 }
 
 const round = (v) => Math.round(v);
@@ -136,11 +173,107 @@ const zoneWord = { green: 'Grün 💚', yellow: 'Gelb 💛', red: 'Rot ❤️' }
 const de1 = (v) => v.toFixed(1).replace('.', ',');
 const n0 = (v) => Math.round(v).toLocaleString('de-DE');
 
-/** Stress der letzten Stunde aus der 10-Minuten-Kurve. */
-function recentStress(d, now) {
-  const pts = (d.stressSeries || []).filter((p) => p[0] >= now.minutes - 70 && p[0] <= now.minutes);
+// ------------------------------------------------------------------ Mittags-Hinweis (persönlich)
+
+const MOVE_STEPS = 300; // ab so vielen Schritten je 15 Min. gilt ein Abschnitt als Bewegung
+const DAY_MS = 864e5;
+const ageDays = (from, to) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / DAY_MS);
+const weekendDay = (iso) => [0, 6].includes(E.weekday(iso));
+const stepSlots = (d) => (Array.isArray(d?.raw?.stepsDay) && d.raw.stepsDay.length === 96 ? d.raw.stepsDay : null);
+
+/** 15-Minuten-Abschnitte mit Bewegung: viele Schritte oder eine Einheit (plus 15 Min. danach). */
+export function movingSlots(d) {
+  const out = new Set();
+  stepSlots(d)?.forEach((n, k) => E.isNum(n) && n >= MOVE_STEPS && out.add(k));
+  for (const a of d?.acts || []) {
+    const start = E.parseClock(a?.start);
+    if (start == null || !E.isNum(a.dur)) continue;
+    for (let k = Math.floor(start / 15); k <= Math.floor((start + a.dur / 60 + 15) / 15) && k < 96; k++) out.add(k);
+  }
+  return out;
+}
+
+/** Mittlerer Stress zwischen ``from`` und ``to`` (Minuten) ohne Bewegungs-Abschnitte; unter 3 Werten: null. */
+export function calmStress(d, from, to) {
+  const moving = movingSlots(d);
+  const pts = (d?.stressSeries || []).filter((p) => p[0] >= from && p[0] <= to && E.isNum(p[1]) && !moving.has(Math.floor(p[0] / 15)));
   return pts.length >= 3 ? E.mean(pts.map((p) => p[1])) : null;
 }
+
+/**
+ * Stress der letzten Stunde gegen deine Basis: Median derselben Uhrzeit an den Vortagen (bis 14 Tage,
+ * so lange liegt die Stress-Kurve vor), jeweils ohne Bewegung. Stufen wie auf der Uhr: ab 51 erhöht,
+ * ab 76 hoch. Gemeldet wird ab „erhöht“ und mindestens 15 über deiner Basis; ohne Basis nur ab „hoch“.
+ */
+export function stressCheck(model, i, now) {
+  const d = model.days[i];
+  const from = now.minutes - 70;
+  const value = calmStress(d, from, now.minutes);
+  if (value == null) return null;
+  const prev = [];
+  for (let k = i - 1; k >= 0 && ageDays(model.days[k].date, d.date) <= 14; k--) {
+    const v = calmStress(model.days[k], from, now.minutes);
+    if (v != null) prev.push(v);
+  }
+  const base = prev.length >= 3 ? E.median(prev) : null;
+  const level = value >= 76 ? 'hoch' : value >= 51 ? 'erhöht' : null;
+  const high = base != null ? level != null && value - base >= 15 : level === 'hoch';
+  return { value, base, level, high };
+}
+
+/**
+ * Erwartete Schritte bis zur Uhrzeit: Median gleicher Wochentage der letzten 6 Wochen (Schritte je
+ * 15 Min. von Garmin). Gibt es davon noch keine 3, der Median gleicher Tagesart (Werktag/Wochenende)
+ * der letzten 3 Wochen. Tage ohne Uhr (unter 500 Schritte) zählen nicht. Zu wenig Verlauf: null.
+ */
+export function expectedSteps(model, i, minutes) {
+  const d = model.days[i];
+  const slots = Math.max(0, Math.min(96, Math.floor(minutes / 15)));
+  const same = [];
+  const kind = [];
+  for (let k = i - 1; k >= 0; k--) {
+    const x = model.days[k];
+    const age = ageDays(x.date, d.date);
+    if (age > 42) break;
+    const s = stepSlots(x);
+    if (!s) continue;
+    const total = s.reduce((a, n) => a + (E.isNum(n) ? n : 0), 0);
+    if (total < 500) continue;
+    const upTo = s.slice(0, slots).reduce((a, n) => a + (E.isNum(n) ? n : 0), 0);
+    if (E.weekday(x.date) === E.weekday(d.date)) same.push(upTo);
+    if (age <= 21 && weekendDay(x.date) === weekendDay(d.date)) kind.push(upTo);
+  }
+  if (same.length >= 3) return E.median(same);
+  if (kind.length >= 3) return E.median(kind);
+  return null;
+}
+
+/** Mittags-Hinweis: Stress deutlich über deiner Basis, sonst deutlich weniger Schritte als sonst um diese Zeit. */
+export function middayHint(model, i, now) {
+  const d = model.days[i];
+  const st = d.stats || {};
+  const stress = stressCheck(model, i, now);
+  if (stress?.high) {
+    const base = stress.base != null ? ` Sonst um diese Zeit Ø ${round(stress.base)}.` : '';
+    return { kind: 'midday', title: `Stress seit einer Stunde ${stress.level} (Ø ${round(stress.value)}) 😮‍💨`, body: `Gönn dir 2 Minuten: 4 Sekunden einatmen, 6 Sekunden ausatmen. Senkt Puls und Stress messbar.${base}`, tag: 'midday' };
+  }
+  const steps = E.isNum(st.steps) ? st.steps : null;
+  if (steps == null) return null;
+  const goal = E.isNum(st.stepGoal) && st.stepGoal > 0 ? st.stepGoal : 8000;
+  const usual = expectedSteps(model, i, now.minutes);
+  const tip = `Ein Spaziergang in der Mittagspause bringt dich auf Kurs zu deinem Ziel von ${n0(goal)} – 15 Minuten sind ca. 1.500 Schritte.`;
+  if (usual != null) {
+    // nur deutlich unter deinem Üblichen (unter 60 %) – ein normaler Bürotag löst nichts aus
+    if (usual < 1000 || steps >= 0.6 * usual) return null;
+    return { kind: 'midday', title: `Erst ${n0(steps)} Schritte heute 👟`, body: `Sonst bist du um diese Zeit bei etwa ${n0(Math.round(usual / 100) * 100)}. ${tip}`, tag: 'midday' };
+  }
+  // noch kein eigener Verlauf: wie bisher gegen dein Tagesziel
+  if (steps >= goal * 0.35) return null;
+  return { kind: 'midday', title: `Erst ${n0(steps)} Schritte heute 👟`, body: tip, tag: 'midday' };
+}
+
+/** Mittags-Hinweise der letzten 7 Tage (aus dem Push-Zustand). */
+export const recentHints = (hints, date) => (Array.isArray(hints) ? hints : []).filter((x) => typeof x === 'string' && x >= E.addDays(date, -6) && x <= date);
 
 /** Intensitätsminuten der aktuellen Woche (Mo–heute), wie Garmin sie zählt. */
 function weekIntensity(model) {
@@ -193,6 +326,25 @@ export function morningReport(model, i = model.days.length - 1) {
   return { title, body: lines.join('\n') };
 }
 
+/** Kurzfassung des Morgenberichts (ab 11 Uhr, meist in der Mittags-Nachricht): Recovery, Schlaf, Training, Bett. */
+export function morningShort(model, i = model.days.length - 1) {
+  const d = model.days[i];
+  const full = morningReport(model, i);
+  const ill = d.ill?.level ?? 0;
+  const title = full.title.replace('Morgenbericht · ', '');
+  const parts = [];
+  if (ill >= 2 || d.alarm) parts.push(full.body.split('\n')[0]);
+  else {
+    if (d.sleepMin != null) parts.push(`Schlaf ${E.fmtDur(d.sleepMin)} Std.`);
+    const plan = T.trainingPlan(model, i, { labels: model.labels || {} });
+    const line = plan.kind === 'done' ? 'Training erledigt' : T.planLine(plan);
+    if (line) parts.push(plan.kind === 'done' ? line : `Training: ${line}`);
+  }
+  const bed = E.bedtimePlan(model, i)?.options?.[0]?.bed;
+  if (bed != null) parts.push(`ins Bett um ${E.fmtClock(bed)}`);
+  return { title, body: parts.join(' · ') };
+}
+
 /** Abendbericht als Push: Training mit Sportart laut Garmin, Strain gegenüber Ziel, Schritte, Schlafenszeit. */
 export function eveningReport(model, i = model.days.length - 1) {
   const d = model.days[i];
@@ -225,66 +377,85 @@ export function eveningReport(model, i = model.days.length - 1) {
   return { title, body: lines.join('\n') };
 }
 
-/** Welche Nachrichten jetzt fällig sind. ``state`` liefert Versandstatus und Wünsche. */
-export function dueMessages(model, now, sent = {}, prefs = {}) {
+/**
+ * Was jetzt fällig ist: ``messages`` (zu senden) und ``checked`` (Arten, die heute geprüft sind und
+ * nichts zu sagen haben – zählen als erledigt, damit nicht jeder Lauf erneut Garmin fragt).
+ * ``sent`` je Art das Datum, an dem sie erledigt wurde · ``hints`` Daten der letzten Mittags-Hinweise.
+ */
+export function evaluate(model, now, sent = {}, prefs = {}, { hints = [] } = {}) {
   const out = [];
-  if (!model || model.empty) return out;
+  const checked = [];
+  if (!model || model.empty) return { messages: out, checked };
   const want = (k) => prefs?.[k] !== false;
+  const due = (k) => want(k) && sent?.[k] !== now.date && inWin(now.minutes, WINDOWS[k]);
   const i = model.days.length - 1;
   const d = model.days[i];
-  if (d.date !== now.date) return out;
+  if (d.date !== now.date) return { messages: out, checked };
   const st = d.stats || {};
   const goal = E.isNum(st.stepGoal) && st.stepGoal > 0 ? st.stepGoal : 8000;
   const steps = E.isNum(st.steps) ? st.steps : null;
 
-  // Morgenbericht, sobald die Nacht da ist
-  if (want('morning') && d.recovery != null && sent.morning !== now.date && now.minutes >= 5 * 60 && now.minutes < 13 * 60) {
-    out.push({ kind: 'morning', ...morningReport(model, i), tag: 'morning', url: `${site}?tab=heute` });
+  // Morgenbericht, sobald die Nacht da ist – ab 11 Uhr als Kurzfassung
+  if (due('morning') && d.recovery != null) {
+    const short = now.minutes >= SHORT_FROM;
+    out.push({ kind: 'morning', ...(short ? morningShort(model, i) : morningReport(model, i)), short, tag: 'morning', url: `${site}?tab=heute` });
   }
 
-  // Mittag: Stress hoch? Sonst: zu wenig Bewegung?
-  if (want('midday') && inWin(now.minutes, WINDOWS.midday) && sent.midday !== now.date) {
-    const stress = recentStress(d, now);
-    if (stress != null && stress >= 50) {
-      out.push({ kind: 'midday', title: `Stress seit einer Stunde hoch (Ø ${round(stress)}) 😮‍💨`, body: 'Gönn dir 2 Minuten: 4 Sekunden einatmen, 6 Sekunden ausatmen. Senkt Puls und Stress messbar.', tag: 'midday' });
-    } else if (steps != null && steps < goal * 0.35) {
-      out.push({ kind: 'midday', title: `Erst ${n0(steps)} Schritte heute 👟`, body: `Ein Spaziergang in der Mittagspause bringt dich auf Kurs zu deinem Ziel von ${n0(goal)} – 15 Minuten sind ca. 1.500 Schritte.`, tag: 'midday' });
-    }
+  // Mittag: Stress deutlich über deiner Basis? Sonst: deutlich weniger Bewegung als sonst? Höchstens 3 in 7 Tagen.
+  if (due('midday')) {
+    const capped = recentHints(hints, now.date).length >= MIDDAY_MAX_WEEK;
+    const msg = capped ? null : middayHint(model, i, now);
+    if (msg) out.push(msg);
+    else if (capped || steps != null || d.stressSeries?.length) checked.push('midday');
   }
 
-  // Nachmittag: Trainingsziel und Energie
-  if (want('afternoon') && inWin(now.minutes, WINDOWS.afternoon) && sent.afternoon !== now.date && d.target) {
+  // Nachmittag (14–18:30 Uhr): Trainingsziel – ab 17 Uhr als „heute noch“
+  if (due('afternoon') && d.target) {
     const coach = E.buildCoach(model, i);
     const strain = d.strain ?? 0;
+    const late = now.minutes >= LATE_AFTERNOON;
     let msg = null;
     if (d.alarm || d.zone === 'red') {
       if (strain > d.target.high) msg = { title: 'Genug für heute', body: `Strain ${de1(strain)} – an einem roten Tag ist jetzt Erholung dran.` };
     } else if (strain < d.target.low) {
-      msg = { title: `Noch ${coach.remaining.z2} Min. bis zu deinem Ziel 🏃`, body: `Strain bisher ${de1(strain)} von ${round(d.target.low)}–${round(d.target.high)}. ${coach.remaining.text}` };
+      const z2 = coach.remaining.z2;
+      msg = late
+        ? { title: `Heute fehlen noch ${z2} Min. bis zu deinem Ziel 🏃`, body: `Strain bisher ${de1(strain)} von ${round(d.target.low)}–${round(d.target.high)}. ${coach.remaining.text} Klappt es heute nicht mehr, ist das okay – morgen geht es weiter.` }
+        : { title: `Noch ${z2} Min. bis zu deinem Ziel 🏃`, body: `Strain bisher ${de1(strain)} von ${round(d.target.low)}–${round(d.target.high)}. ${coach.remaining.text}` };
     } else if (strain <= d.target.high) {
       msg = { title: 'Ziel-Strain erreicht 💪', body: `${de1(strain)} – perfekt im Zielbereich. Ab jetzt locker bleiben.` };
     }
     if (msg) out.push({ kind: 'afternoon', ...msg, tag: 'afternoon' });
+    // Roter Tag, Strain noch im Rahmen: bis 17 Uhr offen lassen – „Genug für heute“ kann noch kommen
+    else if (late || !(d.alarm || d.zone === 'red')) checked.push('afternoon');
+  } else if (due('afternoon')) {
+    // Ohne Nacht kein Ziel: nichts zu sagen – erledigt, sonst fragte jeder Lauf bis 18:30 erneut Garmin
+    checked.push('afternoon');
   }
 
   // Freitag: Intensitätsminuten der Woche · Sonntag: Wochenbericht
-  if (want('weekly') && inWin(now.minutes, [15 * 60, 21 * 60]) && sent.weekly !== now.date) {
+  if (due('weekly') && (now.weekday === 5 || now.weekday === 0)) {
+    let msg = null;
     if (now.weekday === 5) {
       const im = weekIntensity(model);
-      if (im < 150) out.push({ kind: 'weekly', title: `Noch ${150 - im} Intensitätsminuten diese Woche`, body: `Bisher ${im} von 150. Am Wochenende z. B. ${Math.ceil((150 - im) / 2 / 5) * 5} Min. zügig Radfahren oder Joggen (zählt doppelt).`, tag: 'weekly' });
-    } else if (now.weekday === 0) {
+      if (im < 150) msg = { title: `Noch ${150 - im} Intensitätsminuten diese Woche`, body: `Bisher ${im} von 150. Am Wochenende z. B. ${Math.ceil((150 - im) / 2 / 5) * 5} Min. zügig Radfahren oder Joggen (zählt doppelt).` };
+    } else {
       const w = E.weeklyAssessment(model, i);
-      if (w.current.recovery != null) out.push({ kind: 'weekly', title: `Deine Woche: ${w.verdict.label}`, body: `Ø Recovery ${round(w.current.recovery)} % · ${w.current.green} grüne Tage. ${w.verdict.text}`, tag: 'weekly' });
+      if (w.current.recovery != null) msg = { title: `Deine Woche: ${w.verdict.label}`, body: `Ø Recovery ${round(w.current.recovery)} % · ${w.current.green} grüne Tage. ${w.verdict.text}` };
     }
+    if (msg) out.push({ kind: 'weekly', ...msg, tag: 'weekly' });
+    else checked.push('weekly');
   }
 
-  // Abendbericht: Bilanz des Tages und die Nacht
-  const evening = want('evening') && inWin(now.minutes, WINDOWS.report) && sent.evening !== now.date && d.recovery != null;
+  // Abendbericht: Bilanz des Tages und die Nacht (ohne Nacht heute gibt es nichts zu berichten)
+  const evening = due('evening') && d.recovery != null;
   if (evening) out.push({ kind: 'evening', ...eveningReport(model, i), tag: 'evening', url: `${site}?tab=heute` });
+  else if (due('evening')) checked.push('evening');
 
-  // Früher Abend: Schritte (im Abendbericht stehen sie ohnehin)
-  if (!evening && want('steps') && inWin(now.minutes, WINDOWS.steps) && sent.steps !== now.date && steps != null) {
-    if (steps < goal) {
+  // Früher Abend: Schritte (im Abendbericht stehen sie ohnehin – dann erledigt)
+  if (due('steps') && steps != null) {
+    if (evening) checked.push('steps');
+    else if (steps < goal) {
       const left = goal - steps;
       out.push({ kind: 'steps', title: `Noch ${n0(left)} Schritte bis zu deinem Ziel 👟`, body: `${n0(steps)} von ${n0(goal)} – das sind ca. ${Math.max(5, Math.round(left / 100 / 5) * 5)} Min. Spazieren.`, tag: 'steps' });
     } else {
@@ -292,12 +463,47 @@ export function dueMessages(model, now, sent = {}, prefs = {}) {
     }
   }
 
-  // Schlafenszeit
-  if (want('bedtime') && sent.bedtime !== now.date && bedtimeWindow(model, now)) {
+  // Schlafenszeit (kommt im selben Lauf der Abendbericht, steht sie dort schon – dann erledigt)
+  if (want('bedtime') && sent?.bedtime !== now.date && bedtimeWindow(model, now)) {
     const plan = E.bedtimePlan(model, i);
-    out.push({ kind: 'bedtime', title: 'Zeit runterzufahren 🌙', body: `Ins Bett um ${E.fmtClock(plan.options[0].bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf (spätestens ${E.fmtClock(plan.options[1].bed)}).`, tag: 'bedtime' });
+    if (evening) checked.push('bedtime');
+    // until: nach der Schlafenszeit ist die Erinnerung veraltet (Lebensdauer beim Push-Dienst)
+    else out.push({ kind: 'bedtime', title: 'Zeit runterzufahren 🌙', body: `Ins Bett um ${E.fmtClock(plan.options[0].bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf (spätestens ${E.fmtClock(plan.options[1].bed)}).`, tag: 'bedtime', until: 1440 + plan.options[0].bed + 15 });
   }
-  return out;
+  return { messages: out, checked };
+}
+
+/** Welche Nachrichten jetzt fällig sind (ohne Bündeln). */
+export function dueMessages(model, now, sent = {}, prefs = {}, opts = {}) {
+  return evaluate(model, now, sent, prefs, opts).messages;
+}
+
+// Reihenfolge im Bündel: die Kurzfassung des Morgens hängt hinter dem Mittags-Hinweis
+const ORDER = { morning: 0, midday: 1, afternoon: 3, weekly: 4, steps: 5, evening: 6, bedtime: 7 };
+const rank = (m) => (m.kind === 'morning' && m.short ? 2 : (ORDER[m.kind] ?? 9));
+// Ende der Gültigkeit (Minuten Ortszeit): eigenes „until“, sonst das Ende des Fensters der Art
+const endOf = (m) => (E.isNum(m?.until) ? m.until : WINDOWS[m?.kind]?.[1] ?? null);
+
+/** Mehrere fällige Nachrichten eines Laufs als eine: Titel der wichtigsten, darunter die übrigen. */
+export function bundle(msgs) {
+  const list = [...(msgs || [])].sort((a, b) => rank(a) - rank(b));
+  if (list.length <= 1) return list[0] || null;
+  const [head, ...rest] = list;
+  return {
+    kind: 'bundle',
+    kinds: list.map((m) => m.kind),
+    title: head.title,
+    body: [head.body, ...rest.map((m) => [m.title, m.body].filter(Boolean).join('\n'))].filter(Boolean).join('\n\n'),
+    tag: head.tag,
+    until: Math.max(...list.map((m) => endOf(m) ?? 0)),
+    ...(list.find((m) => m.url) ? { url: list.find((m) => m.url).url } : {}),
+  };
+}
+
+/** Wie lange der Push-Dienst eine Nachricht aufheben darf: bis zum Ende ihres Fensters (30 Min. bis 6 Std.). */
+export function ttlFor(msg, now) {
+  const end = endOf(msg) ?? now.minutes + 360;
+  return Math.max(30 * 60, Math.min(6 * 3600, (end - now.minutes) * 60));
 }
 
 /** Bestätigung, wenn der iPhone-Kurzbefehl neue Walking-Pad-Schritte geschickt hat. */
@@ -543,8 +749,9 @@ function setOutput(key, value) {
 }
 
 async function plan(cacheDir, pass) {
-  if (process.env.GITHUB_EVENT_NAME !== 'schedule') {
+  if (!isPlanned(process.env.GITHUB_EVENT_NAME, eventInputs())) {
     setOutput('sync', 'true');
+    setOutput('watch', 'false');
     log('Lauf: von der App oder von Hand gestartet.');
     return;
   }
@@ -563,8 +770,9 @@ async function plan(cacheDir, pass) {
   }
   const decision = planRun({ now: localNow(), state: state && { ...state, prefs: prefsFor(store?.data, state) }, model });
   setOutput('sync', decision.sync ? 'true' : 'false');
+  setOutput('watch', decision.watch ? 'true' : 'false');
   // Ohne Grund: der verrät im öffentlichen Log, welche Nachricht fällig ist
-  log(`Geplanter Lauf: ${decision.sync ? 'Garmin abfragen' : 'nichts zu tun'}.`);
+  log(`Geplanter Lauf: ${decision.sync ? 'Garmin abfragen' : decision.watch ? 'Morgenwache starten' : 'nichts zu tun'}.`);
 }
 
 const TEST_MSG = { kind: 'test', title: 'Puls ✓', body: 'Benachrichtigungen sind aktiv: morgens dein Morgenbericht, tagsüber Bewegung und Training, abends dein Abendbericht und die Schlaf-Erinnerung.', tag: 'test' };
@@ -597,9 +805,9 @@ async function send(cacheDir, pass) {
 
   // Ins Log nur die Anzahl, nie die Art (sonst sieht man z. B., ob mittags Stress oder Bewegung kam)
   let sentCount = 0;
-  const push = async (msg) => {
+  const push = async (msg, ttl = 6 * 3600) => {
     try {
-      await webpush.sendNotification(state.subscription, JSON.stringify({ url: site, ...msg }), { TTL: 6 * 3600, urgency: 'normal' });
+      await webpush.sendNotification(state.subscription, JSON.stringify({ url: site, ...msg }), { TTL: ttl, urgency: 'normal' });
       sentCount++;
       return true;
     } catch (err) {
@@ -662,10 +870,10 @@ async function send(cacheDir, pass) {
     const now = localNow();
     const last = model && !model.empty ? model.days[model.days.length - 1] : null;
     if (last && last.date === now.date && last.recovery != null) state.morningDone = now.date;
-    // Von der Morgenwache gestartet zählt wie geplant: dann gibt es die Morgen-Benachrichtigung.
+    // send: senden · quiet: App ist offen, nur abhaken · off: Code-Push, gar nichts (siehe notifyMode)
+    const mode = notifyMode(process.env.GITHUB_EVENT_NAME, inputs);
     const fromWatch = inputs.source === 'wache';
-    const scheduled = process.env.GITHUB_EVENT_NAME === 'schedule' || fromWatch;
-    const watch = !fromWatch && !walkRun && process.env.GITHUB_EVENT_NAME !== 'push' && needsNightWatch(model, now);
+    const watch = !fromWatch && !walkRun && mode !== 'off' && needsNightWatch(model, now);
     setOutput('wait_night', watch ? 'true' : 'false');
     if (watch) log('Morgen: Nacht noch nicht bei Garmin – die Morgenwache übernimmt.');
     if (walkRun) {
@@ -684,10 +892,18 @@ async function send(cacheDir, pass) {
         log(`Widget-Datei nicht geschrieben (${err?.name || 'Fehler'}).`);
       }
     }
-    for (const msg of walkRun ? [] : dueMessages(model, now, state.sent, prefs)) {
-      // Wer die App gerade geöffnet hat, sieht alles schon – dann nur als erledigt merken.
-      const ok = state.subscription && scheduled ? await push(msg) : true;
-      if (ok) state.sent[msg.kind] = now.date;
+    if (!walkRun && mode !== 'off') {
+      const { messages, checked } = evaluate(model, now, state.sent, prefs, { hints: state.midHints });
+      // Mehrere fällige Nachrichten gehen als eine raus. Wer die App gerade offen hat, sieht alles schon:
+      // dann nur als erledigt merken.
+      let ok = true;
+      if (messages.length && mode === 'send' && state.subscription) {
+        const msg = bundle(messages);
+        ok = await push(msg, ttlFor(msg, now));
+        if (ok && messages.some((x) => x.kind === 'midday')) state.midHints = [...recentHints(state.midHints, now.date), now.date];
+      }
+      if (ok) for (const x of messages) state.sent[x.kind] = now.date;
+      for (const kind of checked) state.sent[kind] = now.date;
     }
   } catch (err) {
     log(`Benachrichtigungen: Daten nicht auswertbar (${err?.message || err}).`);

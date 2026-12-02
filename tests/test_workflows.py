@@ -281,3 +281,34 @@ def test_dispatch_eingaben_bleiben_bei_hoechstens_zehn():
     wf = load(WORKFLOW_DIR / "sync.yml")
     on = wf.get("on") or wf.get(True)
     assert len(on["workflow_dispatch"]["inputs"]) <= 10
+
+
+def test_geplanter_lauf_startet_morgens_die_wache_statt_eines_abrufs():
+    """P07: Der Planer entscheidet ab 04:00 (wie die Wache) – fehlt die Nacht, startet er die Morgenwache."""
+    wf = load(WORKFLOW_DIR / "sync.yml")
+    on = wf.get("on") or wf.get(True)
+    plan = wf["jobs"]["plan"]
+    # Zeitplan und Kurzbefehl (source=plan) gehen durch den Planer, die App nicht
+    assert "github.event_name == 'schedule'" in plan["if"] and "inputs.source == 'plan'" in plan["if"]
+    cond = wf["jobs"]["sync"]["if"]
+    assert "inputs.source != 'plan'" in cond and "needs.plan.outputs.sync == 'true'" in cond
+    named = {str(s.get("name")): s for s in plan["steps"]}
+    start = named["Morgenwache starten"]
+    assert start["if"] == "steps.plan.outputs.watch == 'true'" and start.get("continue-on-error") is True
+    assert "gh workflow run wache.yml" in start["run"] and "gh run list" in start["run"]  # keine zweite Wache
+    order = [str(s.get("name")) for s in plan["steps"]]
+    assert order.index("Planen") < order.index("Morgenwache starten")
+    # Der Zeitplan deckt 04:08 Ortszeit im Winter (03:08 UTC) und im Sommer (02:08 UTC) ab
+    crons = [c["cron"] for c in on["schedule"]]
+    hours = set()
+    for c in crons:
+        minute, hour = c.split()[:2]
+        assert not re.fullmatch(r"0+", minute), f"volle Stunde: {c}"
+        for part in hour.split(","):
+            a, _, b = part.partition("-")
+            hours.update(range(int(a), int(b or a) + 1))
+    assert {2, 3} <= hours
+    # tagsüber und abends lückenlos (Nachholen braucht Läufe in jedem Fenster)
+    assert set(range(10, 24)) <= hours
+    # source bleibt das Feld für App, Wache, Verlauf und Kurzbefehl – keine neue Eingabe
+    assert "plan" in on["workflow_dispatch"]["inputs"]["source"]["description"]
