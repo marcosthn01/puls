@@ -13,7 +13,7 @@
 //   bedtime   – kurz vor der empfohlenen Schlafenszeit
 //   pad       – nach dem Walking-Pad (vom iPhone-Kurzbefehl): Schritte heute
 // Schlüssel, Abo und Versandstatus liegen verschlüsselt im Zwischenspeicher (push.enc.json).
-// Im Log stehen keine Gesundheitswerte.
+// Im Log stehen keine Gesundheitswerte, Daten oder Nachrichten-Arten – nur Anzahlen.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -440,7 +440,8 @@ async function plan(cacheDir, pass) {
   }
   const decision = planRun({ now: localNow(), state, model });
   setOutput('sync', decision.sync ? 'true' : 'false');
-  log(`Geplanter Lauf: ${decision.sync ? 'Garmin abfragen' : 'nichts zu tun'} (${decision.reason}).`);
+  // Ohne Grund: der verrät im öffentlichen Log, welche Nachricht fällig ist
+  log(`Geplanter Lauf: ${decision.sync ? 'Garmin abfragen' : 'nichts zu tun'}.`);
 }
 
 async function send(cacheDir, pass) {
@@ -455,10 +456,12 @@ async function send(cacheDir, pass) {
   fs.writeFileSync(path.join(cacheDir, 'push-public.json'), JSON.stringify({ publicKey: state.vapid.publicKey }));
   webpush.setVapidDetails(site, state.vapid.publicKey, state.vapid.privateKey);
 
+  // Ins Log nur die Anzahl, nie die Art (sonst sieht man z. B., ob mittags Stress oder Bewegung kam)
+  let sentCount = 0;
   const push = async (msg) => {
     try {
       await webpush.sendNotification(state.subscription, JSON.stringify({ url: site, ...msg }), { TTL: 6 * 3600, urgency: 'normal' });
-      log(`Benachrichtigung gesendet: ${msg.kind}.`);
+      sentCount++;
       return true;
     } catch (err) {
       if (err?.statusCode === 404 || err?.statusCode === 410) {
@@ -530,6 +533,7 @@ async function send(cacheDir, pass) {
     log(`Benachrichtigungen: Daten nicht auswertbar (${err?.message || err}).`);
   }
 
+  log(`${sentCount} Nachricht(en) gesendet.`);
   fs.writeFileSync(path.join(cacheDir, 'push.enc.json'), JSON.stringify(await seal(state, pass)));
 }
 

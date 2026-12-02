@@ -120,7 +120,11 @@ Venu 4S ──► Garmin-Connect-App ──► Garmin-Cloud
 - Kein Server und keine Kosten: alles läuft kostenlos über GitHub.
 - Deine Gesundheitsdaten liegen nur **verschlüsselt** im Netz. Entschlüsselt werden sie nur auf
   deinem iPhone, mit deinem Daten-Passwort.
-- Garmin-Login und Daten-Passwort liegen als GitHub-Secrets im Repo. Im Log stehen nur Anzahlen.
+- Garmin-Login und Daten-Passwort liegen als GitHub-Secrets im Repo. Im Log stehen nur Anzahlen und
+  OK/Fehler – keine Werte, Daten, Zonen, Sportarten oder Arten von Benachrichtigungen.
+- Bei einem öffentlichen Repo sieht aber jeder, **wann** die Läufe starten und wie lange sie dauern.
+  Daraus lässt sich ungefähr ablesen, wann du die App öffnest und wann morgens deine Nacht bei Garmin
+  ankommt (also grob deine Aufwachzeit).
 
 ## Einrichtung (ca. 15 Minuten, geht komplett am iPhone)
 
@@ -285,10 +289,10 @@ sync/         Garmin-Abruf (Python 3.12+)
   garmin_data.py  Garmin-Antworten → kompaktes Tagesformat
   crypto_box.py   AES-256-GCM + PBKDF2
   notify.mjs      Benachrichtigungen (Web Push)
+  package.json, package-lock.json   web-push mit fest gepinnten Unterpaketen (npm ci ohne Secrets)
   walkpad.py      Walking-Pad-Schritte vom iPhone-Kurzbefehl (ohne Doppelzählung)
 tests/        pytest (Sync), node --test (Auswertung, Coach, Benachrichtigungen), live_check.mjs
 .github/workflows/sync.yml   Zeitplan, Sync, Benachrichtigungen, Veröffentlichung
-.github/workflows/passwort.yml   prüft ein Daten-Passwort per Fingerabdruck (verrät es nicht)
 .github/workflows/check.yml  Selbsttest der echten App
 ```
 
@@ -296,7 +300,7 @@ Lokal ausprobieren:
 
 ```bash
 cd app && python3 -m http.server 8000   # http://localhost:8000 → „Demo-Daten ansehen“
-pip install -r sync/requirements.txt pytest && python -m pytest tests
+pip install -r sync/requirements.txt pytest pyyaml && python -m pytest tests
 node --test tests/*.test.mjs
 ```
 

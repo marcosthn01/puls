@@ -98,3 +98,36 @@ def test_ohne_fenster_nichts_zu_tun(monkeypatch, tmp_path, capsys):
     assert wache.main(["--cache", str(tmp_path)]) == 0
     assert "found=false" in out.read_text() and "again=false" in out.read_text()
     assert "nichts zu tun" in capsys.readouterr().out
+
+
+def test_log_nur_fertig_oder_abgebrochen(capsys):
+    # Keine einzelnen Prüfungen im öffentlichen Log: Anzahl und Uhrzeit würden die Aufwachzeit verraten
+    clock = Clock(6, 30)
+    answers = iter([False, False, True])
+    assert wache.watch(lambda: next(answers), clock.now, clock.sleep, clock.elapsed, interval=180) == "found"
+    out = capsys.readouterr().out
+    assert out.splitlines() == ["Wache fertig – der Abruf startet."]
+    assert "Prüfung" not in out and not any(ch.isdigit() for ch in out)
+
+    clock = Clock(12, 20)
+    assert wache.watch(lambda: False, clock.now, clock.sleep, clock.elapsed, interval=180) == "window"
+    assert capsys.readouterr().out.splitlines() == ["Wache abgebrochen – Morgen-Fenster vorbei."]
+
+    clock = Clock(4)
+    assert wache.watch(lambda: False, clock.now, clock.sleep, clock.elapsed, interval=180, budget=600) == "budget"
+    assert capsys.readouterr().out.splitlines() == ["Wache abgebrochen – eine neue Wache übernimmt."]
+
+
+def test_garmin_fehler_nur_einmal_am_ende_ohne_nummer(capsys):
+    clock = Clock(7)
+    calls = {"n": 0}
+
+    def check():
+        calls["n"] += 1
+        if calls["n"] <= 3:
+            raise ConnectionError("weg")
+        return True
+
+    assert wache.watch(check, clock.now, clock.sleep, clock.elapsed) == "found"
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == ["Garmin hat zwischendurch nicht geantwortet (ConnectionError).", "Wache fertig – der Abruf startet."]

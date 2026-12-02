@@ -529,7 +529,7 @@ def run(
     backfill = int(env.get("BACKFILL_DAYS") or 90)
     full = truthy(inputs.get("full_refresh"))
     days = dates_to_fetch(store, today, backfill, full)
-    log(f"Hole {len(days)} Tag(e): {days[0]} bis {days[-1]}.")
+    log(f"Hole {len(days)} Tag(e).")  # ohne Datum: das Log ist öffentlich
 
     fetch = Fetcher(api, garmin_module, pause=pause)
     status = "ok"
@@ -576,6 +576,7 @@ def run(
             log("Verlauf: Garmin bremst – geht beim nächsten Mal weiter, wo es aufgehört hat.")
             status = "partial"
         h = store.get("history") or {}
+        loaded = len(done_days)  # nur echt geladene Tage zählen (die Stichprobe unten zählt nicht mit)
         # „Anfang“ erreicht? Einmal weiter zurück nachsehen, ob vor einer Lücke noch ältere Daten liegen
         if h.get("done") and not h.get("probed") and status == "ok":
             try:
@@ -583,15 +584,15 @@ def run(
                 h["probed"] = True
                 if older:
                     h.update({"done": False, "empty": 0, "next": (older + dt.timedelta(days=1)).isoformat()})
-                    log(f"Verlauf: vor einer Lücke gibt es ältere Daten (um {older.isoformat()}) – es geht dort weiter.")
+                    log("Verlauf: vor einer Lücke gibt es ältere Daten – es geht dort weiter.")
                     done_days = done_days or [older]
                 store["history"] = h
             except garmin_module.GarminConnectTooManyRequestsError:
                 status = "partial"
         if h.get("done"):
-            log(f"Verlauf vollständig: deine Daten reichen zurück bis {h.get('first') or '–'} (davor bis {PROBE_DAYS} Tage stichprobenartig geprüft).")
-        elif done_days:
-            log(f"Verlauf: ältere Tage bis {h.get('next')} geladen – es geht weiter.")
+            log(f"Verlauf vollständig (davor bis {PROBE_DAYS} Tage stichprobenartig geprüft).")
+        elif loaded:
+            log(f"Verlauf: {loaded} ältere Tag(e) geladen – es geht weiter.")
         set_output("history_more", "true" if not h.get("done") and status == "ok" and done_days else "false")
 
     save_tokens(api, cache_dir, passphrase)

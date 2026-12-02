@@ -1,6 +1,11 @@
 // Tests für Zeitplan-Entscheidung und Benachrichtigungen (ohne Versand)
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
@@ -211,4 +216,47 @@ test('Abendbericht: Lauf wird zur passenden Zeit geplant', () => {
   const st = { subscription: { endpoint: 'https://x' }, sent: {}, morningDone: today };
   assert.equal(planRun({ now: at(20, 47), state: st, model }).sync, true);
   assert.equal(planRun({ now: at(20, 47), state: { ...st, sent: { evening: today, steps: today, bedtime: today } }, model }).sync, false);
+});
+
+// --- Log im öffentlichen Actions-Lauf: nie die Art einer Nachricht oder den Grund eines Laufs ---
+
+const NOTIFY = fileURLToPath(new URL('../sync/notify.mjs', import.meta.url));
+const KIND_WORDS = /\b(test|morning|evening|midday|afternoon|weekly|steps|bedtime|pad)\b|Mittag|Abendbericht|Stress|Bewegung|Schlafenszeit|Schritte|\(/;
+
+// Startet notify.mjs wie in GitHub Actions, aber mit einer web-push-Attrappe (Versand klappt immer, ohne Netz)
+function runNotify(cmd, env = {}, inputs = null) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'puls-notify-'));
+  const stub = pathToFileURL(path.join(dir, 'web-push.mjs')).href;
+  fs.writeFileSync(path.join(dir, 'web-push.mjs'), "export default { generateVAPIDKeys: () => ({ publicKey: 'pk', privateKey: 'sk' }), setVapidDetails() {}, async sendNotification() { return { statusCode: 201 }; } };\n");
+  fs.writeFileSync(path.join(dir, 'hooks.mjs'), `export async function resolve(s, c, next) { return s === 'web-push' ? { url: ${JSON.stringify(stub)}, shortCircuit: true } : next(s, c); }\n`);
+  fs.writeFileSync(path.join(dir, 'register.mjs'), "import { register } from 'node:module';\nregister('./hooks.mjs', import.meta.url);\n");
+  const extra = {};
+  if (inputs) {
+    fs.writeFileSync(path.join(dir, 'event.json'), JSON.stringify({ inputs }));
+    extra.GITHUB_EVENT_PATH = path.join(dir, 'event.json');
+  }
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(path.join(dir, 'register.mjs')).href, NOTIFY, cmd, path.join(dir, 'cache')], {
+    env: { PATH: process.env.PATH, PULS_TIMEZONE: 'Europe/Berlin', GITHUB_OUTPUT: path.join(dir, 'out.txt'), ...extra, ...env },
+    encoding: 'utf8',
+  });
+  const out = { stdout: r.stdout, stderr: r.stderr, status: r.status, output: fs.existsSync(path.join(dir, 'out.txt')) ? fs.readFileSync(path.join(dir, 'out.txt'), 'utf8') : '' };
+  fs.rmSync(dir, { recursive: true, force: true });
+  return out;
+}
+
+test('Log: geplanter Lauf ohne Grund (der verriete die fällige Nachricht)', () => {
+  const r = runNotify('plan', { GITHUB_EVENT_NAME: 'schedule' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Geplanter Lauf: (Garmin abfragen|nichts zu tun)\.\n$/);
+  assert.match(r.output, /^sync=(true|false)\n$/);
+});
+
+test('Log: gesendete Nachrichten nur als Anzahl, ohne Art', () => {
+  const sub = { subscription: { endpoint: 'https://push.example/abc', keys: { p256dh: 'x', auth: 'y' } } };
+  const r = runNotify('send', { GITHUB_EVENT_NAME: 'workflow_dispatch', DATA_PASSPHRASE: 'ein-langes-test-passwort' }, { push_subscription: JSON.stringify(sub) });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.ok(lines.includes('Benachrichtigungen: Abo gespeichert.'), r.stdout);
+  assert.equal(lines.at(-1), '1 Nachricht(en) gesendet.'); // die Test-Nachricht nach dem Einrichten
+  for (const line of lines.filter((l) => !l.startsWith('Morgen: Nacht noch nicht'))) assert.doesNotMatch(line.replace('Nachricht(en)', ''), KIND_WORDS, line);
 });

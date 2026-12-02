@@ -1,0 +1,9 @@
+{
+  "name": "puls-sync",
+  "private": true,
+  "type": "module",
+  "description": "Node-Pakete für die Benachrichtigungen (notify.mjs). Installieren nur mit: npm ci --ignore-scripts",
+  "dependencies": {
+    "web-push": "3.6.7"
+  }
+}

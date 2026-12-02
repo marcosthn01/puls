@@ -1,11 +1,24 @@
 // Selbsttest gegen die echte, veröffentlichte App (läuft in .github/workflows/check.yml).
 // Entsperrt die App mit DATA_PASSPHRASE, klickt alle Bereiche und Tage durch und meldet Fehler.
-// Ins Log kommen nur Anzahlen und Fehlermeldungen – keine Gesundheitswerte.
+// Ins Log kommen nur OK/Fehler und Anzahlen – keine Werte, Daten, Zonen, Sportarten oder Infekt-Angaben
+// (das Log ist bei einem öffentlichen Repo für alle lesbar).
 import { chromium } from 'playwright';
 
 const url = process.env.SITE_URL;
 const pass = process.env.DATA_PASSPHRASE;
 const errors = [];
+
+// Zusammenfassung fürs Log: nur Version, Ansicht, Status und Anzahlen
+// (keine Zonen-Verteilung, keine Sportarten, kein Trainingsplan, keine Infekt-Tage, kein Zeitpunkt)
+function summaryLine(s) {
+  if (!s) return 'Zusammenfassung: keine (App nicht geladen).';
+  const st = s.status || {};
+  const parts = [`Version ${s.version}`, `Ansicht ${s.view}`, `Anmeldung ${st.auth || '–'}`, `Abruf ${st.sync || '–'}`, `${s.days || 0} Tage`];
+  const counts = { Schlaf: s.sleep, Schlafphasen: s.levels, HRV: s.hrv, Ruhepuls: s.rhr, 'Puls-Verlauf': s.series, 'Stress-Verlauf': s.stressSeries, Recovery: s.recovery, Aktivitäten: s.acts };
+  for (const [k, v] of Object.entries(counts)) if (Number.isFinite(v)) parts.push(`${k} ${v}`);
+  if (Number.isFinite(s.coachContextChars)) parts.push(`Coach-Kontext ${s.coachContextChars} Zeichen`);
+  return `Zusammenfassung: ${parts.join(', ')}.`;
+}
 
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
@@ -24,7 +37,7 @@ if (await page.$('#pass')) {
 await page.waitForTimeout(3000);
 await page.evaluate(() => window.__puls?.skipOnboarding?.());
 const summary = await page.evaluate(() => window.__puls?.summary());
-console.log('Zusammenfassung:', JSON.stringify(summary));
+console.log(summaryLine(summary));
 
 if (summary?.view === 'main') {
   if (!(summary.illnessDays > 0)) errors.push('Infekt-Modell rechnet nicht (keine Tage mit Wahrscheinlichkeit).');
@@ -80,11 +93,10 @@ if (summary?.view === 'main') {
     await page.click('.illq [data-act=ill-skip]');
     await page.waitForTimeout(400);
     const after = await page.evaluate(() => document.querySelector('.illq [data-act=ill-skip]')?.dataset.date || null);
-    console.log('Rückfrage: ' + (after === askDate ? 'Knopf reagiert nicht' : 'Antwort angenommen'));
     if (after === askDate) errors.push('Rückfrage „Puls lernt dich kennen“: Knopf reagiert nicht.');
-  } else {
-    console.log('Rückfrage: gerade keine offen');
   }
+  // Ob gerade eine Rückfrage offen ist, bleibt aus dem Log (verrät einen möglichen Infekt)
+  console.log('Rückfrage: OK');
   const cta = await page.$('[data-act=journal]');
   if (cta) {
     await cta.click();
@@ -103,7 +115,7 @@ if (summary?.view === 'main') {
 
 await browser.close();
 
-// Trainingskalender unter dem geheimen Link: erreichbar? Nur Anzahlen ins Log.
+// Trainingskalender unter dem geheimen Link: erreichbar? Nur die Anzahl ins Log (keine Sportarten).
 {
   const { createHmac } = await import('node:crypto');
   const token = createHmac('sha256', pass).update('puls-kalender-v1').digest('hex').slice(0, 24);
@@ -113,12 +125,12 @@ await browser.close();
   } else {
     const ics = await res.text();
     const n = (re) => (ics.match(re) || []).length;
-    console.log(`Trainingskalender: ${n(/BEGIN:VEVENT/g)} Einträge (Push ${n(/SUMMARY:Push/g)}, Pull ${n(/SUMMARY:Pull/g)}, Gym ohne Split ${n(/SUMMARY:Gym/g)}, Cardio ${n(/SUMMARY:Cardio/g)}).`);
+    console.log(`Trainingskalender: OK, ${n(/BEGIN:VEVENT/g)} Einträge.`);
     if (!ics.startsWith('BEGIN:VCALENDAR')) errors.push('Trainingskalender: Datei ist kein Kalender.');
   }
 }
 
-// Widget-Datei: erreichbar und mit dem Widget-Schlüssel lesbar? Nur Stand und Feldnamen ins Log.
+// Widget-Datei: erreichbar und mit dem Widget-Schlüssel lesbar? Nur OK/Fehler ins Log (kein Datum, keine Felder).
 {
   const { createHmac } = await import('node:crypto');
   const { openWidgetBox } = await import('../app/widget.js');
@@ -129,7 +141,8 @@ await browser.close();
   } else {
     try {
       const w = openWidgetBox(await res.json(), createHmac('sha256', pass).update('puls-widget-key-v1').digest('hex'));
-      console.log(`Widget: lesbar, Stand ${w.date}, Felder ${Object.keys(w).filter((k) => w[k] != null).join(', ')}.`);
+      if (!w?.date) errors.push('Widget-Datei ohne Stand.');
+      else console.log('Widget: OK, lesbar.');
     } catch (e) {
       errors.push(`Widget-Datei nicht lesbar: ${e.message}`);
     }

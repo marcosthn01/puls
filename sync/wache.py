@@ -31,6 +31,12 @@ END_MIN = 12 * 60 + 30  # bis 12:30 Uhr
 INTERVAL_S = 180
 BUDGET_S = 5 * 3600 + 40 * 60  # GitHub beendet Jobs nach 6 Std. – vorher an eine neue Wache übergeben
 
+END_MESSAGES = {
+    "found": "Wache fertig – der Abruf startet.",
+    "window": "Wache abgebrochen – Morgen-Fenster vorbei.",
+    "budget": "Wache abgebrochen – eine neue Wache übernimmt.",
+}
+
 
 def log(msg: str) -> None:
     print(msg, flush=True)
@@ -58,25 +64,29 @@ def watch(
 
     Ergebnis: ``found`` (Nacht da), ``window`` (Morgen-Fenster vorbei) oder ``budget``
     (Laufzeit fast aufgebraucht – eine neue Wache soll übernehmen).
+
+    Ins Log kommt nur das Ende („fertig“/„abgebrochen“), keine einzelnen Prüfungen: deren Anzahl
+    und Uhrzeit würden im öffentlichen Log verraten, wann du aufgewacht bist.
     """
-    n = 0
+    problems: set[str] = set()
     while True:
         if not in_window(now()):
-            log("Morgen-Fenster vorbei – die Wache endet.")
-            return "window"
+            result = "window"
+            break
         if elapsed() > budget:
-            log("Laufzeit fast aufgebraucht – eine neue Wache übernimmt.")
-            return "budget"
-        n += 1
+            result = "budget"
+            break
         try:
             if check():
-                log(f"Nacht ist da (Prüfung {n}).")
-                return "found"
+                result = "found"
+                break
         except Exception as e:  # Netzwerk, Garmin kurz weg: einfach weiter warten
-            log(f"Prüfung {n}: Garmin antwortet nicht ({type(e).__name__}).")
-        else:
-            log(f"Prüfung {n}: Nacht noch nicht bei Garmin.")
+            problems.add(type(e).__name__)
         sleep(interval)
+    if problems:
+        log(f"Garmin hat zwischendurch nicht geantwortet ({', '.join(sorted(problems))}).")
+    log(END_MESSAGES[result])
+    return result
 
 
 def set_output(key: str, value: str) -> None:

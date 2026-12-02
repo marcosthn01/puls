@@ -13,9 +13,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      # Ohne Secrets und fest gepinnt (playwright hängt nur an playwright-core in derselben Version)
       - name: Browser installieren
         run: |
-          npm install --no-save --no-package-lock playwright
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.65.2
           npx playwright install --with-deps chromium
       - name: App testen
         env:

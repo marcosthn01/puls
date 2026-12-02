@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import sys
 import types
 from pathlib import Path
@@ -447,6 +448,53 @@ def test_history_bridges_a_gap_of_several_weeks(tmp_path, monkeypatch):
     assert store["history"]["first"] == "2026-08-01"
     assert min(store["days"]) == "2026-08-01"
     assert "2026-10-10" not in store["days"]  # in der Lücke nichts gespeichert
+
+
+def test_log_has_no_dates_or_activity_types(tmp_path, monkeypatch, capsys):
+    # Das Log ist öffentlich: kein Datum (Abruf, Verlauf, Lücken), keine Sportart
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "github_output"))
+    mod, _ = fake_module(first_day=dt.date(2026, 8, 1), gap=(dt.date(2026, 9, 25), dt.date(2026, 10, 25)))
+    assert run(tmp_path, mod, GARMIN_EMAIL="a@b.de", GARMIN_PASSWORD="pw") == 0
+    for _ in range(20):
+        assert run(tmp_path, mod, inputs={"history": "30"}, event="workflow_dispatch") == 0
+        if (tmp_path / "github_output").read_text().strip().splitlines()[-1] == "history_more=false":
+            break
+    assert read_store(tmp_path)["history"]["done"] is True
+    lines = [x for x in capsys.readouterr().out.splitlines() if not x.startswith("Import-Schlüssel")]
+    out = "\n".join(lines)
+    assert "Verlauf vollständig" in out and "vor einer Lücke" in out and "ältere Tag(e) geladen" in out
+    assert re.search(r"^Hole \d+ Tag\(e\)\.$", out, re.M)
+    assert not re.search(r"\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.", out), out
+    assert "running" not in out
+
+
+def test_log_counts_only_really_loaded_history_days(tmp_path, monkeypatch, capsys):
+    # Stichprobe beim letzten Mal gebremst: dieser Lauf lädt keinen Tag, findet aber ältere Daten
+    out = tmp_path / "github_output"
+    out.write_text("")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    mod, _ = fake_module(first_day=dt.date(2026, 8, 1), gap=(dt.date(2026, 9, 25), dt.date(2026, 10, 25)))
+    real_probe = puls_sync.probe_older
+    probes = []
+
+    def probe_braked_once(fetch, store, today):
+        probes.append(today)
+        if len(probes) == 1:
+            raise TooMany("bremst")
+        return real_probe(fetch, store, today)
+
+    monkeypatch.setattr(puls_sync, "probe_older", probe_braked_once)
+    assert run(tmp_path, mod, GARMIN_EMAIL="a@b.de", GARMIN_PASSWORD="pw") == 0
+    for _ in range(20):
+        assert run(tmp_path, mod, inputs={"history": "30"}, event="workflow_dispatch") == 0
+        if probes:
+            break
+    assert len(probes) == 1 and read_store(tmp_path)["history"]["done"] is True
+    capsys.readouterr()
+    assert run(tmp_path, mod, inputs={"history": "30"}, event="workflow_dispatch") == 0
+    log = capsys.readouterr().out
+    assert "vor einer Lücke" in log and "ältere Tag(e) geladen" not in log
+    assert out.read_text().strip().splitlines()[-1] == "history_more=true"
 
 
 def test_calendar_import_with_public_key_and_ical(tmp_path, monkeypatch):
