@@ -55,6 +55,19 @@ def test_arten():
     assert kalender.activity_kind({"type": "fitness_equipment", "name": "Push"}) == "gym"
 
 
+def test_arten_ganze_woerter_wie_app():
+    # Bergsteigen ist kein Rad, Treppensteiger kein Gym (wie app/sport.js)
+    assert kalender.activity_kind({"type": "mountaineering"}) == "other"
+    assert kalender.activity_kind({"type": "stair_climbing"}) == "other"
+    assert kalender.activity_kind({"type": "motorcycling"}) == "other"
+    assert kalender.activity_kind({"type": "horseback_riding"}) == "other"
+    assert kalender.activity_kind({"type": "mountain_biking"}) == "bike"
+    assert kalender.activity_kind({"type": "e_bike_fitness"}) == "bike"
+    assert kalender.activity_kind({"type": "trail_running"}) == "run"
+    assert kalender.activity_kind({"type": "indoor_climbing"}) == "gym"
+    assert kalender.activity_kind({"type": "functional_strength_training"}) == "gym"
+
+
 def test_push_pull_im_wechsel_ab_einer_markierung():
     s = store()
     splits = kalender.effective_splits(s, s["labels"])

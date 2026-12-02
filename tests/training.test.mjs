@@ -106,3 +106,23 @@ test('Push/Pull wird ab einer Markierung im Wechsel ergänzt – wie im Kalender
   assert.equal(week.days[0].sessions[0].label, 'Push');
   assert.equal(week.prevCount, 3);
 });
+
+test('Schlaf im Grund wird gerundet (479,5 Min. = „8:00“, nicht „7:60“)', () => {
+  const i = model.days.findIndex((d, k) => k > 20 && d.recovery != null && !['rest', 'done', 'none'].includes(T.trainingPlan(model, k).kind));
+  assert.ok(i > 0);
+  const m = { ...model, days: model.days.map((d, k) => (k === i ? { ...d, sleepMin: 479.5 } : d)) };
+  const why = T.trainingPlan(m, i).bullets[0];
+  assert.match(why, /, 8:00 Std\. Schlaf\.$/);
+  assert.doesNotMatch(why, /:60/);
+});
+
+test('Trainings pro Woche: bei wenigen Daten über die vorhandenen Tage gerechnet', () => {
+  const full = T.trainingProfile(E.analyze(makeDemoStore({ now: new Date('2026-12-02T09:00:00'), days: 60 }), {}));
+  const short = T.trainingProfile(E.analyze(makeDemoStore({ now: new Date('2026-12-02T09:00:00'), days: 14 }), {}));
+  // 14 Tage Daten: nicht durch 6 Wochen teilen
+  assert.ok(Math.abs(short.gym.perWeek - full.gym.perWeek) <= 1, `${short.gym.perWeek} vs ${full.gym.perWeek}`);
+  assert.ok(short.gym.perWeek >= 2, String(short.gym.perWeek));
+  // weniger als eine Woche: höchstens wie eine volle Woche, nicht hochgerechnet
+  const tiny = T.trainingProfile(E.analyze(makeDemoStore({ now: new Date('2026-12-02T09:00:00'), days: 4 }), {}));
+  for (const k of ['gym', 'bike']) if (tiny[k]) assert.ok(tiny[k].perWeek <= tiny[k].count, k);
+});

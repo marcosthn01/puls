@@ -624,8 +624,9 @@ export function bedtimePlan(model, i) {
     { key: 'perform', label: 'Gut', pct: 85 },
     { key: 'min', label: 'Minimum', pct: 70 },
   ].map((o) => {
-    const sleepMin = (need.total * o.pct) / 100;
-    return { ...o, sleepMin, bed: wake - sleepMin / eff - 10 };
+    const sleepMin = Math.round((need.total * o.pct) / 100);
+    // ganze Minuten, damit nirgends „22:60“ entsteht
+    return { ...o, sleepMin, bed: Math.round(wake - sleepMin / eff - 10) };
   });
   return { need, wake, wakeSource, eff, weekend, options };
 }
@@ -659,7 +660,8 @@ const HEADLINES = {
   red: 'Erholung hat heute Vorrang.',
 };
 
-export function buildCoach(model, i) {
+/** Trainings-Coach eines Tages. isToday = false: Tag ist vorbei – Ergebnis statt „Noch …“. */
+export function buildCoach(model, i, { isToday = true } = {}) {
   const d = model.days[i];
   const S = model.settings;
   const zones = hrZones(d.rhrRef, S.maxHr);
@@ -691,7 +693,11 @@ export function buildCoach(model, i) {
 
   let remaining = null;
   const current = d.strain ?? 0;
-  if (current < d.target.low) {
+  if (!isToday) {
+    const { low, high } = d.target;
+    const word = current < low ? (low - current <= 1.5 ? 'knapp unter Ziel' : 'unter Ziel') : current > high ? (current - high <= 1.5 ? 'knapp über Ziel' : 'über Ziel') : 'im Ziel';
+    remaining = { done: true, past: true, short: `Ergebnis ${de(current)}`, text: `Ergebnis: ${de(current)} – ${word} ${de(low)}–${de(high)}.` };
+  } else if (current < d.target.low) {
     const delta = trimpFromStrain(d.target.low) - trimpFromStrain(current);
     remaining = {
       z2: minutesFor(delta, 0.65, S.sex),
@@ -969,7 +975,7 @@ export function keyStats(model, i, { partial = false } = {}) {
     ['strain', 'Strain', '', (x) => x.strain, null, 1],
     ['kcal', 'Kalorien', 'kcal', (x) => x.stats?.kcal, null, 0],
     ['steps', 'Schritte', '', (x) => x.stats?.steps, true, 0],
-    ['stress', 'Stress Ø', '', (x) => x.stats?.stress, false, 0],
+    ['stress', 'Stress', '', (x) => x.stats?.stress, false, 0],
   ];
   return rows
     .map(([key, label, unit, f, higherBetter, digits]) => {
@@ -1217,7 +1223,10 @@ export function dayReview(model, i = model.days.length - 1) {
   } else title = `Strain ${d.strain.toFixed(1).replace('.', ',')}`;
   if (d.acts.length) items.push(`${d.acts.length} ${d.acts.length === 1 ? 'Aktivität' : 'Aktivitäten'}, zusammen ${fmtDurLong(d.acts.reduce((t, a) => t + (a.dur || 0) / 60, 0))}`);
   if (isNum(st.steps)) items.push(`${Math.round(st.steps).toLocaleString('de-DE')} Schritte${isNum(st.stepGoal) ? (st.steps >= st.stepGoal ? ' – Ziel geschafft' : ` – ${Math.round(st.stepGoal - st.steps).toLocaleString('de-DE')} unter Ziel`) : ''}`);
-  if (isNum(st.stress)) items.push(`Stress Ø ${st.stress} (${st.stress >= 50 ? 'hoch' : st.stress >= 26 ? 'mittel' : 'niedrig'})`);
+  if (isNum(st.stress)) {
+    const lv = stressLevel(st.stress);
+    items.push(`Stress Ø ${st.stress} (${lv === 'Ruhe' ? lv : lv.toLowerCase()})`);
+  }
   let tonight = null;
   if (i === model.days.length - 1) {
     const plan = bedtimePlan(model, i);
@@ -1246,13 +1255,19 @@ export function stressDays(model, i, n = 7) {
   return model.days.slice(Math.max(0, i - n + 1), i + 1).map((d) => ({ date: d.date, v: isNum(d.stats?.stress) ? d.stats.stress : null }));
 }
 
+/** Stress-Stufe wie auf der Uhr (0–25 Ruhe, 26–50 niedrig, 51–75 mittel, ab 76 hoch) – für Tagesschnitt und Momentwert. */
+export function stressLevel(v) {
+  if (!isNum(v)) return null;
+  const r = Math.round(v);
+  return r >= 76 ? 'Hoch' : r >= 51 ? 'Mittel' : r >= 26 ? 'Niedrig' : 'Ruhe';
+}
+
 /** Aktueller Stress: letzter Messwert der Tageskurve, sonst Tagesschnitt. */
 export function stressNow(d) {
   const s = d.stressSeries;
   const v = s?.length ? s[s.length - 1][1] : isNum(d.stats?.stress) ? d.stats.stress : null;
-  if (v == null) return null;
-  const level = v >= 76 ? 'Hoch' : v >= 51 ? 'Mittel' : v >= 26 ? 'Niedrig' : 'Ruhe';
-  return { value: Math.round(v), level, at: s?.length ? s[s.length - 1][0] : null };
+  if (!isNum(v)) return null;
+  return { value: Math.round(v), level: stressLevel(v), at: s?.length ? s[s.length - 1][0] : null };
 }
 
 // ---------------------------------------------------------------- Stress des Tages
@@ -1411,7 +1426,9 @@ export function healthTrends(model, i = model.days.length - 1) {
   else if (resp?.status === 'watch') flag('beobachten', 'resp', 'Atemfrequenz leicht erhöht', 'Kann ein frühes Infektzeichen sein – auf Symptome achten, Training locker halten.');
 
   const sleepNow = avg(two, (x) => (x.sleepMin != null ? x.sleepMin / 60 : null), 5);
-  const sleepBase = ready ? avg(base, (x) => (x.sleepMin != null ? x.sleepMin / 60 : null), 14) : null;
+  // Schlaf vergleicht 14 Tage – die Basis endet deshalb vor diesen 14 Tagen (keine Überlappung)
+  const sleepBaseDays = days.slice(Math.max(0, i - 67), Math.max(0, i - 13));
+  const sleepBase = ready ? avg(sleepBaseDays, (x) => (x.sleepMin != null ? x.sleepMin / 60 : null), 14) : null;
   item('sleep', 'Schlaf (14 Tage)', 'Std.', sleepNow, sleepBase, { digits: 1, goodUp: true, warnAbs: 0.5, text: 'Erwachsene brauchen 7–9 Std. Dauerhaft unter 6 Std. erhöht Infekt-, Herz- und Stoffwechselrisiken.' });
   if (sleepNow != null && sleepNow < 6) flag('beobachten', 'sleep', 'Zu wenig Schlaf', `Seit 2 Wochen im Schnitt nur ${fmtDur(sleepNow * 60)} Std. – das bremst Erholung, Leistung und Abnehmen.`);
 
@@ -1506,7 +1523,17 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
   }
   if (d.sleep) {
     const s = d.sleep;
-    L(`Letzte Nacht: ${isNum(s.bed) ? `${fmtClock(s.bed)}–${fmtClock(s.wake)}` : ''}, Tief ${fmtN(d.stages.deep)} %, REM ${fmtN(d.stages.rem)} %, Leicht ${fmtN(d.stages.light)} %, Wach ${fmtN(s.awake / 60)} Min., Effizienz ${fmtN(d.eff * 100)} %, Konstanz ${fmtN(d.consistency)} %, Schlafschuld 7 Tage ${fmtDur(d.debt7 || 0)} Std., Garmin-Score ${fmtN(s.score)}.`);
+    // Fehlende Werte weglassen statt „0 %“ oder einer leeren Uhrzeit
+    const night = [
+      isNum(s.bed) && isNum(s.wake) ? `${fmtClock(s.bed)}–${fmtClock(s.wake)}` : null,
+      `Tief ${fmtN(d.stages?.deep)} %, REM ${fmtN(d.stages?.rem)} %, Leicht ${fmtN(d.stages?.light)} %`,
+      isNum(s.awake) ? `Wach ${fmtN(s.awake / 60)} Min.` : null,
+      isNum(d.eff) ? `Effizienz ${fmtN(d.eff * 100)} %` : null,
+      isNum(d.consistency) ? `Konstanz ${fmtN(d.consistency)} %` : null,
+      `Schlafschuld 7 Tage ${fmtDur(d.debt7 || 0)} Std.`,
+      isNum(s.score) ? `Garmin-Score ${fmtN(s.score)}` : null,
+    ].filter(Boolean);
+    L(`Letzte Nacht: ${night.join(', ')}.`);
   }
   const v = vitals(model, i);
   L(`Körper-Check: ${v.items.map((x) => `${x.label} ${x.digits ? fmtN(x.value, 1) : fmtN(x.value)} ${x.unit} (${x.status})`).join(', ')}.`);
@@ -1569,7 +1596,7 @@ export function dayDetails(model, date, journal = {}) {
   const i = model.index[date];
   if (i == null) return { error: `Keine Daten für ${date}. Verfügbar: ${model.days[0].date} bis ${model.days[model.days.length - 1].date}.` };
   const d = model.days[i];
-  const coach = buildCoach(model, i);
+  const coach = buildCoach(model, i, { isToday: i === model.days.length - 1 });
   return {
     date,
     recovery: d.recovery,

@@ -140,7 +140,7 @@ export const TOOLS = [
   },
   {
     name: 'save_morning_check',
-    description: `Speichert den Morgen-Check für einen Tag (welches Verhalten an diesem Tag zutraf), ersetzt bestehende Antworten dieses Tages. Nur aufrufen, wenn der Nutzer ausdrücklich etwas eintragen will. Erlaubte ids: ${E.JOURNAL_QUESTIONS.map((q) => `${q.id} (${q.label})`).join(', ')}.`,
+    description: `Speichert den Morgen-Check für einen Tag (welches Verhalten an diesem Tag zutraf), ersetzt die Ja/Nein-Antworten dieses Tages. Uhrzeiten aus dem Schnell-Log und eigene Fragen des Nutzers bleiben erhalten. Nur aufrufen, wenn der Nutzer ausdrücklich etwas eintragen will. Erlaubte ids: ${E.JOURNAL_QUESTIONS.map((q) => `${q.id} (${q.label})`).join(', ')}.`,
     input_schema: {
       type: 'object',
       properties: {
@@ -204,7 +204,10 @@ export function runTool(name, input, app) {
     case 'save_morning_check': {
       const ids = new Set(E.JOURNAL_QUESTIONS.map((q) => q.id));
       if (!isDate(input.date) || !Array.isArray(input.items) || !input.items.every((x) => ids.has(x))) return { error: 'Ungültige Eingabe' };
+      // Mit dem Tageseintrag zusammenführen: Uhrzeiten (_t) und eigene Fragen (c_…) bleiben
+      const prev = app.journal()?.[input.date] || {};
       const answers = { _done: true };
+      for (const [k, v] of Object.entries(prev)) if (k === '_t' || k.startsWith('c_')) answers[k] = v;
       for (const id of input.items) answers[id] = true;
       app.saveJournal(input.date, answers);
       return { saved: true, date: input.date, items: input.items };
@@ -272,14 +275,35 @@ export function resetChat() {
   store.del(LS_CHAT);
 }
 
+const lastDay = (model) => model.days?.[model.days.length - 1]?.date || null;
+
 function newChat(app) {
   const model = app.model();
   return {
     started: Date.now(),
     dataStamp: model.generated,
+    dataDay: lastDay(model),
     system: `${PERSONA}\n\n<daten>\n${context(app, model)}\n</daten>`,
     messages: [],
   };
+}
+
+/**
+ * Neue Daten seit Chatbeginn als System-Nachricht (der System-Prompt bleibt unverändert):
+ * gleicher Tag → alles bis vor „## Woche“ (heute, Training, Gesundheits-Check, Ernährungsziele);
+ * neuer Tag → der volle Kontext, weil sich auch Woche und 14-Tage-Übersicht geändert haben.
+ * Ergebnis: { content, stamp, day } oder null, wenn nichts Neues da ist.
+ */
+export function dataUpdate(chat, app, model = app.model()) {
+  if (!chat || !model?.generated || model.generated === chat.dataStamp || model.empty) return null;
+  const day = lastDay(model);
+  const before = chat.dataDay || String(chat.dataStamp || '').slice(0, 10);
+  const full = context(app, model);
+  const content =
+    day !== before
+      ? `Neuer Tag – aktueller Datenstand (ersetzt alle bisherigen Werte):\n${full}`
+      : `Neuer Datenstand (ersetzt die Werte für heute):\n${full.split('\n## Woche')[0].trimEnd()}`;
+  return { content, stamp: model.generated, day };
 }
 
 /** Hängt neue Nachrichten an und lässt Claude antworten (inkl. Werkzeug-Schleife). */
@@ -290,13 +314,8 @@ export async function ask(text, app, ui) {
   if (!chat || tooOld || tooLong) chat = newChat(app);
 
   chat.messages.push({ role: 'user', content: text });
-  const model = app.model();
-  let newStamp = null;
-  if (chat.messages.length > 1 && model.generated && model.generated !== chat.dataStamp) {
-    // Neue Daten seit Chatbeginn: als System-Nachricht anhängen (System-Prompt bleibt unverändert).
-    chat.messages.push({ role: 'system', content: `Neuer Datenstand (ersetzt die Werte für heute):\n${context(app, model).split('\n## Gesundheits-Check')[0]}` });
-    newStamp = model.generated;
-  }
+  const upd = chat.messages.length > 1 ? dataUpdate(chat, app) : null;
+  if (upd) chat.messages.push({ role: 'system', content: upd.content });
   saveChat(chat);
   ui.update();
 
@@ -385,7 +404,10 @@ export async function ask(text, app, ui) {
     saveChat(chat);
     if (toolUses.some((t) => ['save_morning_check', 'update_settings', 'update_profile'].includes(t.name))) app.changed();
   }
-  if (newStamp) chat.dataStamp = newStamp;
+  if (upd) {
+    chat.dataStamp = upd.stamp;
+    chat.dataDay = upd.day;
+  }
   saveChat(chat);
   ui.stream(null);
   ui.update();

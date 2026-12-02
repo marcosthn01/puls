@@ -81,3 +81,33 @@ test('Tagesbericht: Schema und Schlüssel', () => {
   assert.ok(k1.includes(model.days[model.days.length - 1].date));
   assert.equal(Coach.cachedReport(), null);
 });
+
+test('Morgen-Check über den Coach behält Uhrzeiten aus dem Schnell-Log und eigene Fragen', () => {
+  const j = { '2026-11-07': { _t: { koffein: ['17:30'], alkohol: ['21:00', '22:00'] }, koffein: true, alkohol: true, c_abc: true, stress: true } };
+  const a = { ...app, journal: () => j, saveJournal: (d, v) => (j[d] = v) };
+  assert.equal(Coach.runTool('save_morning_check', { date: '2026-11-07', items: ['alkohol', 'koffein'] }, a).saved, true);
+  assert.deepEqual(j['2026-11-07'], { _done: true, _t: { koffein: ['17:30'], alkohol: ['21:00', '22:00'] }, c_abc: true, alkohol: true, koffein: true });
+  // neuer Tag ohne Eintrag: wie bisher
+  Coach.runTool('save_morning_check', { date: '2026-11-06', items: [] }, a);
+  assert.deepEqual(j['2026-11-06'], { _done: true });
+});
+
+test('Daten-Update im Chat: gleicher Tag bis vor „## Woche“, neuer Tag mit vollem Kontext', () => {
+  const a = { ...app, profile: () => ({ weight: 80, goal: 'muskeln' }) };
+  const day = model.days[model.days.length - 1].date;
+  assert.equal(Coach.dataUpdate({ dataStamp: model.generated, dataDay: day, messages: [] }, a), null);
+  const same = Coach.dataUpdate({ dataStamp: 'alt', dataDay: day, messages: [] }, a);
+  assert.match(same.content, /^Neuer Datenstand/);
+  assert.match(same.content, /## Heute/);
+  assert.match(same.content, /## Gesundheits-Check|## Ernährung heute/);
+  assert.match(same.content, /## Ernährung heute \(von Puls berechnet/);
+  assert.doesNotMatch(same.content, /## Woche|## Letzte 14 Tage/);
+  assert.equal(same.stamp, model.generated);
+  assert.equal(same.day, day);
+  const next = Coach.dataUpdate({ dataStamp: 'alt', dataDay: E.addDays(day, -1), messages: [] }, a);
+  assert.match(next.content, /^Neuer Tag/);
+  assert.match(next.content, /## Woche/);
+  assert.match(next.content, /## Letzte 14 Tage/);
+  // alter Chat ohne dataDay: Datum aus dem Datenstand
+  assert.match(Coach.dataUpdate({ dataStamp: `${E.addDays(day, -1)}T20:00:00+01:00`, messages: [] }, a).content, /^Neuer Tag/);
+});

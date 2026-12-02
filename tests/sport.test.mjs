@@ -77,3 +77,23 @@ test('Sportart korrigieren: gilt für Auswertung und Plan, Garmins Angabe bleibt
   // echte Kraft-Einheit mit vielen Sätzen ist nicht verdächtig
   assert.equal(S.suspicious({ id: 1, type: 'strength_training', dur: 4193, sets: 43, reps: 300 }), null);
 });
+
+test('Bekannte Sportart direkt, Wörter statt Wortteile: Bergsteigen ist kein Rad, Treppensteiger kein Gym', () => {
+  assert.equal(S.activityKind({ type: 'mountaineering' }), 'other');
+  assert.notEqual(S.activityKind({ type: 'mountaineering', name: 'Zugspitze' }), 'bike');
+  assert.equal(S.activityKind({ type: 'stair_climbing' }), 'other');
+  assert.equal(S.activityKind({ type: 'hiking', name: 'Push' }), 'other');
+  // unbekannte Arten: nur ganze Wörter zählen
+  assert.equal(S.activityKind({ type: 'motorcycling' }), 'other');
+  assert.equal(S.activityKind({ type: 'horseback_riding' }), 'other');
+  assert.equal(S.activityKind({ type: 'mountain_bike_ride' }), 'bike');
+  assert.equal(S.activityKind({ type: 'e_bike_commute' }), 'bike');
+  assert.equal(S.activityKind({ type: 'indoor_track_running' }), 'run');
+  assert.equal(S.activityKind({ type: 'rock_climbing' }), 'gym');
+  assert.equal(S.activityKind({ type: 'weightlifting' }), 'gym');
+  // jede bekannte Garmin-Art landet genau bei ihrer Art
+  for (const [type, [, kind]] of Object.entries(S.SPORTS)) {
+    if (/^(other|fitness_equipment|indoor_cardio|multi_sport)$/.test(type)) continue;
+    assert.equal(S.activityKind({ type, name: 'Gym Push Rad' }), kind, type);
+  }
+});

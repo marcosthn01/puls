@@ -200,3 +200,45 @@ test('Rezept-Schema ist strikt', async () => {
   check(Coach.RECIPE_SCHEMA);
   assert.ok(Coach.FOOD_SCHEMA.required.includes('zu_mahlzeit'));
 });
+
+test('Menge ändern ohne Verlust: 300 → 0 → 300 g und 300 → 1 → 300 g behalten Nährwerte und Mikros', () => {
+  const m = Food.mealFromAnalysis(analysis('Pasta', [item({ name: 'Pasta', gramm: 300, kcal: 450, eiweiss: 15, kohlenhydrate: 90 }), item({ name: 'Salat', gramm: 100, kcal: 50 })], { mikro: { eisen_mg: 3 } }), { date: '2026-12-02', time: '12:00' });
+  // 0 g bzw. leeres Feld wird nicht übernommen
+  assert.equal(Food.scaleItem(m, 0, 0), m);
+  assert.equal(Food.scaleItem(m, 0, NaN), m);
+  assert.equal(Food.scaleItem(m, 0, -5), m);
+  const back = Food.scaleItem(Food.scaleItem(m, 0, 0), 0, 300);
+  assert.equal(back.items[0].kcal, 450);
+  // über eine winzige Menge hin und zurück: Werte pro 100 g bleiben, Mikros auch
+  const tiny = Food.scaleItem(m, 0, 1);
+  assert.equal(tiny.items[0].kcal, 1.5);
+  assert.deepEqual(tiny.items[0].per100, { ...tiny.items[0].per100, kcal: 150, p: 5, c: 30 });
+  const again = Food.scaleItem(tiny, 0, 300);
+  assert.equal(again.items[0].kcal, 450);
+  assert.equal(again.items[0].p, 15);
+  assert.equal(again.items[0].c, 90);
+  assert.ok(Math.abs(again.micro.fe - 3) < 0.01, String(again.micro.fe));
+  assert.equal(Food.mealTotals(again).kcal, 500);
+  // alte Mahlzeit ohne per100 funktioniert wie bisher
+  const old = { ...m, items: m.items.map(({ per100, ...x }) => x) };
+  assert.equal(Food.scaleItem(old, 1, 200).items[1].kcal, 100);
+  // ohne bisherige Menge (0 g) nur die Menge setzen, Nährwerte bleiben
+  const noG = { ...m, items: [{ ...m.items[0], g: 0, kcal: 80 }] };
+  const set = Food.scaleItem(noG, 0, 250);
+  assert.equal(set.items[0].g, 250);
+  assert.equal(set.items[0].kcal, 80);
+  // Barcode-Werte ersetzen die alten Werte pro 100 g
+  const off = Food.applyProduct(tiny.items[0], { nutriments: { 'energy-kcal_100g': 360 } });
+  assert.equal(off.per100, undefined);
+  assert.equal(off.kcal, 4);
+});
+
+test('Letzte Mahlzeit: Grenze nach Mitternacht („bis 00:30“) macht das Abendessen nicht zu spät', () => {
+  const d = '2026-11-21';
+  const dinner = Food.mealFromAnalysis(analysis('Abend', [item({ kcal: 700, eiweiss: 30 })], { mahlzeit: 'abendessen' }), { date: d, time: '22:30' });
+  const lunch = Food.mealFromAnalysis(analysis('Mittag', [item({ kcal: 700, eiweiss: 30 })]), { date: d, time: '12:30' });
+  const late = (p) => Food.dayReview([lunch, dinner], { plan: { ...plan, ...p }, isToday: false }).items.some((x) => x.key === 'late');
+  assert.equal(late({ lastMeal: '00:30' }), false);
+  assert.equal(late({ lastMeal: '22:00' }), true);
+  assert.equal(late({ lastMeal: '23:00' }), false);
+});

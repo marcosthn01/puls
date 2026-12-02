@@ -32,9 +32,12 @@ def calendar_token(passphrase: str) -> str:
 
 # Garmins Sportart hat Vorrang vor dem Namen (wie app/sport.js): Indoor-Rad bleibt Rad, auch wenn die
 # Einheit „Gym“ heißt. Nur bei unklaren Arten (Fitnessgerät, Cardio, Sonstiges, leer) zählt der Name.
-_GYM_T = re.compile(r"strength|weight|krafttraining|hiit|functional|crossfit|boulder|climb")
-_BIKE_T = re.compile(r"cycl|bik|ride|spinning|gravel|mountain|mtb")
-_RUN_T = re.compile(r"run|treadmill")
+# Ganze Wörter der Art (Unterstriche trennen): „mountaineering“, „motorcycling“ und „horseback_riding“ sind kein Rad.
+_GYM_T = re.compile(r"\b(strength|weight\w*|krafttraining|hiit|functional|crossfit|boulder\w*|climb\w*)\b")
+_BIKE_T = re.compile(r"\b(cycl\w*|e?bikes?|e?biking|ride|spinning|gravel|mtb|bmx)\b")
+_RUN_T = re.compile(r"\b(run|runs|running|treadmill)\b")
+# Bekannte Garmin-Arten, die keine Gym/Rad/Lauf-Einheit sind, obwohl ein Wort passt (wie app/sport.js)
+_OTHER_TYPES = {"stair_climbing", "mountaineering"}
 _GYM_N = re.compile(r"\b(push|pull|gym|kraft|krafttraining|beine|legs|oberkörper|unterkörper|ganzkörper|hypertrophie)\b")
 _BIKE_N = re.compile(r"\b(rad|radtour|radfahren|indoor-rad|indoor-radfahren|bike|spinning|rennrad|mtb|ergometer|zwift|cycling)\b")
 _RUN_N = re.compile(r"\b(lauf|laufen|run|joggen|jogging)\b")
@@ -47,11 +50,14 @@ _RUN_LABEL = {"treadmill_running": "Laufband", "indoor_running": "Laufband", "tr
 def activity_kind(a: dict[str, Any]) -> str:
     t = str(a.get("type") or "").lower()
     n = str(a.get("name") or "").lower()
-    if _BIKE_T.search(t):
+    if t in _OTHER_TYPES:
+        return "other"
+    w = re.sub(r"[_-]+", " ", t)
+    if _BIKE_T.search(w):
         return "bike"
-    if _RUN_T.search(t):
+    if _RUN_T.search(w):
         return "run"
-    if _GYM_T.search(t):
+    if _GYM_T.search(w):
         return "gym"
     if not t or _AMBIGUOUS.match(t):
         if _BIKE_N.search(n):

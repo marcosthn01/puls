@@ -12,7 +12,7 @@
 // vor dem Schlafen verkürzen den Schlaf messbar (Drake 2013). Alkohol senkt HRV und Tiefschlaf und
 // hebt den Ruhepuls dosisabhängig (Pietilä 2018). Spätes Essen hebt den nächtlichen Puls.
 
-import { addDays, isNum, mean, sd } from './engine.js';
+import { addDays, fmtClock, isNum, mean, sd } from './engine.js';
 
 export const BEHAVIORS = [
   { id: 'koffein', label: 'Kaffee', ask: 'Kaffee nach 14 Uhr', icon: 'coffee', mode: 'count', unit: ['Tasse', 'Tassen'], late: 14 * 60 },
@@ -48,11 +48,22 @@ const WHY = {
 };
 export const why = (id) => WHY[id] || '';
 
+/** Tageswechsel des Logs: bis 4 Uhr zählt noch der Vortag (wie logDate). */
+const DAY_START = 4 * 60;
+/**
+ * Minuten ab Mitternacht des Log-Tags. Zeiten vor 04:00 liegen nach Mitternacht und zählen als
+ * +1440 (Kaffee um 00:40 = 24:40, also spät – nicht früh am Morgen).
+ */
 const toMin = (t) => {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || ''));
-  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  if (!m) return null;
+  const v = Number(m[1]) * 60 + Number(m[2]);
+  return v < DAY_START ? v + 1440 : v;
 };
-const hhmm = (min) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(Math.round(min % 60)).padStart(2, '0')}`;
+/** Uhrzeit aus Minuten (auch > 1440 oder mit Bruchteilen) – gerundet wie überall in Puls. */
+const hhmm = (min) => fmtClock(min);
+/** Uhrzeiten eines Tages in zeitlicher Reihenfolge (nach Mitternacht ans Ende). */
+const byTime = (a, b) => (toMin(a) ?? 0) - (toMin(b) ?? 0);
 const round1 = (v) => Math.round(v * 10) / 10;
 
 /** Tag, zu dem ein Eintrag „jetzt“ gehört: nach Mitternacht bis 4 Uhr zählt noch der Vortag. */
@@ -65,7 +76,7 @@ export function logDate(now = new Date()) {
 /** Eintrag mit Uhrzeit hinzufügen; Ja/Nein-Felder passend setzen. Gibt den neuen Tageseintrag zurück. */
 export function addLog(entry, id, time) {
   const e = { ...(entry || {}), _t: { ...(entry?._t || {}) } };
-  const list = [...(e._t[id] || []), time].sort();
+  const list = [...(e._t[id] || []), time].sort(byTime);
   e._t[id] = list;
   derive(e, id);
   return e;
@@ -143,7 +154,9 @@ export function lifestyleInsights(model, journal = {}, extra = []) {
       if (!e._done && !logged) continue;
       const x = nightAfter(model, date);
       if (!x) continue;
-      (e[b.id] ? yes : no).push(x);
+      // Ältere Einträge (Kaffee um 00:40 als „früh“ gespeichert): späte Uhrzeit zählt auch ohne Ja-Feld
+      const lateLogged = b.late != null && timesOf(e, b.id).some((m) => m >= b.late);
+      (e[b.id] || lateLogged ? yes : no).push(x);
     }
     const eff = compare(yes, no);
     const rec = eff.recovery;
@@ -226,15 +239,29 @@ export function lateMeal(model, journal = {}) {
 }
 
 /**
+ * Schlafenszeit passend zum Zeitpunkt ``minute``: die nächste – oder die eben vergangene, wenn sie
+ * höchstens 6 Std. zurückliegt (dann ist sie schon vorbei).
+ */
+function bedAround(bedMin, minute) {
+  if (!isNum(bedMin) || !isNum(minute)) return null;
+  let diff = (((bedMin - minute) % 1440) + 1440) % 1440;
+  if (diff > 1440 - 6 * 60) diff -= 1440;
+  return minute + diff;
+}
+
+/**
  * Persönlicher Hinweis direkt beim Loggen („Kaffee um 18:05 …“).
- * bedMin = geplante Schlafenszeit in Minuten ab Mitternacht (ggf. > 1440).
+ * minute = Zeitpunkt in Minuten ab Mitternacht des Log-Tags (nach Mitternacht > 1440, siehe toMin).
+ * bedMin = geplante Schlafenszeit in Minuten ab Mitternacht (auch negativ oder > 1440).
  */
 export function adviceFor(id, minute, insights, { bedMin = null } = {}) {
   const lines = [];
-  const bed = isNum(bedMin) ? (bedMin < minute ? bedMin + 1440 : bedMin) : null;
+  const bed = bedAround(bedMin, minute);
+  const late = bed != null && bed <= minute; // Schlafenszeit schon vorbei
   if (id === 'koffein') {
-    if (bed != null) {
-      const left = Math.round(100 * 0.5 ** ((bed - minute) / 300));
+    if (late) lines.push(`Deine Schlafenszeit (${hhmm(bed)}) ist schon vorbei – Koffein jetzt verschiebt das Einschlafen und kostet Tiefschlaf.`);
+    else if (bed != null) {
+      const left = Math.min(100, Math.round(100 * 0.5 ** ((bed - minute) / 300)));
       if (left >= 20) lines.push(`Bis zu deiner Schlafenszeit (${hhmm(bed)}) ist noch etwa ${left} % davon aktiv.`);
     }
     const c = insights?.caffeine;
@@ -242,7 +269,7 @@ export function adviceFor(id, minute, insights, { bedMin = null } = {}) {
       if (minute >= c.cutoff * 60) lines.push(`Bei dir kostet Kaffee nach ${c.cutoff} Uhr im Schnitt ${c.drop} % Recovery${c.deep ? ` und ${String(c.deep).replace('.', ',')} %-Punkte Tiefschlaf` : ''} (${c.nLate} gegen ${c.nEarly} Nächte).`);
       else lines.push(`Gut: vor deiner persönlichen Grenze von ${c.cutoff} Uhr.`);
     } else if (minute >= 14 * 60) {
-      lines.push(`Faustregel: kein Koffein 8 Std. vor dem Schlafen. Puls lernt deine persönliche Grenze, wenn du deinen Kaffee ein paar Tage loggst${c?.logged ? ` (bisher ${c.logged} Tage)` : ''}.`);
+      lines.push(`Faustregel: kein Koffein 8 Std. vor dem Schlafen. Puls lernt deine persönliche Grenze, wenn du deinen Kaffee ein paar Tage loggst${c?.logged ? ` (bisher ${c.logged} ${c.logged === 1 ? 'Tag' : 'Tage'})` : ''}.`);
     }
   } else if (id === 'alkohol') {
     const a = insights?.alcohol?.groups || [];
@@ -254,7 +281,8 @@ export function adviceFor(id, minute, insights, { bedMin = null } = {}) {
     if (bed != null && bed - minute < 180) lines.push('Weniger als 3 Std. vor dem Schlafen wirkt er am stärksten auf die Nacht.');
   } else if (id === 'spaetessen') {
     const m = insights?.meal;
-    if (bed != null) lines.push(`${Math.max(0, Math.round((bed - minute) / 60 * 10) / 10).toString().replace('.', ',')} Std. bis zur Schlafenszeit – ideal sind 3 Std. Abstand.`);
+    if (late) lines.push(`Deine Schlafenszeit (${hhmm(bed)}) ist schon vorbei – ideal sind 3 Std. Abstand zwischen Essen und Schlafen.`);
+    else if (bed != null) lines.push(`${(Math.round(((bed - minute) / 60) * 10) / 10).toString().replace('.', ',')} Std. bis zur Schlafenszeit – ideal sind 3 Std. Abstand.`);
     if (m) lines.push(`Bei dir: Essen weniger als 3 Std. vor dem Schlafen → Ruhepuls ${m.rhr != null ? `${m.rhr > 0 ? '+' : '−'}${String(Math.abs(m.rhr)).replace('.', ',')} bpm, ` : ''}Recovery ${m.recovery > 0 ? '+' : '−'}${Math.abs(m.recovery)} %.`);
   } else if (id === 'nickerchen' && minute >= 15 * 60) {
     lines.push('Späte Nickerchen senken den Schlafdruck – heute Abend vielleicht etwas später müde.');

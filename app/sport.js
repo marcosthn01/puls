@@ -88,9 +88,12 @@ export const SPORTS = {
 const PARENT_KIND = { 1: 'run', 2: 'bike', 9: 'other', 26: 'other', 29: 'other' };
 
 const lower = (v) => String(v || '').toLowerCase();
-const GYM_T = /strength|weight|krafttraining|hiit|functional|crossfit|boulder|climb/;
-const BIKE_T = /cycl|bik|ride|spinning|gravel|mountain|mtb/;
-const RUN_T = /run|treadmill/;
+// Für unbekannte Garmin-Arten: ganze Wörter der Art („mountaineering“ ist kein „mountain“-Bike,
+// „motorcycling“ und „horseback_riding“ kein Rad). Unterstriche trennen die Wörter.
+const typeWords = (t) => t.replace(/[_-]+/g, ' ');
+const GYM_T = /\b(strength|weight\w*|krafttraining|hiit|functional|crossfit|boulder\w*|climb\w*)\b/;
+const BIKE_T = /\b(cycl\w*|e?bikes?|e?biking|ride|spinning|gravel|mtb|bmx)\b/;
+const RUN_T = /\b(run|runs|running|treadmill)\b/;
 const GYM_N = /\b(push|pull|gym|kraft|krafttraining|beine|legs|oberkörper|unterkörper|ganzkörper|hypertrophie)\b/;
 const BIKE_N = /\b(rad|radtour|radfahren|indoor-rad|indoor-radfahren|bike|spinning|rennrad|mtb|ergometer|zwift|cycling)\b/;
 const RUN_N = /\b(lauf|laufen|run|joggen|jogging)\b/;
@@ -103,12 +106,14 @@ const AMBIGUOUS = /^(other|fitness_equipment|indoor_cardio|generic|multi_sport)$
 export function activityKind(a) {
   const t = lower(a?.type);
   const n = lower(a?.name);
-  const known = SPORTS[t];
-  if (known && known[1] !== 'other') return known[1];
-  if (BIKE_T.test(t)) return 'bike';
-  if (RUN_T.test(t)) return 'run';
-  if (GYM_T.test(t)) return 'gym';
   const ambiguous = !t || AMBIGUOUS.test(t);
+  const known = SPORTS[t];
+  // Bekannte Sportart: so, wie Garmin sie meint (Bergsteigen und Treppensteiger bleiben „Sonstiges“)
+  if (known && !ambiguous) return known[1];
+  const w = typeWords(t);
+  if (BIKE_T.test(w)) return 'bike';
+  if (RUN_T.test(w)) return 'run';
+  if (GYM_T.test(w)) return 'gym';
   if (ambiguous) {
     if (BIKE_N.test(n)) return 'bike';
     if (RUN_N.test(n)) return 'run';

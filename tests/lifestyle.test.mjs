@@ -98,3 +98,60 @@ test('Zu wenige Nächte: keine Behauptung, nur „lernt noch“', () => {
   assert.ok(ins.items.every((x) => x.pending));
   assert.match(L.adviceFor('koffein', 19 * 60, ins, { bedMin: 23 * 60 }).join(' '), /Faustregel/);
 });
+
+test('Nach Mitternacht: Kaffee um 00:40 ist spät (24:40), nicht früh am Morgen', () => {
+  const e = L.addLog({ _done: true }, 'koffein', '00:40');
+  assert.equal(e.koffein, true);
+  assert.deepEqual(L.timesOf(e, 'koffein'), [24 * 60 + 40]);
+  // zeitlich sortiert: die Tasse nach Mitternacht ist die letzte
+  const two = L.addLog(L.addLog({}, 'koffein', '00:40'), 'koffein', '15:30');
+  assert.deepEqual(two._t.koffein, ['15:30', '00:40']);
+  assert.equal(L.timesOf(two, 'koffein').at(-1), 1480);
+  assert.equal(L.hhmm(1480), '00:40');
+  assert.equal(L.toMin('03:59'), 1439 + 240);
+  assert.equal(L.toMin('04:00'), 240);
+  // schon gespeicherte Zeiten (alte Reihenfolge) werden beim Lesen richtig gewertet
+  assert.deepEqual(L.timesOf({ _t: { koffein: ['00:40', '15:30'] } }, 'koffein'), [930, 1480]);
+});
+
+test('Späte Mahlzeit nach Mitternacht zählt als „kurz vor dem Schlafen“', () => {
+  // Nacht nach einem geraden Tag = ungerader Morgen: dort schlechtere Recovery; Schlaf ab 01:00
+  const model = makeModel(30, (i) => ({ recovery: (i % 2 === 1 ? 55 : 75) + jitter(i), sleep: { bed: 60 } }));
+  const journal = {};
+  for (let i = 0; i < 20; i++) journal[model.days[i].date] = L.addLog({ _done: true }, 'spaetessen', i % 2 === 0 ? '00:15' : '20:00');
+  const meal = L.lateMeal(model, journal);
+  assert.ok(meal && meal.n === 10 && meal.m === 10);
+  assert.ok(meal.recovery < 0);
+});
+
+test('Hinweis beim Loggen: gerundete Uhrzeit, höchstens 100 %, eigener Satz nach der Schlafenszeit', () => {
+  const ins = { caffeine: { cutoff: null, logged: 0 }, items: [] };
+  // gebrochene Minuten aus dem Schlafplan → keine „22:60“
+  const a = L.adviceFor('koffein', 18 * 60, ins, { bedMin: -60.4 }).join(' ');
+  assert.match(a, /\(23:00\)/);
+  assert.doesNotMatch(a, /:60/);
+  // Schlafenszeit 23:00 schon vorbei (23:30 bzw. 00:40) → kein „103 % aktiv“
+  for (const minute of [23 * 60 + 30, 24 * 60 + 40]) {
+    const t = L.adviceFor('koffein', minute, ins, { bedMin: -60 }).join(' ');
+    assert.doesNotMatch(t, /\d{3} %/);
+    assert.match(t, /Schlafenszeit \(23:00\) ist schon vorbei/);
+  }
+  assert.match(L.adviceFor('spaetessen', 23 * 60 + 30, {}, { bedMin: 23 * 60 }).join(' '), /schon vorbei/);
+  // vor der Schlafenszeit wie bisher
+  assert.match(L.adviceFor('koffein', 21 * 60, ins, { bedMin: -60 }).join(' '), /noch etwa 76 % davon aktiv/);
+  assert.match(L.adviceFor('spaetessen', 20 * 60, {}, { bedMin: 23 * 60 }).join(' '), /^3 Std\. bis zur Schlafenszeit/);
+});
+
+test('Ältere Einträge: Kaffee um 00:40 ohne Ja-Feld zählt in der Auswertung als spät', () => {
+  // Nacht nach einem geraden Tag = ungerader Morgen mit schlechterer Recovery
+  const model = makeModel(30, (i) => ({ recovery: (i % 2 === 1 ? 55 : 75) + jitter(i) }));
+  const journal = {};
+  for (let i = 0; i < 20; i++) {
+    // so hat die alte Version gespeichert: Uhrzeit 00:40, aber koffein = false (galt als früh)
+    journal[model.days[i].date] = i % 2 === 0 ? { _done: true, koffein: false, _t: { koffein: ['00:40'] } } : { _done: true, koffein: false };
+  }
+  const caf = L.lifestyleInsights(model, journal).items.find((x) => x.id === 'koffein');
+  assert.equal(caf.ny, 10);
+  assert.equal(caf.nn, 10);
+  assert.ok(caf.diff < 0);
+});

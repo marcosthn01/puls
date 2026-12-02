@@ -422,3 +422,58 @@ test('Datenbox: Form prüfen, kaputter Inhalt ist BAD_DATA statt „falsches Pas
   const cache = { salt: 's', iter: 1, key: raw.toString('base64') };
   await assert.rejects(openBox({ ...(await seal('kein json')), salt: 's', iter: 1 }, null, cache), /BAD_DATA/);
 });
+
+test('Stress-Stufe: eine Skala für Tagesschnitt und Momentwert (wie auf der Uhr)', () => {
+  assert.deepEqual([0, 25, 26, 50, 51, 75, 76, 100].map(E.stressLevel), ['Ruhe', 'Ruhe', 'Niedrig', 'Niedrig', 'Mittel', 'Mittel', 'Hoch', 'Hoch']);
+  assert.equal(E.stressLevel(null), null);
+  const d = { stressSeries: null, stats: { stress: 45 } };
+  assert.equal(E.stressNow(d).level, 'Niedrig');
+  const m = { ...model, days: model.days.map((x, k) => (k === last ? { ...x, stats: { ...x.stats, stress: 45 } } : x)) };
+  assert.ok(E.dayReview(m, last).items.includes('Stress Ø 45 (niedrig)'));
+  assert.equal(E.keyStats(model, last - 1).find((r) => r.key === 'stress')?.label, 'Stress');
+});
+
+test('Schlafenszeit in ganzen Minuten (kein „22:60“)', () => {
+  const plan = E.bedtimePlan(model, last);
+  for (const o of plan.options) {
+    assert.ok(Number.isInteger(o.bed) && Number.isInteger(o.sleepMin), JSON.stringify(o));
+    assert.match(E.fmtClock(o.bed), /^([01]\d|2[0-3]):[0-5]\d$/);
+  }
+  assert.equal(E.fmtDur(479.5), '8:00');
+  assert.equal(E.fmtClock(1379.6), '23:00');
+});
+
+test('Strain-Coach: vergangener Tag zeigt das Ergebnis statt „Noch …“', () => {
+  const k = model.days.findIndex((x, j) => j < last && x.target && x.strain != null && x.strain < x.target.low && x.target.low - x.strain <= 1.5);
+  const i = k >= 0 ? k : last - 1;
+  const d = { ...model.days[i], strain: model.days[i].target.low - 1.1 };
+  const m = { ...model, days: model.days.map((x, j) => (j === i ? d : x)) };
+  const past = E.buildCoach(m, i, { isToday: false });
+  const de = (v) => v.toFixed(1).replace('.', ',');
+  assert.equal(past.remaining.text, `Ergebnis: ${de(d.strain)} – knapp unter Ziel ${de(d.target.low)}–${de(d.target.high)}.`);
+  assert.doesNotMatch(past.remaining.text, /Noch/);
+  assert.match(E.buildCoach(m, i).remaining.text, /^Noch ca\./);
+  const high = { ...model, days: model.days.map((x, j) => (j === i ? { ...d, strain: d.target.high + 3 } : x)) };
+  assert.match(E.buildCoach(high, i, { isToday: false }).remaining.text, / – über Ziel /);
+  // Coach-Werkzeug für einen alten Tag: kein „Noch …“
+  assert.doesNotMatch(JSON.stringify(E.dayDetails(m, d.date).coach), /Noch ca\./);
+});
+
+test('Coach-Kontext: fehlende Effizienz und Uhrzeiten ergeben kein „0 %“ und keinen leeren Teil', () => {
+  const d = model.days[last];
+  const bare = { ...d, eff: null, consistency: null, sleep: { ...d.sleep, bed: null, wake: null, score: null } };
+  const m = { ...model, days: model.days.map((x, k) => (k === last ? bare : x)) };
+  const line = E.coachContext(m, {}, last).split('\n').find((l) => l.startsWith('Letzte Nacht:'));
+  assert.ok(line, 'Zeile fehlt');
+  assert.doesNotMatch(line, /Effizienz|Letzte Nacht: ,|Garmin-Score/);
+  assert.match(line, /^Letzte Nacht: Tief /);
+  assert.match(E.coachContext(model, {}, last), /Letzte Nacht: \d\d:\d\d–\d\d:\d\d, .*Effizienz \d+ %/);
+});
+
+test('Gesundheits-Check: Schlaf-Basis überlappt nicht mit den 14 Tagen', () => {
+  // 14 Tage zuletzt, davor eine Woche mit wenig Schlaf (i−13 … i−7), sonst 8 Std.
+  const days = model.days.map((x, k) => ({ ...x, sleepMin: k >= last - 13 && k <= last - 7 ? 300 : 480 }));
+  const sleep = E.healthTrends({ ...model, days }, last).items.find((x) => x.key === 'sleep');
+  assert.equal(sleep.base, 8);
+  assert.equal(sleep.value, 6.5);
+});

@@ -12,7 +12,7 @@
 // - Dieselbe Muskelgruppe braucht rund 48 Stunden (Schoenfeld 2016).
 
 import { activityKind, activityTitle, sportLabel } from './sport.js';
-import { clamp, hrZones, illnessRisk, isNum, median, strainFromTrimp, trimpFromStrain, trimpWeight } from './engine.js';
+import { clamp, fmtDur, hrZones, illnessRisk, isNum, median, strainFromTrimp, trimpFromStrain, trimpWeight } from './engine.js';
 
 export const KINDS = { gym: 'Gym', bike: 'Rad', run: 'Laufen', other: 'Sonstiges' };
 export const SPLITS = { push: 'Push', pull: 'Pull', legs: 'Beine', upper: 'Oberkörper', lower: 'Unterkörper', full: 'Ganzkörper' };
@@ -109,6 +109,9 @@ export function trainingProfile(model, i = model.days.length - 1, { labels = {},
     }
   }
   const past = sessions.filter((x) => !x.today);
+  // Pro Woche nur über die Tage rechnen, für die es Daten gibt (sonst wirken neue Nutzer untertrainiert)
+  const avail = i - Math.max(0, i - weeks * 7);
+  const spanWeeks = Math.min(weeks, Math.max(7, avail) / 7);
   const per = (kind) => {
     const list = past.filter((x) => x.kind === kind);
     if (!list.length) return null;
@@ -120,7 +123,7 @@ export function trainingProfile(model, i = model.days.length - 1, { labels = {},
     return {
       kind,
       count: list.length,
-      perWeek: Math.round((list.length / weeks) * 10) / 10,
+      perWeek: Math.round((list.length / spanWeeks) * 10) / 10,
       typicalMin: median(list.map((x) => x.min)),
       gap: gaps.length ? median(gaps) : 7,
       last,
@@ -179,7 +182,7 @@ export function trainingPlan(model, i = model.days.length - 1, { labels = {}, fe
   const sleepShort = (isNum(d.sleepMin) && d.sleepMin < 6 * 60) || (isNum(d.perf) && d.perf < 70);
   const ratio = d.load?.ratio ?? null;
 
-  const why = `Recovery ${R} %${hrvPct != null ? `, HRV ${hrvPct >= 0 ? '+' : '−'}${Math.abs(hrvPct)} % gegenüber normal` : ''}${isNum(d.sleepMin) ? `, ${Math.floor(d.sleepMin / 60)}:${String(Math.round(d.sleepMin % 60)).padStart(2, '0')} Std. Schlaf` : ''}.`;
+  const why = `Recovery ${R} %${hrvPct != null ? `, HRV ${hrvPct >= 0 ? '+' : '−'}${Math.abs(hrvPct)} % gegenüber normal` : ''}${isNum(d.sleepMin) ? `, ${fmtDur(d.sleepMin)} Std. Schlaf` : ''}.`;
 
   // 1) Krank oder deutliche Infekt-Zeichen: Pause
   if (ill.level >= 3 || feel === 'sick') {

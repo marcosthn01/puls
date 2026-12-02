@@ -170,6 +170,7 @@ const I = {
   thermo: svg('<path d="M10 14.5V5a2 2 0 0 1 4 0v9.5a4 4 0 1 1-4 0z"/><path d="M12 9.5v6"/>'),
   meal: svg('<path d="M7 3v8a2 2 0 0 0 2 2v8"/><path d="M11 3v8a2 2 0 0 1-2 2"/><path d="M15.5 21v-8.5"/><path d="M15.5 3c2.2 1.2 3 3.5 3 6s-1 3.5-3 3.5"/>'),
   custom: svg('<circle cx="12" cy="12" r="7.5"/><path d="M12 8.5v7M8.5 12h7"/>'),
+  calendar: svg('<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01"/>'),
   lungs: svg('<path d="M12 4v8"/><path d="M12 12c-1.5-1-3-1-3 1v5c0 1.7-1.6 2.5-3 1.8C4.7 19.2 4 17.8 4 16v-3.5C4 9 6 7 8 7c1.6 0 2.5 1.6 2.5 3"/><path d="M12 12c1.5-1 3-1 3 1v5c0 1.7 1.6 2.5 3 1.8 1.3-.6 2-2 2-3.8v-3.5C20 9 18 7 16 7c-1.6 0-2.5 1.6-2.5 3"/>'),
 };
 const actIcon = (a = {}) => {
@@ -364,8 +365,35 @@ const profile = () => ls.get(LS.profile, {});
 const lifeIcon = (id) => I[Life.byId[id]?.icon] || I.custom;
 const extraQ = () => questions().filter((q) => q.id.startsWith('c_'));
 const lifeInsights = () => Life.lifestyleInsights(state.model, journal(), extraQ());
-const splitLabels = () => ({ ...(state.store?.labels || {}), ...ls.get(LS.splits, {}) });
-const feelOn = (date) => (ls.get(LS.feel, {})?.date === date ? 'sick' : null);
+// Demo: alles, was du antippst, bleibt nur im Speicher – deine echten Angaben bleiben unberührt
+const ownSplits = () => (state.demo ? state.demoSplits || {} : ls.get(LS.splits, {}));
+function saveSplits(v) {
+  if (state.demo) state.demoSplits = v;
+  else ls.set(LS.splits, v);
+}
+const sportAsked = () => (state.demo ? state.demoSportAsked || [] : ls.get(LS.sportAsked, []));
+function addSportAsked(id) {
+  const v = [...new Set([...sportAsked(), String(id)])].slice(-200);
+  if (state.demo) state.demoSportAsked = v;
+  else ls.set(LS.sportAsked, v);
+}
+const icsUrl = () => (state.demo ? '' : ls.get(LS.ics, ''));
+const splitLabels = () => ({ ...(state.store?.labels || {}), ...ownSplits() });
+/** „Angeschlagen“: { date, until } – gilt ab dem Tag des Antippens bis zum Entfernen, höchstens 3 Tage. */
+const feelState = () => (state.demo ? state.demoFeel : ls.get(LS.feel, {})) || {};
+function saveFeel(v) {
+  if (state.demo) state.demoFeel = v;
+  else ls.set(LS.feel, v);
+}
+function feelOn(date) {
+  const f = feelState();
+  if (!f?.date || !date) return null;
+  // Der letzte Datentag steht für „jetzt“ – auch morgens, bevor die Nacht von heute da ist
+  const last = state.model?.days?.[state.model.days.length - 1]?.date;
+  const now = Life.logDate();
+  const d = date === last && now > date ? now : date;
+  return d >= f.date && d <= (f.until || f.date) ? 'sick' : null;
+}
 const reportExtra = () => (feelOn(state.model.days[state.model.days.length - 1].date) ? 'krank' : '');
 const planFor = (i) => T.trainingPlan(state.model, i, { labels: splitLabels(), feel: feelOn(state.model.days[i].date), journal: journal() });
 const questions = () => E.journalQuestions(ls.get(LS.customQ, []));
@@ -407,10 +435,10 @@ function illnessLabels() {
 /** Fürs Modell: dazu die Krank-Einträge aus deinem Kalender (kommen vom Abruf). */
 const illnessForModel = (store = state.store) => ({ ...illnessLabels(), cal: store?.illness?.cal || [] });
 /** Zum Abruf: deine Angaben + die private iCal-Adresse (leer = Kalender getrennt). */
-const illnessUpload = () => ({ ...illnessLabels(), ics: state.demo ? '' : ls.get(LS.ics, '') });
+const illnessUpload = () => ({ ...illnessLabels(), ics: icsUrl() });
 function analyzeStore(store, settings) {
   // Von dir korrigierte Sportarten (z. B. Krafttraining → Indoor-Rad) gelten sofort, nicht erst nach dem Abruf
-  const fixed = Sp.applySportLabels(store, { ...(store.labels || {}), ...ls.get(LS.splits, {}) });
+  const fixed = Sp.applySportLabels(store, { ...(store.labels || {}), ...ownSplits() });
   state.model = E.analyze({ ...fixed, illness: illnessForModel(store) }, settings);
 }
 function refreshModel() {
@@ -629,6 +657,9 @@ async function startDemo() {
   state.demo = true;
   state.demoJournal = store.journal || {};
   state.demoFood = demoFood();
+  state.demoFeel = {};
+  state.demoSplits = {};
+  state.demoSportAsked = [];
   ls.set(LS.demo, true);
   setStore(store);
 }
@@ -915,14 +946,25 @@ function setTab(tab) {
   else if (!['trends', 'settings'].includes(state.tab)) state.backTab = state.tab;
   state.tab = tab;
   state.animate = true;
+  state.foodOnLast = false; // Essen startet am letzten Tag wieder bei „Heute“
   if (tab === 'settings') state.storageInfo = undefined;
   render();
   window.scrollTo({ top: 0 });
   if (tab === 'coach') scrollChat();
 }
 function selectDay(i) {
-  if (!state.model || i === state.sel || i < 0 || i > state.model.days.length - 1) return;
+  if (!state.model || i < 0 || i > state.model.days.length - 1) return;
+  // Im Essen-Tab von „Heute“ (ohne Garmin-Tag) zurück auf den letzten Datentag
+  if (i === state.sel && !foodTodayExtra()) return;
+  state.foodOnLast = true;
   state.sel = i;
+  state.animate = true;
+  render();
+}
+/** Essen-Tab: auf „Heute“ wechseln, auch wenn Garmin den Tag noch nicht hat. */
+function showFoodToday() {
+  state.sel = state.model.days.length - 1;
+  state.foodOnLast = false;
   state.animate = true;
   render();
 }
@@ -953,25 +995,31 @@ function weekStrip() {
   const days = state.model.days;
   const last = days.length - 1;
   const end = Math.min(last, Math.max(state.sel + 3, 6));
-  const start = Math.max(0, end - 6);
+  // Essen-Tab ohne Garmin-Tag von heute: hinten ein Feld „heute“
+  const today = foodTodayPossible() && end === last ? todayIso() : null;
+  const extra = foodTodayExtra();
+  const start = Math.max(0, end - (today ? 5 : 6));
   const cells = [];
   for (let k = start; k <= end; k++) {
     const d = days[k];
     const dot = d.zone ? `class="wdot" style="background:${zoneColor(d.zone)};box-shadow:0 0 8px ${zoneColor(d.zone)}"` : 'class="wdot none"';
-    cells.push(`<button class="wd ${k === state.sel ? 'on' : ''}" data-day="${k}" aria-label="${longDate(d.date)}"><span class="wn">${wdShort(d.date)}</span><i ${dot}></i><span class="wnum">${Number(d.date.slice(8))}</span></button>`);
+    cells.push(`<button class="wd ${k === state.sel && !extra ? 'on' : ''}" data-day="${k}" aria-label="${longDate(d.date)}"><span class="wn">${wdShort(d.date)}</span><i ${dot}></i><span class="wnum">${Number(d.date.slice(8))}</span></button>`);
   }
+  if (today) cells.push(`<button class="wd ${extra ? 'on' : ''}" data-act="food-today" aria-label="Heute"><span class="wn">${wdShort(today)}</span><i class="wdot none"></i><span class="wnum">${Number(today.slice(8))}</span></button>`);
   return `<nav class="week">${cells.join('')}</nav>`;
 }
 
 function dayHeader() {
   const d = state.model.days[state.sel];
   const last = state.model.days.length - 1;
+  const extra = foodTodayExtra();
+  const canNext = state.sel < last || (foodTodayPossible() && !extra);
   return `<header class="top v4">
     <button class="avatar" data-act="settings" aria-label="Einstellungen">${I.user}</button>
     <div class="datepill">
-      <button data-act="day-prev" aria-label="Vorheriger Tag" ${state.sel <= 0 ? 'disabled' : ''}>${I.back}</button>
-      <span><b>${dayTitle(d.date)}</b>${state.demo ? '<i class="demo-tag">DEMO</i>' : ''}</span>
-      <button data-act="day-next" aria-label="Nächster Tag" ${state.sel >= last ? 'disabled' : ''}>${I.chevron}</button>
+      <button data-act="day-prev" aria-label="Vorheriger Tag" ${state.sel <= 0 && !extra ? 'disabled' : ''}>${I.back}</button>
+      <span><b>${extra ? 'Heute' : dayTitle(d.date)}</b>${state.demo ? '<i class="demo-tag">DEMO</i>' : ''}</span>
+      <button data-act="day-next" aria-label="Nächster Tag" ${canNext ? '' : 'disabled'}>${I.chevron}</button>
     </div>
     ${syncChip()}
   </header>${weekStrip()}`;
@@ -1497,7 +1545,7 @@ function lifestyleCard() {
     const n = (e._t?.[id] || []).length;
     return `<button class="lf-btn ${n ? 'on' : ''}" data-act="life" data-id="${id}" aria-label="${esc(b.label)} jetzt eintragen"><span class="lf-ic">${lifeIcon(id)}${n ? `<b>${n}</b>` : ''}</span><span class="lf-l">${esc(b.label)}</span></button>`;
   };
-  const logged = Life.BEHAVIORS.flatMap((b) => (e._t?.[b.id] || []).map((t) => ({ b, t }))).sort((a, b) => (a.t < b.t ? -1 : 1));
+  const logged = Life.BEHAVIORS.flatMap((b) => (e._t?.[b.id] || []).map((t) => ({ b, t }))).sort((a, b) => (Life.toMin(a.t) ?? 0) - (Life.toMin(b.t) ?? 0));
   const top = lifeInsights().items.filter((x) => !x.pending && x.solid).slice(0, 1);
   return `<section class="card lifecard">
     <h2>Lifestyle${infoBtn('life')}</h2>
@@ -1511,19 +1559,23 @@ function lifestyleCard() {
 /** Verhalten eintragen (Uhrzeit jetzt oder angegeben) und, wenn sinnvoll, sofort einordnen. */
 function logLife(id, time = null) {
   const now = new Date();
-  const hhmm = time || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  const date = Life.logDate(now);
+  const cur = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const hhmm = time || cur;
+  const min = Life.toMin(hhmm); // nach Mitternacht (vor 4 Uhr) schon +1440
+  // Nach 4 Uhr nachgetragene Uhrzeit nach Mitternacht (um 10 Uhr „00:10“): gehört zur letzten Nacht.
+  // Noch in der Nacht (vor 4 Uhr) gehört jede Uhrzeit zum laufenden Log-Tag.
+  const past = !!time && min >= 1440 && now.getHours() >= 4;
+  const date = past ? E.addDays(Life.logDate(now), -1) : Life.logDate(now);
   saveJournal(date, Life.addLog(journal()[date], id, hhmm));
   const m = state.model;
-  const isLast = m && !m.empty;
+  const isLast = m && !m.empty && !past;
   const bed = isLast ? E.bedtimePlan(m, m.days.length - 1)?.options?.[0]?.bed : null;
-  const min = Life.toMin(hhmm) + (now.getHours() < 4 && !time ? 1440 : 0);
   const lines = isLast ? Life.adviceFor(id, min, lifeInsights(), { bedMin: bed }) : [];
   if (navigator.vibrate) navigator.vibrate(12);
-  if (lines.length) openSheet({ type: 'logged', id, time: hhmm, lines });
+  if (lines.length) openSheet({ type: 'logged', id, time: hhmm, date, lines });
   else {
     if (state.sheet?.type === 'lifemore') closeSheet();
-    toast(`${Life.byId[id].label} eingetragen · ${hhmm}`);
+    toast(`${Life.byId[id].label} eingetragen · ${hhmm}${past ? ' (letzte Nacht)' : ''}`);
   }
   render();
 }
@@ -1551,7 +1603,7 @@ function lifeInsightsCard() {
   const caf =
     c.cutoff != null
       ? `<div class="li-special"><span class="li-ic bad">${I.coffee}</span><div><b>Deine Koffein-Grenze: ${c.cutoff} Uhr</b><span>Kaffee danach kostet dich ${c.drop} % Recovery${c.deep ? ` und ${String(c.deep).replace('.', ',')} %-Punkte Tiefschlaf` : ''}${c.hrv ? `, HRV −${c.hrv} ms` : ''} (${c.nLate} gegen ${c.nEarly} Nächte).</span></div></div>`
-      : `<div class="li-special"><span class="li-ic">${I.coffee}</span><div><b>Koffein-Grenze: wird gelernt</b><span>Tippe deinen Kaffee beim Trinken an – nach ein paar Tagen mit späten und frühen Tassen zeigt Puls deine persönliche Grenze${c.logged ? ` (bisher ${c.logged} Tage)` : ''}.</span></div></div>`;
+      : `<div class="li-special"><span class="li-ic">${I.coffee}</span><div><b>Koffein-Grenze: wird gelernt</b><span>Tippe deinen Kaffee beim Trinken an – nach ein paar Tagen mit späten und frühen Tassen zeigt Puls deine persönliche Grenze${c.logged ? ` (bisher ${c.logged} ${c.logged === 1 ? 'Tag' : 'Tage'})` : ''}.</span></div></div>`;
   const alc = ins.alcohol.groups.filter((g) => g.recovery != null);
   const alcRow = alc.length
     ? `<div class="li-special"><span class="li-ic bad">${I.wine}</span><div><b>Alkohol nach Menge</b><span>${alc.map((g) => `${g.drinks === 2 ? 'ab 2 Gläsern' : '1 Glas'}: ${fmt(g.recovery)} % Recovery${g.hrv != null ? `, HRV ${fmt(g.hrv)} ms` : ''}`).join(' · ')}</span></div></div>`
@@ -1645,7 +1697,7 @@ function illModelCard(m) {
     <p class="ilm-h">Gewicht der Signale <small>Strich = Studien · Balken = bei dir</small></p>${weights}
     ${lines.length ? `<ul class="ntips">${lines.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
     ${list ? `<div class="ilm-list">${list}</div>` : ''}
-    <button class="rowlink ilm-cal" data-act="ill-cal">${I.calendar || I.trends}<span class="rl"><b>Google Kalender</b><span>${ls.get(LS.ics, '') ? `verbunden – „Krank“-Einträge kommen automatisch${(state.store?.illness?.cal || []).length ? ` (${state.store.illness.cal.length} gefunden)` : ''}` : 'Krank-Einträge automatisch übernehmen'}</span></span><span class="chev">${I.chevron}</span></button>
+    <button class="rowlink ilm-cal" data-act="ill-cal"><span class="ic">${I.calendar}</span><span class="rl"><b>Google Kalender</b><span>${icsUrl() ? `verbunden – „Krank“-Einträge kommen automatisch${(state.store?.illness?.cal || []).length ? ` (${state.store.illness.cal.length} gefunden)` : ''}` : 'Krank-Einträge automatisch übernehmen'}</span></span><span class="chev">${I.chevron}</span></button>
     <div class="ilm-btns"><button class="btn ghost" data-act="ill-add">Infekt nachtragen</button><button class="linkbtn" data-act="ill-method">So funktioniert’s</button></div>`,
     'ilmcard',
   );
@@ -1686,10 +1738,10 @@ function ownSports(m) {
 
 function setSport(id, sport) {
   if (!id) return;
-  const labels = ls.get(LS.splits, {});
+  const labels = { ...ownSplits() };
   labels[String(id)] = sport === 'garmin' ? 'sport:garmin' : `sport:${sport}`;
-  ls.set(LS.splits, labels);
-  ls.set(LS.sportAsked, [...new Set([...ls.get(LS.sportAsked, []), String(id)])].slice(-200));
+  saveSplits(labels);
+  addSportAsked(id);
   closeSheet();
   refreshModel();
   // gleich mitschicken, damit Kalender, Widget und Push es auch wissen
@@ -1699,7 +1751,7 @@ function setSport(id, sport) {
 
 /** Rückfrage auf „Heute“: Krafttraining mit kaum Sätzen in den letzten 3 Tagen – war es etwas anderes? */
 function sportQuestionCard(m) {
-  const asked = new Set(ls.get(LS.sportAsked, []));
+  const asked = new Set(sportAsked());
   for (const d of m.days.slice(-3).reverse()) {
     for (const a of d.acts || []) {
       const odd = Sp.suspicious(a);
@@ -1759,9 +1811,9 @@ function dashTiles(m, i) {
     tiles.push(tileBtn('data-tab="recovery"', v.outside ? `${v.outside} auffällig` : 'Normal', `${measured - v.outside}/${measured} Werte`, v.outside ? I.alert : I.check, 'Körper-Check', v.outside ? 'var(--red)' : 'var(--green)'));
   }
   if (isNum(st.stress)) {
-    const word = st.stress >= 50 ? 'Hoch' : st.stress >= 26 ? 'Mittel' : 'Niedrig';
+    const word = E.stressLevel(st.stress);
     const a = avg((x) => x.stats?.stress);
-    tiles.push(tileBtn('data-tab="recovery"', word, `Ø ${st.stress}${a != null ? ` · sonst ${Math.round(a)}` : ''}`, I.stress, 'Stress', st.stress >= 50 ? 'var(--yellow)' : 'var(--text)'));
+    tiles.push(tileBtn('data-tab="recovery"', word, `Ø ${st.stress}${a != null ? ` · sonst ${Math.round(a)}` : ''}`, I.stress, 'Stress', word === 'Hoch' || word === 'Mittel' ? 'var(--yellow)' : 'var(--text)'));
   }
   if (isNum(st.steps)) {
     const a = avg((x) => x.stats?.steps);
@@ -1869,8 +1921,10 @@ function nutritionCard(m, i) {
     n.lastMeal ? [I.fork, n.lastMeal, '', 'Essen bis'] : null,
   ].filter(Boolean);
   const tips = n.tips.filter((t) => t.key !== 'koffein').slice(0, 2);
-  // Gegessen (Foto-Tagebuch) gegen das Ziel
-  const eaten = Food.mealsOn(foodList(), m.days[i].date);
+  // Gegessen (Foto-Tagebuch) gegen das Ziel – die Karte gibt es nur für den letzten Tag, und der steht
+  // fürs Essen immer für heute (auch morgens, bevor Garmin den Tag hat)
+  const foodDay = todayIso();
+  const eaten = Food.mealsOn(foodList(), foodDay);
   const et = Food.dayTotals(eaten);
   const eatenRow = eaten.length
     ? `<button class="fd-eaten" data-tab="essen"><span><b>${int(et.kcal)}</b> von ${int(n.kcal)} kcal gegessen</span><span class="muted">Eiweiß ${Math.round(et.p)}/${n.protein} g · ${eaten.length} ${eaten.length === 1 ? 'Eintrag' : 'Einträge'}</span><div class="fd-bar"><i style="width:${Math.min(100, (100 * et.kcal) / n.kcal).toFixed(0)}%;background:${et.kcal > n.kcal * 1.05 ? 'var(--yellow)' : 'var(--green)'}"></i></div></button>`
@@ -1881,7 +1935,7 @@ function nutritionCard(m, i) {
     ${eatenRow}
     <div class="nbar">${bar}</div>
     <div class="nmacros">${macros}</div>
-    ${foodAddButtons(m.days[i].date)}
+    ${foodAddButtons(foodDay)}
     <div class="nmini">${mini.map(([ic, v, u, l]) => `<div class="nmi"><span class="dt-ic">${ic}</span><span><b>${v}${u ? `<small>${u}</small>` : ''}</b><em>${l}</em></span></div>`).join('')}</div>
     ${tips.length ? `<ul class="ntips">${tips.map((t) => `<li>${esc(t.text)}</li>`).join('')}</ul>` : ''}
     <details class="disclose"><summary>Warum diese Werte</summary><p>${esc(n.basis)}</p><button class="linkbtn" data-act="profile">Ziel & Gewicht ändern</button></details>`,
@@ -2093,7 +2147,9 @@ function wantThumbs(meals) {
 function foodPlan(date) {
   const m = state.model;
   if (!m || m.empty) return null;
-  const i = m.days.findIndex((d) => d.date === date);
+  let i = m.days.findIndex((d) => d.date === date);
+  // Heute noch ohne Garmin-Tag (morgens vor dem Abruf): Ziel vom letzten Tag
+  if (i < 0 && date === todayIso() && m.days[m.days.length - 1].date < date) return foodPlan(m.days[m.days.length - 1].date);
   if (i < 0) return null;
   const n = E.nutritionPlan(m, i, profile(), journal(), { partial: date === todayIso() });
   return n.missing ? null : n;
@@ -2411,10 +2467,20 @@ function foodAddButtons(date) {
   return `<div class="fd-add"><button class="btn" data-act="food-photo" data-date="${date}">${I.camera}Foto</button><button class="btn ghost" data-act="food-text" data-date="${date}">${I.pen}Nachtragen</button></div>`;
 }
 
+/** Essen-Tab: Garmin hat heute noch keinen Tag (morgens vor dem Abruf) – „Heute“ gibt es trotzdem. */
+function foodTodayPossible() {
+  const m = state.model;
+  return state.tab === 'essen' && !!m && !m.empty && m.days[m.days.length - 1].date < todayIso();
+}
+/** Gerade „Heute“ im Essen-Tab (statt des letzten Garmin-Tags)? */
+function foodTodayExtra() {
+  return foodTodayPossible() && state.sel === state.model.days.length - 1 && !state.foodOnLast;
+}
+
 function viewFood() {
   const m = state.model;
   const d = m.days[state.sel];
-  const date = d.date;
+  const date = foodTodayExtra() ? todayIso() : d.date;
   const isToday = date === todayIso();
   const meals = Food.mealsOn(foodList(), date);
   wantThumbs(meals);
@@ -3113,7 +3179,8 @@ function viewStrain(anim) {
   const d = m.days[i];
   const S = m.settings;
   const zones = E.hrZones(d.rhrRef, S.maxHr);
-  const coach = safe(() => E.buildCoach(m, i), {});
+  const isToday = d.date === todayIso();
+  const coach = safe(() => E.buildCoach(m, i, { isToday }), {});
   const colors = ['var(--z1)', 'var(--z2)', 'var(--z3)', 'var(--z4)', 'var(--z5)'];
   const parts = [];
 
@@ -3133,8 +3200,8 @@ function viewStrain(anim) {
   parts.push(
     safe(() => card(
       'Strain-Coach',
-      `${d.target ? `<div class="row between"><span class="muted small">Dein Ziel heute</span><span class="target-pill">${de1(d.target.low)}–${de1(d.target.high)}</span></div>${strainGauge(d.strain, d.target)}` : '<p class="muted small">Ohne Recovery kein Ziel.</p>'}
-      ${d.target && d.strain != null ? `<p class="small" style="margin-bottom:4px">Bisher <b>${de1(d.strain)}</b> von deinem Ziel <b>${de1(d.target.low)}–${de1(d.target.high)}</b> (passend zu Recovery ${d.recovery ?? '–'} %).</p>` : ''}
+      `${d.target ? `<div class="row between"><span class="muted small">${isToday ? 'Dein Ziel heute' : 'Dein Ziel an diesem Tag'}</span><span class="target-pill">${de1(d.target.low)}–${de1(d.target.high)}</span></div>${strainGauge(d.strain, d.target)}` : '<p class="muted small">Ohne Recovery kein Ziel.</p>'}
+      ${d.target && d.strain != null && isToday ? `<p class="small" style="margin-bottom:4px">Bisher <b>${de1(d.strain)}</b> von deinem Ziel <b>${de1(d.target.low)}–${de1(d.target.high)}</b> (passend zu Recovery ${d.recovery ?? '–'} %).</p>` : ''}
       ${coach.remaining ? `<p class="small"><b>${esc(coach.remaining.text)}</b></p>` : ''}
       ${coach.plan ? `<p class="small muted" style="margin-top:6px">${esc(coach.plan)}</p>` : ''}`,
       '',
@@ -3438,7 +3505,7 @@ function renderSheet(force = false) {
       <ul class="lg-list">${sh.lines.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
       <p class="muted small">${esc(Life.why(sh.id))}</p>
       <button class="btn" data-act="sheet-close">Alles klar</button>
-      <button class="btn ghost" data-act="life-undo" data-id="${sh.id}" data-t="${esc(sh.time)}">Doch nicht – rückgängig</button>`;
+      <button class="btn ghost" data-act="life-undo" data-id="${sh.id}" data-t="${esc(sh.time)}" data-date="${esc(sh.date || '')}">Doch nicht – rückgängig</button>`;
   } else if (sh.type === 'lifemore') {
     const now = new Date();
     const cur = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -3507,7 +3574,7 @@ function renderSheet(force = false) {
       const exList = ex.length
         ? `<h3 class="subhead">Übungen (von der Uhr erkannt)</h3><ul class="exlist">${ex.map((x) => `<li><span>${esc(x.name)}</span><b>${x.sets ? `${x.sets} Sätze` : ''}${x.sets && x.reps ? ' · ' : ''}${x.reps ? `${x.reps} Wdh.` : ''}</b></li>`).join('')}</ul>`
         : '';
-      const odd = ls.get(LS.sportAsked, []).includes(String(a.id)) ? null : Sp.suspicious(a);
+      const odd = sportAsked().includes(String(a.id)) ? null : Sp.suspicious(a);
       const fixNote = a.typeGarmin
         ? `<p class="small sp-note">Von dir korrigiert – Garmin hatte „${esc(Sp.sportLabel({ type: a.typeGarmin }))}“ gespeichert.</p>`
         : odd
@@ -3557,7 +3624,7 @@ function renderSheet(force = false) {
       </div>
       <button class="btn" data-act="ill-save" style="margin-top:12px">Speichern</button>`;
   } else if (sh.type === 'ill-cal') {
-    const has = !!ls.get(LS.ics, '');
+    const has = !!icsUrl();
     body = `<h3>Krank-Einträge aus Google Kalender</h3>
       <p class="muted small">Du trägst „Krank“ in deinen Kalender ein? Dann übernimmt Puls das bei jedem Abruf automatisch – auch „Erkältung“, „Grippe“, „Fieber“ oder „Infekt“. Andere Termine liest Puls nicht aus.</p>
       ${has ? '<p class="small" style="margin-top:8px"><b>Verbunden.</b> Neue Einträge kommen beim nächsten Abruf dazu.</p>' : `<ol class="steps small">
@@ -3725,8 +3792,16 @@ sheetEl.addEventListener('change', async (e) => {
   const meal = id ? findMeal(id) : null;
   if (!meal) return;
   let next = null;
-  if (el.dataset.foodG != null) next = Food.scaleItem(meal, Number(el.dataset.foodG), Math.max(0, Number(String(el.value).replace(',', '.')) || 0));
-  else if (el.dataset.foodTitle != null) next = { ...meal, title: el.value.trim().slice(0, 90) || meal.title };
+  if (el.dataset.foodG != null) {
+    const grams = Number(String(el.value).trim().replace(',', '.'));
+    next = Food.scaleItem(meal, Number(el.dataset.foodG), String(el.value).trim() && isNum(grams) ? grams : NaN);
+    if (next === meal) {
+      // leer, 0 oder unverändert: nichts speichern, alten Wert wieder anzeigen (sonst hält renderSheet die Eingabe fest)
+      if (!(grams > 0)) toast('Menge über 0 g eintragen – zum Entfernen den Mülleimer antippen.');
+      el.value = el.defaultValue;
+      return renderSheet(true);
+    }
+  } else if (el.dataset.foodTitle != null) next = { ...meal, title: el.value.trim().slice(0, 90) || meal.title };
   else if (el.dataset.foodType != null) next = { ...meal, type: el.value };
   else if (el.dataset.foodTime != null && /^\d{2}:\d{2}$/.test(el.value)) next = { ...meal, time: el.value };
   if (!next) return;
@@ -3807,7 +3882,7 @@ sheetEl.addEventListener('click', async (e) => {
     logLife(t.dataset.id, time);
   }
   if (act === 'life-undo') {
-    const date = Life.logDate();
+    const date = t.dataset.date || Life.logDate();
     saveJournal(date, Life.removeLog(journal()[date], t.dataset.id, t.dataset.t));
     closeSheet();
     render();
@@ -3817,11 +3892,15 @@ sheetEl.addEventListener('click', async (e) => {
   if (act === 'ics-save' || act === 'ics-remove') {
     const url = act === 'ics-remove' ? '' : String(document.getElementById('ics-url')?.value || '').trim();
     if (act === 'ics-save' && !/^https:\/\/\S+$/.test(url)) return toast('Bitte die Adresse vollständig einfügen (beginnt mit https://).');
+    if (state.demo) {
+      // Demo: deine echte Kalender-Verbindung bleibt, wie sie ist
+      closeSheet();
+      return toast('Demo: nichts verbunden.');
+    }
     if (url) ls.set(LS.ics, url);
     else ls.del(LS.ics);
     closeSheet();
     render();
-    if (state.demo) return toast('Demo: nichts verbunden.');
     toast(url ? 'Verbunden – Puls gleicht deinen Kalender beim Abruf ab.' : 'Kalender getrennt.');
     ls.del(LS.lastTrigger);
     triggerSync({}, { quiet: true });
@@ -4400,10 +4479,12 @@ app.addEventListener('click', async (e) => {
       openSheet({ type: 'lifemore' });
       break;
     case 'feel': {
-      const date = state.model.days[state.model.days.length - 1].date;
-      const on = feelOn(date) === 'sick';
-      ls.set(LS.feel, on ? {} : { date });
+      const on = feelOn(state.model.days[state.model.days.length - 1].date) === 'sick';
+      // Tag des Antippens (nach Mitternacht bis 4 Uhr noch der Vortag), gilt bis zum Entfernen, höchstens 3 Tage
+      const date = Life.logDate();
+      saveFeel(on ? {} : { date, until: E.addDays(date, 2) });
       const own = illLocal();
+      // Am selben Tag wieder entfernt = Versehen: Infekt-Eintrag zurücknehmen; an späteren Tagen bleibt er
       const pos = (own.pos || []).filter((x) => !(x.src === 'feel' && x.s === date));
       if (!on && !pos.some((x) => x.s <= date && (x.e || E.addDays(x.s, 3)) >= date)) pos.push({ s: date, src: 'feel' });
       saveIll({ ...own, pos });
@@ -4413,9 +4494,9 @@ app.addEventListener('click', async (e) => {
       break;
     }
     case 'split': {
-      const labels = splitLabels();
+      const labels = { ...ownSplits() };
       labels[t.dataset.id] = t.dataset.split;
-      ls.set(LS.splits, labels);
+      saveSplits(labels);
       render();
       break;
     }
@@ -4456,13 +4537,23 @@ app.addEventListener('click', async (e) => {
       else openSheet({ type: 'food-text', date: t.dataset.date || todayIso() });
       break;
     case 'food-export': {
-      const blob = new Blob([JSON.stringify({ app: 'Puls', version: VERSION, exported: new Date().toISOString(), meals: state.food }, null, 1)], { type: 'application/json' });
-      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `puls-essen-${todayIso()}.json` });
+      // Demo: nur die Demo-Mahlzeiten – dein echtes Tagebuch bleibt außen vor
+      const blob = new Blob([JSON.stringify({ app: 'Puls', version: VERSION, exported: new Date().toISOString(), ...(state.demo ? { demo: true } : {}), meals: foodList() }, null, 1)], { type: 'application/json' });
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `puls-essen-${todayIso()}${state.demo ? '-demo' : ''}.json` });
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
       break;
     }
     case 'food-wipe':
+      if (state.demo) {
+        // Demo: nur die Demo-Mahlzeiten leeren, das echte Tagebuch (IndexedDB) bleibt unberührt
+        if (confirm('Alle Demo-Mahlzeiten löschen? Dein echtes Essens-Tagebuch bleibt erhalten.')) {
+          state.demoFood = [];
+          toast('Demo-Mahlzeiten gelöscht.');
+          render();
+        }
+        break;
+      }
       if (confirm('Alle Mahlzeiten und Fotos auf diesem iPhone löschen?')) {
         await FoodDB.clear();
         state.food = [];
@@ -4496,7 +4587,7 @@ app.addEventListener('click', async (e) => {
       setSport(t.dataset.id, t.dataset.sport);
       break;
     case 'sport-ok':
-      ls.set(LS.sportAsked, [...new Set([...ls.get(LS.sportAsked, []), String(t.dataset.id)])].slice(-200));
+      addSportAsked(t.dataset.id);
       toast('Alles klar – bleibt Krafttraining.');
       render();
       break;
@@ -4529,10 +4620,14 @@ app.addEventListener('click', async (e) => {
       openSheet({ type: 'act', idx: Number(t.dataset.idx), date: state.model.days[state.sel]?.date });
       break;
     case 'day-prev':
-      selectDay(state.sel - 1);
+      selectDay(foodTodayExtra() ? state.sel : state.sel - 1);
       break;
     case 'day-next':
-      selectDay(state.sel + 1);
+      if (state.sel === state.model.days.length - 1 && foodTodayPossible()) showFoodToday();
+      else selectDay(state.sel + 1);
+      break;
+    case 'food-today':
+      showFoodToday();
       break;
     case 'setup-hide':
       ls.set(LS.setupHidden, true);
@@ -4735,7 +4830,10 @@ app.addEventListener(
     const dx = e.changedTouches[0].clientX - t.x;
     const dy = e.changedTouches[0].clientY - t.y;
     if (Math.abs(dx) < 70 || Math.abs(dy) > 45) return;
-    selectDay(dx > 0 ? state.sel - 1 : state.sel + 1);
+    if (dx > 0) selectDay(foodTodayExtra() ? state.sel : state.sel - 1);
+    else if (state.sel === state.model.days.length - 1 && foodTodayPossible()) {
+      if (!foodTodayExtra()) showFoodToday();
+    } else selectDay(state.sel + 1);
   },
   { passive: true },
 );

@@ -57,6 +57,11 @@ export const toMin = (hhmm) => {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
 };
+/** Uhrzeit als Abend-Minuten: vor 04:00 zählt als nach Mitternacht (+1440) – für Grenzen wie „Essen bis 00:30“. */
+const eveningMin = (hhmm) => {
+  const m = toMin(hhmm);
+  return m != null && m < 4 * 60 ? m + 1440 : m;
+};
 const fmtG = (v) => (v >= 100 ? String(Math.round(v)) : String(r1(v)).replace('.', ','));
 const addDays = (iso, n) => {
   const d = new Date(iso + 'T12:00:00Z');
@@ -141,8 +146,10 @@ export function applyProduct(item, product) {
   const k = item.g / 100;
   const val = (key, fallback) => (per(key) != null ? r1(per(key) * k) : fallback);
   const name = [product.brands?.split(',')[0]?.trim(), product.product_name].filter(Boolean).join(' ');
+  const rest = { ...item };
+  delete rest.per100; // neue Nährwerte: alte Werte pro 100 g gelten nicht mehr
   return {
-    ...item,
+    ...rest,
     name: name ? name.slice(0, 80) : item.name,
     kcal: Math.round(kcal100 * k),
     p: val('proteins', item.p),
@@ -223,17 +230,33 @@ export function guessType(time) {
   return t < 10.5 * 60 ? 'fruehstueck' : t < 14.5 * 60 ? 'mittagessen' : t < 17.5 * 60 ? 'snack' : 'abendessen';
 }
 
-/** Menge eines Lebensmittels ändern: alle Nährwerte (und die Mikros der Mahlzeit anteilig) skalieren. */
+const r4 = (v) => Math.round(v * 1e4) / 1e4;
+
+/** Nährwerte pro 100 g eines Lebensmittels (gespeichert oder aus Menge und Werten), ohne Menge: null. */
+function per100Of(it) {
+  if (it.per100 && typeof it.per100 === 'object') return it.per100;
+  if (!(it.g > 0)) return null;
+  return Object.fromEntries(ITEM_KEYS.map((key) => [key, r4(((it[key] || 0) * 100) / it.g)]));
+}
+
+/**
+ * Menge eines Lebensmittels ändern: alle Nährwerte (und die Mikros der Mahlzeit anteilig) skalieren.
+ * Gerechnet wird immer von den Werten pro 100 g aus – so geht beim Hin- und Herändern nichts verloren.
+ * 0 g oder ein leeres Feld werden nicht übernommen (zum Entfernen gibt es den Mülleimer).
+ */
 export function scaleItem(meal, idx, grams) {
   const it = meal.items[idx];
-  if (!it || !isNum(grams) || grams < 0) return meal;
-  const k = it.g > 0 ? grams / it.g : 0;
+  if (!it || !isNum(grams) || grams <= 0) return meal;
+  const g = Math.round(grams);
+  if (g <= 0 || g === Math.round(it.g || 0)) return meal;
+  const per100 = per100Of(it);
   const before = mealTotals(meal).kcal;
   const items = meal.items.map((x, j) => {
     if (j !== idx) return x;
-    const out = { ...x, g: Math.round(grams) };
-    for (const key of ITEM_KEYS) if (key !== 'g') out[key] = r1((x[key] || 0) * k);
-    out.menge = `${Math.round(grams)} g`;
+    // Ohne bisherige Menge (0 g) gibt es keinen Bezug: nur die Menge setzen, Nährwerte bleiben
+    if (!per100) return { ...x, g, menge: `${g} g` };
+    const out = { ...x, g, per100, menge: `${g} g` };
+    for (const key of ITEM_KEYS) out[key] = r1(((per100[key] || 0) * g) / 100);
     return out;
   });
   return withMicroScaled({ ...meal, items }, before);
@@ -248,7 +271,8 @@ export function removeItem(meal, idx) {
 function withMicroScaled(meal, kcalBefore) {
   const after = mealTotals(meal).kcal;
   const k = kcalBefore > 0 ? after / kcalBefore : 1;
-  const micro = Object.fromEntries(Object.entries(meal.micro || {}).map(([key, v]) => [key, r1((v || 0) * k)]));
+  // genauer als 0,1 speichern, damit kleine Mengen hin und zurück nichts verlieren
+  const micro = Object.fromEntries(Object.entries(meal.micro || {}).map(([key, v]) => [key, r4((v || 0) * k)]));
   return { ...meal, micro };
 }
 
@@ -377,7 +401,8 @@ export function dayReview(meals, ctx = {}) {
   // Timing: letzte Mahlzeit und Koffein vs. Schlafenszeit
   const food = meals.filter((m) => m.type !== 'getraenk' && mealTotals(m).kcal >= 150);
   const last = food.length ? food[food.length - 1] : null;
-  const cut = toMin(plan?.lastMeal);
+  // Grenze relativ zur Schlafenszeit: „bis 00:30“ liegt nach Mitternacht, nicht am Morgen
+  const cut = eveningMin(plan?.lastMeal);
   if (last && cut != null && (toMin(last.time) ?? 0) > cut && (toMin(last.time) ?? 0) > 17 * 60) {
     add('warn', 'late', `Letzte Mahlzeit um ${last.time} – später als 3 Std. vor dem Schlafen (bis ${plan.lastMeal}).`);
     score -= 8;
@@ -461,7 +486,7 @@ export function foodEffects(food, days, planFor = () => null) {
     const plan = planFor(date);
     const solid = meals.filter((m) => m.type !== 'getraenk' && mealTotals(m).kcal >= 150);
     const lastMin = solid.length ? toMin(solid[solid.length - 1].time) : null;
-    const cut = toMin(plan?.lastMeal) ?? 20 * 60;
+    const cut = eveningMin(plan?.lastMeal) ?? 20 * 60;
     rows.push({
       date,
       rec: n.recovery,
