@@ -175,3 +175,43 @@ test('Widget: nach der geplanten Zeit „Jetzt ins Bett“, danach „Noch … S
   const plan = await show({ bed: rel + 60, late: rel + 140, wake: 420, eff: 0.9 });
   assert.ok(plan.includes('INS BETT') && plan.includes(payload.bed), plan.join(' | '));
 });
+
+test('P23: Widget im Krankheitsmodus und mit Serie (Flamme bzw. eingefroren)', async () => {
+  const { installScriptable } = await import('./scriptable-mock.mjs');
+  const store = makeDemoStore({ now: new Date('2026-11-10T08:30:00') });
+  const model = E.analyze(store, {});
+  const sickFrom = E.addDays(model.days[model.days.length - 1].date, -1);
+  const payload = widgetPayload(model, { pauses: [{ s: sickFrom, k: 'krank' }] });
+  assert.deepEqual(payload.sick, { day: 2, stage: 'rest' });
+  assert.equal(payload.target, null);
+  const code = widgetScript({ url: 'https://example.org/puls/w-x.json', keyHex: crypto.createHmac('sha256', PASS).update('puls-widget-key-v1').digest('hex'), app: 'https://example.org/puls/' });
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  // Widget rechnet mit der echten Uhrzeit: Datum auf heute, sonst gilt es als veraltet
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const show = async (data, family, parameter = null) => {
+    const box = sealWidget({ ...data, date: today, at: new Date().toISOString() }, PASS);
+    const log = installScriptable({ fetchJSON: async () => JSON.parse(JSON.stringify(box)), family, parameter, accessory: family.startsWith('accessory') });
+    await new AsyncFunction(code)();
+    assert.ok(!log.texts.some((t) => t.startsWith('Puls:')), `${family}: Fehler-Widget ${log.texts.join(' | ')}`);
+    return log.texts;
+  };
+  const sick = { ...payload, streak: { n: 12, k: 'target', p: 1 } };
+  for (const family of ['large', 'medium']) {
+    const t = await show(sick, family);
+    assert.ok(t.includes('Krankheitsmodus · Tag 2'), `${family}: ${t.join(' | ')}`);
+    assert.ok(t.includes('Heute: Pause'), t.join(' | '));
+  }
+  assert.ok((await show(sick, 'accessoryRectangular', 'training')).includes('Krankheitsmodus · Tag 2'));
+  // Serie: Zahl neben der Flamme (groß im Kopf, klein oben rechts)
+  const plain = { ...widgetPayload(model), streak: { n: 12, k: 'target', p: 0 } };
+  assert.ok((await show(plain, 'large')).includes('12'));
+  assert.ok((await show(plain, 'small')).includes('12'));
+  const none = { ...widgetPayload(model), streak: null };
+  assert.ok(!(await show(none, 'small')).includes('12'));
+  // alte Widget-Datei ohne die neuen Felder: läuft wie bisher
+  const old = { ...widgetPayload(model) };
+  delete old.sick;
+  delete old.streak;
+  for (const family of ['large', 'medium', 'small']) await show(old, family);
+});

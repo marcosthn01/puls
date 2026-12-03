@@ -511,3 +511,121 @@ export function illnessBlock(model, i = model.days.length - 1) {
   if (early.length) L.push(`Bei dir schlägt zuerst an: ${early.slice(0, 2).map((e) => `${e.label} (${e.hits}/${e.of})`).join(', ')}.`);
   return L.join('\n');
 }
+
+// ---------------------------------------------------------------- Krankheitsmodus (wie Oura „Rest Mode“)
+//
+// Pausen (bleiben auf dem Gerät und reisen verschlüsselt im Zustandsblock): [{ s, u, e?, k, inf?, f? }]
+//   s   erster Tag · u geplantes Ende (krank: nach 14 Tagen, dann fragt Puls nach) · e tatsächliches Ende
+//   k   'krank' oder 'urlaub' · inf  1 = als Infekt bestätigt, 0 = kein Infekt · f  symptomfreie Tage
+// Im Krankheitsmodus pausieren Strain-Ziel, Trainings-Erinnerungen, Wochenziele und Serien. Rückkehr: 2 Tage ohne
+// Symptome → locker in Zone 1–2 → steigern, sobald Ruhepuls ≤ Basis + 3 bpm und HRV ≥ Basis − 10 % (Basis ohne Infekt).
+
+export const SICK = { days: 14, extend: 7, away: 7, free: 2, rhrPlus: 3, hrvMinus: 0.1, tempPlus: 0.3, respPlus: 1, quiet: 7, asked: 10, maxPauses: 40, maxLen: 60 };
+export const PAUSE_KINDS = { krank: 'Krank', urlaub: 'Urlaub' };
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const dayDiff = (a, b) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 864e5);
+export { dayDiff };
+/** Vorzeichen-Text ohne „−0“: ±0 bei gerundet null. */
+const sgn = (v, digits = 0) => (Number(v.toFixed(digits)) === 0 ? `±${(0).toFixed(digits).replace('.', ',')}` : signed(v, digits));
+
+/** Pausen prüfen: nur bekannte Felder und Daten, höchstens 40 (älteste fallen weg), sortiert nach Beginn. */
+export function cleanPauses(raw) {
+  const out = [];
+  for (const x of Array.isArray(raw) ? raw : []) {
+    if (!x || typeof x !== 'object' || !DAY.test(String(x.s || '')) || !PAUSE_KINDS[x.k]) continue;
+    const def = addDays(x.s, (x.k === 'krank' ? SICK.days : SICK.away) - 1);
+    const u = DAY.test(String(x.u || '')) && x.u >= x.s ? (x.u > addDays(x.s, SICK.maxLen) ? addDays(x.s, SICK.maxLen) : x.u) : def;
+    const p = { s: x.s, u, k: x.k };
+    if (DAY.test(String(x.e || '')) && x.e >= x.s) p.e = x.e > u ? u : x.e;
+    if (x.inf === 0 || x.inf === 1) p.inf = x.inf;
+    const f = Array.isArray(x.f) ? [...new Set(x.f.filter((d) => DAY.test(String(d)) && d >= x.s))].sort().slice(-21) : [];
+    if (f.length) p.f = f;
+    out.push(p);
+  }
+  return out.sort((a, b) => (a.s < b.s ? -1 : a.s > b.s ? 1 : 0)).slice(-SICK.maxPauses);
+}
+
+/** Letzter Tag einer Pause: das tatsächliche Ende, sonst das geplante. */
+export const pauseEnd = (p) => p.e || p.u;
+
+/** Pause, in der ``date`` liegt (die neueste), optional nur einer Art – oder null. */
+export function pauseOn(pauses, date, kind = null) {
+  const list = cleanPauses(pauses);
+  for (let k = list.length - 1; k >= 0; k--) {
+    const p = list[k];
+    if ((!kind || p.k === kind) && p.s <= date && date <= pauseEnd(p)) return p;
+  }
+  return null;
+}
+
+/**
+ * Krankheitsmodus an ``date``: { on, pause, day (1 = erster Tag), left (Tage bis zum geplanten Ende), expired }.
+ * ``expired``: der Modus ist abgelaufen, ohne dass du ihn beendet hast – er ist dann sicher aus (Push, Widget),
+ * die App fragt nach, ob du wieder gesund bist.
+ */
+export function sickMode(pauses, date) {
+  const list = cleanPauses(pauses).filter((p) => p.k === 'krank');
+  const cur = [...list].reverse().find((p) => p.s <= date && date <= pauseEnd(p)) || null;
+  const stale = cur ? null : [...list].reverse().find((p) => !p.e && p.u < date && p.s <= date) || null;
+  return { on: !!cur, pause: cur || stale, day: cur ? dayDiff(cur.s, date) + 1 : null, left: cur ? dayDiff(date, pauseEnd(cur)) : null, expired: !!stale };
+}
+
+/**
+ * „Zurück zur Basis“: letzte Nacht (bis 2 Tage zurück) gegen deine Basis ohne Infekt-Phasen – Ruhepuls, HRV,
+ * Hauttemperatur und Atmung. ``back``: Ruhepuls ≤ Basis + 3 und HRV ≥ Basis − 10 % (bekannte der beiden).
+ */
+export function backToBase(model, i = model.days.length - 1) {
+  const days = model.days;
+  let k = i;
+  while (k > Math.max(0, i - 2) && !isNum(days[k].rhr) && !isNum(days[k].hrv)) k--;
+  const d = days[k];
+  const b = d.base || {};
+  const items = [];
+  if (isNum(d.rhr) && b.rhr && isNum(b.rhr.mean)) {
+    const delta = d.rhr - b.rhr.mean;
+    items.push({ key: 'rhr', label: 'Ruhepuls', value: d.rhr, base: b.rhr.mean, delta, unit: 'bpm', ok: delta <= SICK.rhrPlus, text: `${sgn(delta)} bpm`, goal: `bis +${SICK.rhrPlus}` });
+  }
+  if (isNum(d.hrv) && d.hrv > 0 && b.hrv && isNum(b.hrv.mean)) {
+    const ref = Math.exp(b.hrv.mean);
+    const delta = 100 * (d.hrv / ref - 1);
+    items.push({ key: 'hrv', label: 'HRV', value: d.hrv, base: ref, delta, unit: '%', ok: delta >= -100 * SICK.hrvMinus, text: `${sgn(delta)} %`, goal: `ab −${Math.round(100 * SICK.hrvMinus)} %` });
+  }
+  if (isNum(d.skinTemp) && b.temp && isNum(b.temp.mean)) {
+    const delta = d.skinTemp - b.temp.mean;
+    items.push({ key: 'temp', label: 'Temperatur', value: d.skinTemp, base: b.temp.mean, delta, unit: '°C', ok: delta <= SICK.tempPlus, text: `${sgn(delta, 1)} °C`, goal: `bis +${String(SICK.tempPlus).replace('.', ',')}` });
+  }
+  if (isNum(d.resp) && b.resp && isNum(b.resp.mean)) {
+    const delta = d.resp - b.resp.mean;
+    items.push({ key: 'resp', label: 'Atmung', value: d.resp, base: b.resp.mean, delta, unit: '/Min.', ok: delta <= SICK.respPlus, text: `${sgn(delta, 1)} /Min.`, goal: `bis +${SICK.respPlus}` });
+  }
+  const gate = items.filter((x) => x.key === 'rhr' || x.key === 'hrv');
+  return { date: d.date, items, known: gate.length, back: gate.length ? gate.every((x) => x.ok) : null };
+}
+
+/** Symptomfreie Tage in Folge bis ``date`` (ist heute noch nicht angetippt: bis gestern). Symptome heute: 0. */
+export function freeRun(pause, date, { sickToday = false } = {}) {
+  if (!pause || sickToday) return 0;
+  const free = new Set(pause.f || []);
+  let k = free.has(date) ? date : addDays(date, -1);
+  let n = 0;
+  while (free.has(k) && k >= pause.s) {
+    n++;
+    k = addDays(k, -1);
+  }
+  return n;
+}
+
+/**
+ * Rückkehr-Plan im Krankheitsmodus: Stufe 'rest' (Pause, bis 2 Tage ohne Symptome), 'easy' (locker Zone 1–2 –
+ * Ruhepuls oder HRV noch nicht zurück, oder erst der erste lockere Tag) oder 'build' (steigern – Werte zurück an
+ * der Basis und mindestens ein lockerer Tag ohne Symptome hinter dir). null ohne Modus.
+ * ``sickToday``: du fühlst dich heute angeschlagen. ``date``: „heute“, falls die Daten von heute noch fehlen.
+ */
+export function returnPlan(model, i, pauses, { sickToday = false, date = model.days[i].date } = {}) {
+  const mode = sickMode(pauses, date);
+  if (!mode.on) return null;
+  const free = freeRun(mode.pause, date, { sickToday });
+  const base = backToBase(model, i);
+  const stage = free < SICK.free ? 'rest' : base.back === true && free > SICK.free ? 'build' : 'easy';
+  return { ...mode, date, free, freeToday: !sickToday && (mode.pause.f || []).includes(date), base, stage };
+}

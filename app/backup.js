@@ -16,6 +16,7 @@ export const PARTS = {
   journal: 'days', // Morgen-Check und Lifestyle: je Datum vereinigt
   profile: 'fill', // Objekte: fehlende Felder ergänzen
   goals: 'fill',
+  pauses: 'pauses', // Krankheitsmodus und Urlaub: je Beginn und Art vereinigt
   settings: 'fill',
   splits: 'fill',
   pushPrefs: 'fill',
@@ -100,6 +101,12 @@ function mergePart(how, local, backup) {
       pos: [...pos, ...(Array.isArray(backup.pos) ? backup.pos : []).filter((x) => x?.s && !have.has(key(x)))],
       neg: [...new Set([...(Array.isArray(local.neg) ? local.neg : []), ...(Array.isArray(backup.neg) ? backup.neg : [])])],
     };
+  }
+  if (how === 'pauses') {
+    if (!Array.isArray(local) || !Array.isArray(backup)) return local;
+    const key = (x) => `${x?.k || ''}|${x?.s || ''}`;
+    const have = new Set(local.map(key));
+    return [...local, ...backup.filter((x) => x?.s && x?.k && !have.has(key(x)))].sort((a, b) => (a.s < b.s ? -1 : a.s > b.s ? 1 : 0));
   }
   return local; // 'keep'
 }

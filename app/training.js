@@ -243,11 +243,13 @@ const when = (days, iso) => (days === 1 ? 'gestern' : days === 2 ? 'vorgestern' 
  * Trainingsempfehlung für heute.
  * Ergebnis: { kind: 'gym'|'bike'|'rest'|'done'|'none', title, sub, level, bullets, alt, … }
  */
-export function trainingPlan(model, i = model.days.length - 1, { labels = {}, feel = null, journal = {} } = {}) {
+export function trainingPlan(model, i = model.days.length - 1, { labels = {}, feel = null, journal = {}, sick = null } = {}) {
   const d = model.days[i];
   const prof = trainingProfile(model, i, { labels });
   const ill = illnessRisk(model, i, { feel, journal });
   const base = { profile: prof, ill, date: d.date };
+  // Krankheitsmodus (``sick`` = returnPlan): Pause, dann locker, dann steigern – kein Ziel-Strain
+  if (sick?.on) return { ...base, ...sickPlan(model, i, sick), sick };
   if (d.recovery == null) {
     return { ...base, kind: 'none', title: 'Warte auf deine Nacht', sub: 'Sobald Schlaf und HRV da sind, steht hier dein Training.', bullets: [], level: null };
   }
@@ -446,9 +448,53 @@ export function trainingPlan(model, i = model.days.length - 1, { labels = {}, fe
   return { ...base, kind: kind === 'free' ? 'free' : kind, level, title: plan.title, sub: plan.sub, bullets: bullets.filter(Boolean).slice(0, 4), alt, min: plan.min ?? null, hrTarget: plan.hrTarget ?? null, split, volume: plan.volume ?? null, strainAfter: plan.strainAfter ?? null };
 }
 
+/**
+ * Training im Krankheitsmodus nach dem Rückkehr-Plan: 'rest' Pause · 'easy' locker in Zone 1–2 (20–30 Min.,
+ * Puls unter Zone 2) · 'build' langsam steigern (erst halbe Dosis). Strain-Ziel und Gym-Volumen pausieren.
+ */
+export function sickPlan(model, i, sick) {
+  const d = model.days[i];
+  const zones = hrZones(d.rhrRef ?? 60, model.settings?.maxHr ?? 190);
+  const day = `Krankheitsmodus, Tag ${sick.day}`;
+  const notBack = (sick.base?.items || []).filter((x) => (x.key === 'rhr' || x.key === 'hrv') && !x.ok).map((x) => `${x.label} ${x.text}`);
+  if (sick.stage === 'build') {
+    return {
+      kind: 'free',
+      level: 'moderat',
+      title: 'Langsam steigern',
+      sub: `${day} – Ruhepuls und HRV sind zurück an deiner Basis. Erst halbe Dosis, nach 2–3 guten Tagen wieder normal.`,
+      bullets: ['Keine harten Intervalle und kein Maximalgewicht in dieser Woche.', 'Fühlst du dich wieder gesund, beende den Krankheitsmodus.'],
+      alt: null,
+    };
+  }
+  if (sick.stage === 'easy') {
+    return {
+      kind: 'free',
+      level: 'locker',
+      title: 'Locker · Zone 1–2',
+      sub: `${day} – 20–30 Min. Rad oder Spazieren, Puls unter ${zones[1].hi} bpm.`,
+      bullets: [
+        `2 Tage ohne Symptome – locker bewegen ist okay.${notBack.length ? ` Noch nicht zurück: ${notBack.join(', ')}.` : ''}`,
+        sick.base?.back ? 'Ruhepuls und HRV sind zurück – nach einem lockeren Tag ohne Symptome darfst du steigern.' : 'Steigern erst, wenn Ruhepuls ≤ Basis + 3 und HRV ≥ Basis − 10 %.',
+        'Kommen Symptome zurück: wieder Pause.',
+      ],
+      alt: null,
+    };
+  }
+  return {
+    kind: 'rest',
+    level: 'pause',
+    title: 'Pause',
+    sub: `${day} – Ruhe ist jetzt dein Training. Strain-Ziel und Erinnerungen pausieren.`,
+    bullets: ['Viel trinken, früh schlafen, Alkohol meiden.', 'Locker anfangen erst nach 2 Tagen ohne Symptome.', 'Fieber, Atemnot oder Brustschmerz: ärztlich abklären.'],
+    alt: 'Wenn du dich gut fühlst: 10–20 Min. an die frische Luft.',
+  };
+}
+
 /** Kurztext für Benachrichtigung und Coach. */
 export function planLine(p) {
   if (!p) return '';
+  if (p.sick?.on) return p.kind === 'rest' ? `Pause (Krankheitsmodus, Tag ${p.sick.day})` : `${p.title} (Krankheitsmodus)`;
   return p.kind === 'rest' ? 'Heute Pause' : p.kind === 'none' ? '' : `${p.title}${p.sub ? ` – ${p.sub.split(' – ')[0]}` : ''}`;
 }
 
@@ -477,6 +523,11 @@ export function trainingBlock(model, i = model.days.length - 1, opts = {}) {
   L(`Infekt-Frühwarnung: ${ill.label}${ill.signals.length ? ` (${ill.signals.map((x) => x.text).join('; ')})` : ''}.${ill.note ? ` ${ill.note}` : ''}`);
   if (ill.p != null) L(`Infekt-Risiko nächste 3 Tage: ${Math.round(ill.p * 100)} %${ill.rel ? ` (${ill.rel.toFixed(1).replace('.', ',')}× seine Basis)` : ''}.`);
   if (opts.feel === 'sick') L('Er hat heute angegeben, dass er sich angeschlagen fühlt.');
+  if (p.sick?.on) {
+    const st = { rest: 'Pause', easy: 'locker in Zone 1–2', build: 'langsam steigern' }[p.sick.stage];
+    const back = (p.sick.base?.items || []).map((x) => `${x.label} ${x.text}`).join(', ');
+    L(`Er ist im Krankheitsmodus (Tag ${p.sick.day}, ${p.sick.free} symptomfreie Tage, Rückkehr-Stufe: ${st}). Ziel-Strain und Wochenziele pausieren – rate nicht zu Training über die Stufe hinaus.${back ? ` Abstand zur Basis: ${back}.` : ''}`);
+  }
   return out.join('\n');
 }
 

@@ -1031,3 +1031,136 @@ test('P19: Anstrengung kommt verschlüsselt mit dem Zustand, steht im Abendberic
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- P23: Krankheitsmodus, Sonntags-Bilanz mit Hebel, Widget mit Serie ---
+import { SICK_PAUSED, cleanLever, confFor, goalsFor, pausesFor, weeklyReport } from '../sync/notify.mjs';
+
+const SICK = [{ s: E.addDays(today, -2), k: 'krank' }];
+const kindsAt = (m, t, sent, opts = {}) => dueMessages(m, t, sent, {}, opts).map((x) => x.kind);
+
+test('P23: Im Krankheitsmodus keine Schritt-, Trainings- oder Mittags-Pushes – der Morgenbericht kommt weiter', () => {
+  const lazy = todayWith({ steps: 1200, stepGoal: 9000 }, null);
+  // ohne Modus kommen alle drei
+  assert.ok(kindsAt(lazy, at(12, 30), { morning: today }).includes('midday'));
+  assert.ok(kindsAt(model, at(16), { morning: today }).includes('afternoon'));
+  assert.ok(kindsAt(lazy, at(18, 20), { morning: today }).includes('steps'));
+  // im Modus keiner – aber abgehakt, damit nicht jeder Lauf erneut Garmin fragt
+  const opts = { pauses: SICK };
+  assert.deepEqual(kindsAt(lazy, at(12, 30), { morning: today }, opts), []);
+  assert.ok(!kindsAt(model, at(16), { morning: today }, opts).includes('afternoon'));
+  assert.ok(!kindsAt(lazy, at(18, 20), { morning: today }, opts).includes('steps'));
+  assert.ok(evaluate(lazy, at(12, 30), { morning: today }, {}, opts).checked.includes('midday'));
+  assert.ok(evaluate(model, at(16), { morning: today }, {}, opts).checked.includes('afternoon'));
+  // Morgenbericht weiter: mit Tag, Rückkehr-Stufe und Abstand zur Basis, ohne Trainingsplan
+  const m = dueMessages(model, at(7, 30), {}, {}, opts).find((x) => x.kind === 'morning');
+  assert.ok(m, 'Morgenbericht fehlt');
+  assert.match(m.title, /Krankheitsmodus Tag 3 · Recovery \d+ %$/);
+  assert.match(m.body, /^Zurück zur Basis: /m);
+  if (model.days.at(-1).sleepScore) assert.match(m.body, /^Schlaf-Score \d+/m);
+  assert.doesNotMatch(m.body, /^Training: /m);
+  assert.match(morningShort(model, model.days.length - 1, opts).title, /Krankheitsmodus/);
+  // Planer: die pausierten Arten sind nicht offen (kein Abruf ihretwegen)
+  const st = { subscription: {}, sent: { morning: today }, morningDone: today, pauses: SICK };
+  for (const t of [at(12, 30), at(16), at(18, 20)]) assert.deepEqual(openKinds({ now: t, state: st, model }).filter((k) => SICK_PAUSED.includes(k)), []);
+  assert.ok(openKinds({ now: at(16), state: { ...st, pauses: [] }, model }).includes('afternoon'));
+  // nach 14 Tagen ohne Ende sicher aus, ebenso nach dem Beenden; Urlaub pausiert keine Erinnerungen
+  assert.ok(kindsAt(lazy, at(12, 30), { morning: today }, { pauses: [{ s: E.addDays(today, -20), k: 'krank' }] }).includes('midday'));
+  assert.ok(kindsAt(lazy, at(18, 20), { morning: today }, { pauses: [{ s: E.addDays(today, -5), e: E.addDays(today, -1), k: 'krank' }] }).includes('steps'));
+  assert.ok(kindsAt(lazy, at(12, 30), { morning: today }, { pauses: [{ s: today, k: 'urlaub' }] }).includes('midday'));
+});
+
+test('P23: Abendbericht im Krankheitsmodus ohne Ziel-Strain und Schritte, Freitags-Ziel pausiert', () => {
+  const i = model.days.length - 1;
+  const ev = eveningReport(model, i, at(20), { pauses: SICK });
+  assert.doesNotMatch(ev.title, /Ziel/);
+  assert.doesNotMatch(ev.body, /Schritten/);
+  if (!(model.days[i].acts || []).some((a) => a.dur >= 600)) assert.match(ev.body, /Krankheitsmodus, Tag 3/);
+  assert.match(eveningReport(model, i, at(20)).body, /Schritten/);
+  // Freitag: Intensitätsminuten-Erinnerung fällt im Modus weg
+  const friday = model.days.map((d) => d.date).filter((d) => E.weekday(d) === 5).pop();
+  const keys = Object.keys(store.days).filter((k) => k <= friday);
+  const mf = E.analyze({ ...store, days: Object.fromEntries(keys.map((k) => [k, store.days[k]])) }, {});
+  const fri = at(16, 0, friday);
+  const sickFri = [{ s: E.addDays(friday, -1), k: 'krank' }];
+  assert.ok(evaluate(mf, fri, {}, {}).messages.some((x) => x.kind === 'weekly') || evaluate(mf, fri, {}, {}).checked.includes('weekly'));
+  const r = evaluate(mf, fri, {}, {}, { pauses: sickFri });
+  assert.ok(!r.messages.some((x) => x.kind === 'weekly'));
+  assert.ok(r.checked.includes('weekly'));
+  assert.ok(!openKinds({ now: fri, state: { subscription: {}, sent: {}, pauses: sickFri }, model: mf }).includes('weekly'));
+});
+
+test('P23: Sonntags Wochenbericht mit Zielbilanz und Vorschlag aus dem stärksten Hebel', () => {
+  const sunday = model.days.map((d) => d.date).filter((d) => E.weekday(d) === 0).pop();
+  const keys = Object.keys(store.days).filter((k) => k <= sunday);
+  const m2 = E.analyze({ ...store, days: Object.fromEntries(keys.map((k) => [k, store.days[k]])) }, {});
+  const i = m2.days.length - 1;
+  const goals = { train: 4, sleepH: 7, steps: 6000 };
+  const lever = { label: 'Alkohol', v: -12, what: 'HRV' };
+  const w = dueMessages(m2, at(17, 0, sunday), {}, {}, { goals, lever }).find((x) => x.kind === 'weekly');
+  assert.ok(w && w.title.startsWith('Deine Woche'));
+  assert.match(w.body, /^Wochenziele: \d von 3 geschafft \(Training \d+\/4( ✓)?, Schlaf \d\/7( ✓)?, Schritte \d\/7( ✓)?\)\.$/m);
+  assert.match(w.body, /^Dein stärkster Hebel: Alkohol – danach ist deine HRV im Schnitt 12 % tiefer\./m);
+  // ohne Hebel: das Ziel, das am weitesten zurückliegt
+  assert.match(weeklyReport(m2, i, { goals: { train: 7, sleepH: 11, steps: 40000 } }).body, /^Nächste Woche zuerst: .+\.$/m);
+  // ohne Ziele wie bisher; ganze Woche krank: Ziele pausiert
+  assert.doesNotMatch(weeklyReport(m2, i, {}).body, /Wochenziele/);
+  assert.match(weeklyReport(m2, i, { goals, pauses: [{ s: E.addDays(sunday, -6), k: 'krank', u: sunday }] }).body, /^Wochenziele pausiert/m);
+  // Hebel und Ziele aus dem Zustand: nur gültige Werte
+  assert.deepEqual(cleanLever({ label: 'Alkohol', v: -12.44, what: 'HRV', x: 1 }), { label: 'Alkohol', v: -12.4, what: 'HRV' });
+  assert.equal(cleanLever({ label: 5, v: 3 }), null);
+  assert.equal(cleanLever({ label: 'x', v: 'viel' }), null);
+  assert.equal(cleanLever(null), null);
+  assert.equal(goalsFor({}), null);
+  assert.equal(goalsFor({ goals: { train: 99, steps: 9000 } }).train, E.GOAL_DEFAULTS.train);
+  assert.deepEqual(pausesFor({ pauses: [{ s: '2026-11-01', k: 'krank' }, { s: 'kaputt', k: 'krank' }, { s: '2026-11-02', k: 'party' }] }), [{ s: '2026-11-01', u: '2026-11-14', k: 'krank' }]);
+  assert.equal(confFor({ illness: { conf: [] } }), null);
+});
+
+test('P23: Widget zeigt den Krankheitsmodus statt Ziel und die längste Serie', () => {
+  const w = widgetPayload(model, { pauses: SICK });
+  assert.deepEqual(w.sick, { day: 3, stage: 'rest' });
+  assert.equal(w.target, null);
+  assert.equal(w.plan.kind, 'rest');
+  assert.equal(w.plan.short, 'Pause');
+  const plain = widgetPayload(model);
+  assert.equal(plain.sick, null);
+  assert.ok(Array.isArray(plain.target));
+  assert.ok(plain.streak === null || (plain.streak.n > 0 && ['target', 'bed'].includes(plain.streak.k) && plain.streak.p === 0), JSON.stringify(plain.streak));
+  if (w.streak) assert.equal(w.streak.p, 1); // heute pausiert: eingefroren
+  assert.match(w.plan.sub, /^Krankheitsmodus, Tag 3$/);
+});
+
+test('P23 Ende-zu-Ende: Krankheitsmodus aus den Daten – Morgenbericht ja, Mittags-Hinweis nein, Hebel verschlüsselt', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'puls-p23-'));
+  try {
+    const s = makeDemoStore({ now: new Date('2026-11-09T12:30:00') });
+    Object.assign(s.days['2026-11-09'].stats, { steps: 1200, stepGoal: 9000 });
+    s.pauses = [{ s: '2026-11-08', k: 'krank', u: '2026-11-21' }]; // so legt der Abruf set.pauses ab
+    await writeData(dir, s);
+    const lever = { label: 'Alkohol', v: -12, what: 'HRV' };
+    const r1 = await notifyIn(dir, 'send', { env: { GITHUB_EVENT_NAME: 'push', PULS_NOW: BERLIN('12:30') }, inputs: { illness: await block({ sub: SUB, lever }, { sub: 'cccc3333dddd4444' }) } });
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.deepEqual((await pushState(dir)).lever, lever);
+    assert.doesNotMatch(r1.stdout, /Alkohol|krank/i);
+    const r2 = await notifyIn(dir, 'send', { env: { PULS_NOW: BERLIN('12:47') }, inputs: { source: 'verlauf' } });
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.deepEqual(r2.sent.map((x) => x.msg.kind), ['morning']);
+    assert.match(r2.sent[0].msg.title, /Krankheitsmodus Tag 2/);
+    const st = await pushState(dir);
+    assert.equal(st.sent.midday, '2026-11-09'); // abgehakt, nicht gesendet
+    assert.equal(st.midHints, undefined);
+    // Widget: Modus und Pause
+    const file = fs.readdirSync(path.join(dir, 'cache')).find((f) => /^w-[0-9a-f]+\.json$/.test(f));
+    const w = openWidget(readJson(cacheFile(dir, file)), PASS);
+    assert.deepEqual(w.sick, { day: 2, stage: 'rest' });
+    assert.equal(w.target, null);
+    // ohne Modus wieder der Mittags-Hinweis
+    s.pauses = [];
+    await writeData(dir, s);
+    const r3 = await notifyIn(dir, 'send', { env: { PULS_NOW: BERLIN('12:30') }, inputs: { source: 'verlauf' } });
+    assert.equal(r3.status, 0, r3.stderr);
+    assert.equal(r3.sent.length, 0); // midday ist heute schon abgehakt
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

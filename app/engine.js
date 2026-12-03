@@ -3189,20 +3189,24 @@ export function weekMonthNote(model, i, verdict, rows) {
   return { text: `Woche und Monat laufen auseinander: ${wk}, ${mo} – ${tail}`, week: verdict.label, month: mon.verdict.label };
 }
 
-/** Tagesrückblick (abends): Belastung gegen Ziel, Bewegung, Stress und was heute Nacht wichtig ist. ``now`` wie bei bedtimeStatus. */
-export function dayReview(model, i = model.days.length - 1, { now = null } = {}) {
+/**
+ * Tagesrückblick (abends): Belastung gegen Ziel, Bewegung, Stress und was heute Nacht wichtig ist. ``now`` wie bei
+ * bedtimeStatus. ``paused``: Krankheitsmodus – kein Strain- und kein Schrittziel.
+ */
+export function dayReview(model, i = model.days.length - 1, { now = null, paused = false } = {}) {
   const d = model.days[i];
   if (d.strain == null) return null;
   const st = d.stats || {};
   const items = [];
   let title;
-  if (d.target) {
+  if (paused) title = `Strain ${d.strain.toFixed(1).replace('.', ',')} – Ziel pausiert, Ruhe zählt`;
+  else if (d.target) {
     if (d.strain < d.target.low) title = `Strain ${d.strain.toFixed(1).replace('.', ',')} – unter deinem Ziel`;
     else if (d.strain > d.target.high) title = `Strain ${d.strain.toFixed(1).replace('.', ',')} – über deinem Ziel`;
     else title = `Strain ${d.strain.toFixed(1).replace('.', ',')} – genau im Ziel`;
   } else title = `Strain ${d.strain.toFixed(1).replace('.', ',')}`;
   if (d.acts.length) items.push(`${d.acts.length} ${d.acts.length === 1 ? 'Aktivität' : 'Aktivitäten'}, zusammen ${fmtDurLong(d.acts.reduce((t, a) => t + (a.dur || 0) / 60, 0))}`);
-  if (isNum(st.steps)) items.push(`${Math.round(st.steps).toLocaleString('de-DE')} Schritte${isNum(st.stepGoal) ? (st.steps >= st.stepGoal ? ' – Ziel geschafft' : ` – ${Math.round(st.stepGoal - st.steps).toLocaleString('de-DE')} unter Ziel`) : ''}`);
+  if (isNum(st.steps)) items.push(`${Math.round(st.steps).toLocaleString('de-DE')} Schritte${isNum(st.stepGoal) && !paused ? (st.steps >= st.stepGoal ? ' – Ziel geschafft' : ` – ${Math.round(st.stepGoal - st.steps).toLocaleString('de-DE')} unter Ziel`) : ''}`);
   if (isNum(st.stress)) {
     const lv = stressLevel(st.stress);
     items.push(`Stress Ø ${st.stress} (${lv === 'Ruhe' ? lv : lv.toLowerCase()})`);
@@ -3218,19 +3222,284 @@ export function dayReview(model, i = model.days.length - 1, { now = null } = {})
   return { title, items, tonight };
 }
 
-/** Wochenziele (Mo–heute): Trainingstage, Schlafnächte, Schrittziel-Tage. */
-export function weekGoals(model, i, goals = {}) {
-  const g = { train: 4, sleepH: 7.5, steps: 8000, ...goals };
-  const last = model.days[i];
+// ---------------------------------------------------------------- Krankheitsmodus, Pausen, Serien, Wochenziele
+
+export const { SICK, PAUSE_KINDS, cleanPauses, pauseOn, pauseEnd, sickMode, backToBase, freeRun, returnPlan } = Infekt;
+const dayDiff = Infekt.dayDiff;
+
+/**
+ * Krankheitsmodus vorschlagen: ab Infekt-Stufe „hoch“ (Messwerte) oder wenn du dich an 2 Tagen in Folge angeschlagen
+ * fühlst (``feelDays``: Tage mit „angeschlagen“, dazu „krank“ im Morgen-Check). Nervt nicht: höchstens einmal je Episode –
+ * nicht, wenn du in den letzten 10 Tagen abgelehnt hast (``asked`` = Datum) oder ein Krankheitsmodus vor weniger als
+ * 7 Tagen endete (die Werte brauchen nach dem Infekt noch, bis sie zurück sind).
+ */
+export function sickSuggest(model, i = model.days.length - 1, { feelDays = [], journal = null, pauses = [], asked = null } = {}) {
+  const d = model.days[i];
+  const date = d.date;
+  if (sickMode(pauses, date).on) return null;
+  if (asked && asked <= date && dayDiff(asked, date) < SICK.asked) return null;
+  const recent = cleanPauses(pauses).some((p) => p.k === 'krank' && p.s <= date && dayDiff(pauseEnd(p), date) < SICK.quiet);
+  if (recent) return null;
+  const feel = new Set(feelDays);
+  const sickOn = (dt) => feel.has(dt) || !!journal?.[dt]?.krank;
+  const y = addDays(date, -1);
+  if ((d.ill?.level ?? 0) >= 3) return { why: 'level', text: 'Deine Werte zeigen deutliche Infekt-Zeichen.' };
+  if ((sickOn(date) && sickOn(y)) || (sickOn(y) && sickOn(addDays(date, -2)))) return { why: 'feel', text: 'Du fühlst dich seit 2 Tagen angeschlagen.' };
+  return null;
+}
+
+/**
+ * Pausierte Tage (Serien frieren ein, Wochenziele zählen sie nicht): Krankheitsmodus und Urlaub, bekannte Infekte
+ * (aus dem Modell, höchstens 60 Tage je Infekt) und Tage unterwegs (Lifestyle-Log oder – ohne Tagebuch – die
+ * Störfaktoren aus den Daten, ``conf``).
+ */
+export function pausedDays(model, { pauses = [], journal = null, conf = null } = {}) {
+  const out = new Set();
+  const days = model?.days || [];
+  if (!days.length) return out;
+  const first = days[0].date;
+  const stop = addDays(days[days.length - 1].date, 7);
+  const span = (s, e) => {
+    const end = e < addDays(s, SICK.maxLen) ? e : addDays(s, SICK.maxLen);
+    for (let dt = s < first ? first : s; dt <= end && dt <= stop; dt = addDays(dt, 1)) out.add(dt);
+  };
+  for (const p of cleanPauses(pauses)) span(p.s, pauseEnd(p));
+  for (const e of model.illness?.episodes || []) if (isDayKey(e.s) && isDayKey(e.e)) span(e.s, e.e);
+  for (const [dt, e] of Object.entries(isObj(journal) ? journal : {})) if (e && (e.unterwegs || e._t?.unterwegs?.length)) out.add(dt);
+  for (const [dt, c] of Object.entries(isObj(conf) ? conf : {})) if (c?.u) out.add(dt);
+  return out;
+}
+
+/** Verhalten an einem Tag laut Morgen-Check oder Lifestyle-Log. Kaffee zählt nur nach 14 Uhr (wie die Frage). */
+export function behaved(entry, id) {
+  if (!entry || typeof entry !== 'object') return false;
+  const times = Array.isArray(entry._t?.[id]) ? entry._t[id] : [];
+  if (id === 'koffein') return entry.koffein === true || times.some((t) => (clockMin(t) ?? 0) >= 14 * 60);
+  return !!entry[id] || times.length > 0;
+}
+
+export const STREAK_MILESTONES = [7, 30, 100];
+const STREAK_MAX = 400;
+export const STREAK_LABELS = { target: 'Im Ziel', bed: 'Pünktlich im Bett', check: 'Morgen-Check' };
+
+/**
+ * Serien (rückwirkend aus deinen Daten): „Im Ziel“ (Strain im Zielbereich oder empfohlener Ruhetag eingehalten),
+ * „Pünktlich im Bett“ (±30 Min. um die geplante Schlafenszeit) und „Morgen-Check“ (ausgefüllt). Pausierte Tage
+ * (krank, unterwegs, Urlaub) und Tage ohne Messung frieren die Serie ein, statt sie zu reißen. Heute zählt, sobald
+ * es geschafft ist; offen reißt es nichts. Ohne Tagebuch (``journal`` null) keine Morgen-Check-Serie.
+ * Ergebnis: { target, bed, check, paused, best } – je Serie { key, label, n, today: 'hit'|'open'|'miss'|'paused' }.
+ */
+export function streaks(model, i = model.days.length - 1, { journal = null, pauses = [], conf = null } = {}) {
+  const days = model.days;
+  const paused = pausedDays(model, { pauses, journal, conf });
+  const plans = new Map();
+  const planBed = (k) => {
+    if (!plans.has(k)) plans.set(k, bedtimePlan(model, k).bed);
+    return plans.get(k);
+  };
+  const TOL = 0.5; // wie der Abendbericht: knapp drüber zählt noch
+  const inTarget = (k, today) => {
+    const d = days[k];
+    if (!d.target || !isNum(d.strain)) return null;
+    // Ruhetag empfohlen (Warnsignale, Infekt-Stufe „hoch“): eingehalten, solange der Strain nicht übers Ziel geht
+    if (d.alarm || (d.ill?.level ?? 0) >= 3) return d.strain > d.target.high + TOL ? false : today ? null : true;
+    if (d.strain > d.target.high + TOL) return false;
+    if (d.strain >= d.target.low) return true;
+    return today ? null : false;
+  };
+  const onTime = (k) => {
+    const bed = days[k].sleep?.bed;
+    if (k < 1 || !isNum(bed)) return null;
+    return Math.abs(bed - planBed(k - 1)) <= 30;
+  };
+  const checked = (k, today) => (journal?.[addDays(days[k].date, -1)]?._done ? true : today ? null : false);
+  const run = (key, fn) => {
+    let n = 0;
+    let today = 'open';
+    for (let k = i; k >= 0 && i - k < STREAK_MAX; k--) {
+      const isToday = k === i;
+      if (paused.has(days[k].date)) {
+        if (isToday) today = 'paused';
+        continue;
+      }
+      const r = fn(k, isToday);
+      if (isToday) today = r === true ? 'hit' : r === false ? 'miss' : 'open';
+      if (r === false) break;
+      if (r === true) n++;
+    }
+    return { key, label: STREAK_LABELS[key], n, today };
+  };
+  const target = run('target', inTarget);
+  const bed = run('bed', onTime);
+  const check = journal ? run('check', checked) : null;
+  const all = [target, bed, check].filter(Boolean);
+  return { target, bed, check, paused: paused.has(days[i].date), best: all.reduce((a, b) => (b.n > a.n ? b : a), all[0]) };
+}
+
+/**
+ * Neue Meilensteine (7, 30, 100 Tage) gegenüber dem, was schon gefeiert wurde (``seen``: { Serie: Meilenstein }).
+ * Reißt eine Serie, sinkt der Merker – beim nächsten Mal gibt es den Meilenstein wieder.
+ * Ergebnis: { hits: [{ key, label, m }], seen }.
+ */
+export function streakMilestones(st, seen = {}) {
+  const hits = [];
+  const next = {};
+  for (const s of [st?.target, st?.bed, st?.check]) {
+    if (!s) continue;
+    const reached = STREAK_MILESTONES.filter((m) => s.n >= m).pop() || 0;
+    const before = isNum(seen?.[s.key]) ? seen[s.key] : 0;
+    if (reached > before) hits.push({ key: s.key, label: s.label, m: reached });
+    next[s.key] = reached;
+  }
+  return { hits, seen: next };
+}
+
+/** Standard-Wochenziele. Wochenende (Sa–So) mit eigenen Werten: sleepHWe/stepsWe (null = wie Mo–Fr). */
+export const GOAL_DEFAULTS = { train: 4, sleepH: 7.5, sleepHWe: null, steps: 8000, stepsWe: null, z2: 0, kraft: 0, bed: false, alc: null, caf: false };
+/** Vorlagen für die Wochenziele. */
+export const GOAL_TEMPLATES = {
+  fit: { label: 'Fitter werden', text: '4 Trainingstage, 150 Min. Zone 2, 60 Min. Kraft', goals: { train: 4, sleepH: 7.5, sleepHWe: 8, steps: 8000, stepsWe: 8000, z2: 150, kraft: 60, bed: false, alc: null, caf: false } },
+  erholung: { label: 'Mehr Erholung', text: 'Mehr Schlaf, feste Bettzeit, kaum Alkohol, kein Kaffee nach 14 Uhr', goals: { train: 3, sleepH: 8, sleepHWe: 8.5, steps: 7000, stepsWe: 7000, z2: 0, kraft: 0, bed: true, alc: 1, caf: true } },
+  abnehmen: { label: 'Abnehmen', text: 'Viel Bewegung, Kraft gegen Muskelverlust, wenig Alkohol', goals: { train: 4, sleepH: 7.5, sleepHWe: 8, steps: 10000, stepsWe: 8000, z2: 180, kraft: 90, bed: false, alc: 1, caf: false } },
+};
+const numIn = (v, lo, hi) => (isNum(Number(v)) && v !== '' && v !== null && Number(v) >= lo && Number(v) <= hi ? Number(v) : null);
+
+/** Gespeicherte Wochenziele prüfen und ergänzen (auch das alte Format { train, sleepH, steps }). */
+export function normGoals(raw = {}) {
+  const x = isObj(raw) ? raw : {};
+  const g = { ...GOAL_DEFAULTS };
+  g.train = numIn(x.train, 0, 7) ?? g.train;
+  g.sleepH = numIn(x.sleepH, 4, 12) ?? g.sleepH;
+  g.sleepHWe = numIn(x.sleepHWe, 4, 12);
+  g.steps = numIn(x.steps, 500, 50000) ?? g.steps;
+  g.stepsWe = numIn(x.stepsWe, 500, 50000);
+  g.z2 = numIn(x.z2, 0, 1500) ?? 0;
+  g.kraft = numIn(x.kraft, 0, 1500) ?? 0;
+  g.bed = x.bed === true;
+  g.alc = numIn(x.alc, 0, 7);
+  g.caf = x.caf === true;
+  if (GOAL_TEMPLATES[x.tpl]) g.tpl = x.tpl;
+  return g;
+}
+
+const isWeekendDay = (iso) => [0, 6].includes(weekday(iso));
+const fmtH = (h) => String(Math.round(h * 100) / 100).replace('.', ',');
+const fmtK = (n) => (n >= 1000 ? `${String(Math.round(n / 100) / 10).replace('.', ',')}k` : String(Math.round(n)));
+
+/** Minuten in Zone 2 an einem Tag: aus dem Tagespuls, ohne ihn aus den Einheiten. */
+function zone2Min(d, S) {
+  if (Array.isArray(d.zoneMin)) return d.zoneMin[1] || 0;
+  return (d.acts || []).reduce((t, a) => t + (actZones(a, d, S)?.zones?.[1]?.min || 0), 0);
+}
+const strengthMin = (d) => (d.acts || []).filter((a) => Sp.activityKind(a) === 'gym').reduce((t, a) => t + (a.dur || 0) / 60, 0);
+const trainingDay = (d) => (d.acts || []).some((a) => (a.dur || 0) >= 600) || (d.strain ?? 0) >= 12;
+
+/**
+ * Wochenziele (Mo–So um Tag ``i``) mit „bis heute fällig“: Tagesziele (Schlaf, Schritte, Schlafenszeit, kein Kaffee
+ * nach 14 Uhr) zählen nur Tage, die schon entschieden sind – vergangene, heute erst, wenn es geschafft ist (Schlaf
+ * und Bettzeit: sobald die Nacht da ist; Kaffee: erst, wenn es schiefging). Wochenziele (Trainingstage, Zone-2- und
+ * Kraftminuten) anteilig bis heute. Pausierte Tage (krank, unterwegs, Urlaub) zählen nicht und kürzen die Wochenziele.
+ * ``journal`` null: Verhaltensziele aus dem Tagebuch fehlen (Ausnahme Alkohol über ``conf`` aus den Daten).
+ * Ergebnis: { goals, start, days, paused, pausedToday, allPaused, items: [{ key, label, kind, done, due, goal, … }], met, of }.
+ */
+export function weekGoals(model, i, goals = {}, { journal = null, pauses = [], conf = null } = {}) {
+  const g = normGoals(goals);
+  const days = model.days;
+  const last = days[i];
   const back = (weekday(last.date) + 6) % 7;
-  const week = model.days.slice(Math.max(0, i - back), i + 1);
+  const start = addDays(last.date, -back);
+  const dates = Array.from({ length: 7 }, (_, k) => addDays(start, k));
+  const paused = pausedDays(model, { pauses, journal, conf });
+  const elapsed = dates.slice(0, back + 1);
+  const active = elapsed.filter((dt) => !paused.has(dt));
+  const weekActive = dates.filter((dt) => !paused.has(dt)).length;
+  const dayOf = (dt) => (model.index?.[dt] != null ? days[model.index[dt]] : null);
+  const today = last.date;
+  const share = (n) => (weekActive ? (n * weekActive) / 7 : 0);
+  const items = [];
+  // Wochenziel: anteilig bis heute (am Mittwoch 3 von 7 Tagen)
+  const weekly = (key, label, unit, perWeek, value, sub) => {
+    if (!(perWeek > 0)) return;
+    const step = unit === 'Min.' ? 5 : 1; // Minuten auf 5 gerundet
+    const rnd = (v) => Math.round(v / step) * step;
+    const goal = rnd(share(perWeek));
+    const due = weekActive ? Math.min(goal, rnd((goal * active.length) / weekActive)) : 0;
+    const done = Math.round(elapsed.reduce((t, dt) => t + (dayOf(dt) ? value(dayOf(dt)) : 0), 0));
+    items.push({ key, label, kind: 'week', unit, done, due, goal, sub, ok: done >= due, reached: done >= goal });
+  };
+  // Tagesziel: ``hit(d, dt)`` → true/false; ``known(d, dt, hit)`` → zählt heute schon?
+  const daily = (key, label, sub, hit, todayKnown) => {
+    let done = 0;
+    let due = 0;
+    for (const dt of active) {
+      const d = dayOf(dt);
+      const h = d ? hit(d, dt) : false;
+      if (dt === today && !todayKnown(d, h)) continue;
+      due++;
+      if (h) done++;
+    }
+    items.push({ key, label, kind: 'days', unit: 'Tage', done, due, goal: weekActive, sub, ok: done >= due, reached: done >= weekActive });
+  };
+  weekly('train', 'Training', 'Tage', g.train, (d) => (trainingDay(d) ? 1 : 0), `${g.train} Tage pro Woche`);
+  const sleepGoal = (dt) => (isWeekendDay(dt) && g.sleepHWe != null ? g.sleepHWe : g.sleepH);
+  const stepGoal = (dt) => (isWeekendDay(dt) && g.stepsWe != null ? g.stepsWe : g.steps);
+  const we = (a, b, f) => (b != null && b !== a ? `${f(a)} Mo–Fr · ${f(b)} Sa–So` : f(a));
+  daily('sleep', 'Schlaf', `Nächte ≥ ${we(g.sleepH, g.sleepHWe, (h) => `${fmtH(h)} Std.`)}`, (d, dt) => isNum(d.sleepMin) && d.sleepMin >= sleepGoal(dt) * 60, (d) => !!d?.sleep);
+  daily('steps', 'Schritte', `Tage ≥ ${we(g.steps, g.stepsWe, fmtK)}`, (d, dt) => (d.stats?.steps ?? 0) >= stepGoal(dt), (d, h) => h);
+  weekly('z2', 'Zone 2', 'Min.', g.z2, (d) => zone2Min(d, model.settings), `${g.z2} Min. pro Woche`);
+  weekly('kraft', 'Kraft', 'Min.', g.kraft, strengthMin, `${g.kraft} Min. pro Woche`);
+  if (g.bed) {
+    const plans = new Map();
+    const planBed = (k) => (plans.has(k) ? plans.get(k) : plans.set(k, bedtimePlan(model, k).bed).get(k));
+    daily('bed', 'Bettzeit', '±30 Min. um deinen Plan', (d) => d.i >= 1 && isNum(d.sleep?.bed) && Math.abs(d.sleep.bed - planBed(d.i - 1)) <= 30, (d) => isNum(d?.sleep?.bed));
+  }
+  const confAlc = (dt) => (conf?.[dt]?.a || 0) > 0;
+  const alcKnown = journal != null || isObj(conf);
+  if (g.alc != null && alcKnown) {
+    const done = elapsed.filter((dt) => (journal ? behaved(journal[dt], 'alkohol') : confAlc(dt))).length;
+    items.push({ key: 'alc', label: 'Alkohol', kind: 'max', unit: 'Abende', done, due: g.alc, goal: g.alc, sub: `höchstens ${g.alc}× pro Woche`, ok: done <= g.alc, reached: done <= g.alc });
+  }
+  if (g.caf && journal) daily('caf', 'Kein Kaffee', 'nach 14 Uhr', (d, dt) => !behaved(journal[dt], 'koffein'), (d, h) => !h);
+  const by = Object.fromEntries(items.map((x) => [x.key, x]));
+  const counted = items.filter((x) => x.kind === 'max' || x.due > 0);
   return {
     goals: g,
-    days: week.length,
-    train: { done: week.filter((d) => d.acts.length || (d.strain ?? 0) >= 12).length, goal: g.train },
-    sleep: { done: week.filter((d) => d.sleepMin != null && d.sleepMin >= g.sleepH * 60).length, goal: 7 },
-    steps: { done: week.filter((d) => (d.stats?.steps ?? 0) >= g.steps).length, goal: 7 },
+    start,
+    days: elapsed.length,
+    paused: elapsed.length - active.length,
+    pausedToday: paused.has(today),
+    allPaused: !active.length,
+    items,
+    met: counted.filter((x) => x.ok).length,
+    of: counted.length,
+    // wie bisher: train/sleep/steps
+    train: by.train || { done: 0, goal: 0, due: 0 },
+    sleep: by.sleep,
+    steps: by.steps,
   };
+}
+
+/** Zielbilanz als Satz (Sonntags-Push, Coach): „Wochenziele: 3 von 4 geschafft – Schlaf 5/7, …“. Leer ohne Ziele. */
+export function goalBalance(wg) {
+  if (!wg) return '';
+  if (wg.allPaused) return 'Wochenziele pausiert – erst gesund werden bzw. ankommen.';
+  const list = wg.items.filter((x) => x.kind === 'max' || x.due > 0);
+  if (!list.length) return '';
+  // Wochensummen zählen gegen das Wochenziel (sonntags ist anteilig = ganz), Tagesziele gegen das Fällige
+  const shown = (x) => (x.kind === 'week' ? [x.goal, x.reached] : x.kind === 'max' ? [x.goal, x.ok] : [x.due, x.ok]);
+  const met = list.filter((x) => shown(x)[1]).length;
+  return `Wochenziele: ${met} von ${list.length} geschafft (${list.map((x) => `${x.label} ${x.done}/${shown(x)[0]}${shown(x)[1] ? ' ✓' : ''}`).join(', ')}).`;
+}
+
+/** Vorschlag aus dem stärksten Hebel (P22): { label, v (Effekt in %), what (HRV/Recovery) } – leer ohne Hebel. */
+export function leverTip(lv) {
+  if (!lv || typeof lv.label !== 'string' || !isNum(lv.v) || Math.round(lv.v) === 0) return '';
+  const label = lv.label.slice(0, 40);
+  const what = lv.what === 'Recovery' ? 'Recovery' : 'HRV';
+  const pct = Math.abs(Math.round(lv.v));
+  return lv.v < 0
+    ? `Dein stärkster Hebel: ${label} – danach ist deine ${what} im Schnitt ${pct} % tiefer. Nächste Woche an 1–2 Abenden mehr darauf verzichten.`
+    : `Dein stärkster Hebel: ${label} – danach ist deine ${what} im Schnitt ${pct} % höher. Plane es nächste Woche 2–3-mal ein.`;
 }
 
 /** Stress der letzten Tage als Tageswerte (für Woche/Monat). */

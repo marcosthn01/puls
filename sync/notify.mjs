@@ -15,6 +15,9 @@
 //   steps     – früher Abend: noch fehlende Schritte oder „geschafft“
 //   bedtime   – kurz vor der empfohlenen Schlafenszeit
 //   pad       – nach dem Walking-Pad (vom iPhone-Kurzbefehl): Schritte heute
+// Krankheitsmodus (aus der App, ``pauses``): Mittags-, Nachmittags- (Trainingsziel), Schritt- und Freitags-
+// Nachrichten pausieren; Morgen- und Abendbericht kommen weiter (mit Rückkehr-Plan statt Training). Nach dem
+// geplanten Ende (14 Tage) ist der Modus sicher aus, auch wenn die App nicht geöffnet wird.
 // Jede Art hat ein Gültigkeitsfenster (WINDOWS): Lässt GitHub einen geplanten Lauf aus, holt der nächste
 // im Fenster sie nach. Sind in einem Lauf mehrere fällig, kommt eine gebündelte Nachricht.
 // Schlüssel, Abo und Versandstatus liegen verschlüsselt im Zwischenspeicher (push.enc.json) und als
@@ -103,6 +106,8 @@ export const KINDS = {
   pad: 'Walking-Pad',
 };
 const wants = (state, kind) => state?.prefs?.[kind] !== false;
+/** Im Krankheitsmodus pausiert: Bewegung/Stress mittags, Trainingsziel, Schritte (und freitags das Wochenziel). */
+export const SICK_PAUSED = ['midday', 'afternoon', 'steps'];
 
 function bedtimeWindow(model, now) {
   if (!model || model.empty) return false;
@@ -128,10 +133,11 @@ export function needsNightWatch(model, now) {
 export function openKinds({ now, state, model }) {
   if (!state?.subscription) return [];
   const sent = state.sent || {};
-  const open = (k) => wants(state, k) && sent[k] !== now.date && inWin(now.minutes, WINDOWS[k]);
+  const sick = E.sickMode(state.pauses, now.date).on;
+  const open = (k) => wants(state, k) && sent[k] !== now.date && inWin(now.minutes, WINDOWS[k]) && !(sick && SICK_PAUSED.includes(k));
   const out = ['midday', 'afternoon', 'steps', 'evening'].filter(open);
   if (state.morningDone === now.date && open('morning')) out.unshift('morning');
-  if ((now.weekday === 0 || now.weekday === 5) && open('weekly')) out.push('weekly');
+  if ((now.weekday === 0 || (now.weekday === 5 && !sick)) && open('weekly')) out.push('weekly');
   if (open('bedtime') && bedtimeWindow(model, now)) out.push('bedtime');
   return out;
 }
@@ -301,9 +307,11 @@ export function sleepScoreLine(d) {
 }
 
 /** Morgenbericht als Push: Recovery, Nacht, Schlaf-Score, Körperwerte gegenüber deinem Normalbereich, Training, Schlafenszeit. */
-export function morningReport(model, i = model.days.length - 1) {
+export function morningReport(model, i = model.days.length - 1, { pauses = [] } = {}) {
   const d = model.days[i];
   const ill = d.ill?.level ?? 0;
+  const sick = E.returnPlan(model, i, pauses);
+  if (sick) return sickMorning(model, i, sick);
   const plan = T.trainingPlan(model, i, { labels: model.labels || {} });
   const lines = [];
   const sleep = d.sleepMin != null ? `Schlaf ${E.fmtDur(d.sleepMin)} Std.${d.perf != null ? ` (${round(d.perf)} % vom Bedarf)` : ''}` : '';
@@ -339,14 +347,41 @@ export function morningReport(model, i = model.days.length - 1) {
   return { title, body: lines.join('\n') };
 }
 
-/** Kurzfassung des Morgenberichts (ab 11 Uhr, meist in der Mittags-Nachricht): Recovery, Schlaf, Training, Bett. */
-export function morningShort(model, i = model.days.length - 1) {
+/** „Zurück zur Basis: Ruhepuls +5 bpm (bis +3), HRV −14 % (ab −10 %)“ – leer ohne Werte. */
+export function baseLine(base) {
+  const xs = (base?.items || []).filter((x) => x.key === 'rhr' || x.key === 'hrv');
+  if (!xs.length) return '';
+  return `Zurück zur Basis: ${xs.map((x) => `${x.label} ${x.text}${x.ok ? ' ✓' : ` (${x.goal})`}`).join(', ')}.`;
+}
+
+/**
+ * Morgenbericht im Krankheitsmodus: Tag und Recovery, Rückkehr-Stufe, Abstand zur Basis, Schlaf (mit Score) und
+ * Schlafenszeit – kein Trainingsziel.
+ */
+function sickMorning(model, i, sick) {
   const d = model.days[i];
-  const full = morningReport(model, i);
+  const stage = { rest: 'Heute Pause – Ruhe ist jetzt dein Training.', easy: '2 Tage ohne Symptome: heute locker in Zone 1–2 (20–30 Min.).', build: 'Werte zurück an deiner Basis: langsam steigern, erst halbe Dosis.' }[sick.stage];
+  const lines = [stage];
+  const bl = baseLine(sick.base);
+  if (bl) lines.push(bl);
+  if (d.sleepMin != null) lines.push(`Schlaf ${E.fmtDur(d.sleepMin)} Std.${d.perf != null ? ` (${round(d.perf)} % vom Bedarf)` : ''}`);
+  const ss = sleepScoreLine(d);
+  if (ss) lines.push(ss);
+  const bed = E.bedtimePlan(model, i)?.bed;
+  if (bed != null) lines.push(`Heute früh ins Bett: ${E.fmtClock(bed)}.`);
+  const rec = d.recovery != null ? ` · Recovery ${d.recovery} %` : '';
+  return { title: `🤒 Morgenbericht · Krankheitsmodus Tag ${sick.day}${rec}`, body: lines.join('\n') };
+}
+
+/** Kurzfassung des Morgenberichts (ab 11 Uhr, meist in der Mittags-Nachricht): Recovery, Schlaf, Training, Bett. */
+export function morningShort(model, i = model.days.length - 1, { pauses = [] } = {}) {
+  const d = model.days[i];
+  const full = morningReport(model, i, { pauses });
   const ill = d.ill?.level ?? 0;
   const title = full.title.replace('Morgenbericht · ', '');
   const parts = [];
-  if (ill >= 2 || d.alarm) parts.push(full.body.split('\n')[0]);
+  if (E.sickMode(pauses, d.date).on) parts.push(full.body.split('\n')[0]);
+  else if (ill >= 2 || d.alarm) parts.push(full.body.split('\n')[0]);
   else {
     if (d.sleepMin != null) parts.push(`Schlaf ${E.fmtDur(d.sleepMin)} Std.`);
     if (d.sleepScore) parts.push(`Schlaf-Score ${d.sleepScore.value}`);
@@ -360,11 +395,13 @@ export function morningShort(model, i = model.days.length - 1) {
 }
 
 /** Abendbericht als Push: Training mit Sportart laut Garmin und Rückblick-Satz, Strain gegenüber Ziel, Schritte, Schlafenszeit (wie in der App). */
-export function eveningReport(model, i = model.days.length - 1, now = null) {
+export function eveningReport(model, i = model.days.length - 1, now = null, { pauses = [] } = {}) {
   const d = model.days[i];
   const st = d.stats || {};
   const strain = d.strain ?? 0;
-  const t = d.target;
+  const sick = E.sickMode(pauses, d.date);
+  // Krankheitsmodus: kein Ziel-Strain
+  const t = sick.on ? null : d.target;
   const state = !t ? '' : strain < t.low ? `unter Ziel ${round(t.low)}–${round(t.high)}` : strain <= t.high + 0.5 ? 'im Ziel ✓' : 'über dem Ziel';
   const title = `🌙 Abendbericht · Strain ${de1(strain)}${state ? ` ${state}` : ''}`;
   const lines = [];
@@ -388,12 +425,14 @@ export function eveningReport(model, i = model.days.length - 1, now = null) {
       recap = '';
     }
     if (recap) lines.push(recap);
+  } else if (sick.on) {
+    lines.push(`Krankheitsmodus, Tag ${sick.day}: Ruhe zählt – gut gemacht.`);
   } else {
     const plan = T.trainingPlan(model, i, { labels: model.labels || {} });
     lines.push(plan.kind === 'rest' ? 'Ruhetag wie geplant – gut für die Erholung.' : 'Heute kein Training – morgen ist es wieder fällig.');
   }
   const goal = E.isNum(st.stepGoal) && st.stepGoal > 0 ? st.stepGoal : 8000;
-  if (E.isNum(st.steps)) lines.push(`${n0(st.steps)} von ${n0(goal)} Schritten${st.steps >= goal ? ' ✓' : ''}${E.isNum(st.stress) ? ` · Stress Ø ${round(st.stress)}` : ''}`);
+  if (E.isNum(st.steps) && !sick.on) lines.push(`${n0(st.steps)} von ${n0(goal)} Schritten${st.steps >= goal ? ' ✓' : ''}${E.isNum(st.stress) ? ` · Stress Ø ${round(st.stress)}` : ''}`);
   const ill = d.ill?.level ?? 0;
   if (ill >= 1) lines.push(`Infekt-Risiko ${E.ILL_LEVELS[ill]} – heute besonders früh schlafen, kein Alkohol.`);
   else if (d.rpeDrift) lines.push('Dein Training fühlt sich zuletzt härter an, als dein Puls zeigt – heute früh schlafen hilft.');
@@ -404,11 +443,33 @@ export function eveningReport(model, i = model.days.length - 1, now = null) {
 }
 
 /**
+ * Sonntags-Wochenbericht: Urteil der Woche, Zielbilanz (Wochenziele aus der App, Alkohol aus den Störfaktoren der Daten –
+ * das Tagebuch bleibt auf dem Gerät) und ein Vorschlag aus dem stärksten Hebel (P22, von der App verschlüsselt
+ * mitgeschickt). Ohne Hebel: das Ziel, das am weitesten zurückliegt.
+ */
+export function weeklyReport(model, i, { goals = null, pauses = [], lever = null, conf = null } = {}) {
+  const w = E.weeklyAssessment(model, i);
+  if (w.current.recovery == null) return null;
+  const lines = [`Ø Recovery ${round(w.current.recovery)} % · ${w.current.green} grüne Tage. ${w.verdict.text}`];
+  const wg = goals ? E.weekGoals(model, i, goals, { pauses, conf }) : null;
+  const bal = E.goalBalance(wg);
+  if (bal) lines.push(bal);
+  let tip = E.leverTip(lever);
+  if (!tip && wg && !wg.allPaused) {
+    const behind = wg.items.filter((x) => x.kind !== 'max' && x.due > 0 && x.done < (x.kind === 'week' ? x.goal : x.due)).sort((a, b) => a.done / (a.kind === 'week' ? a.goal : a.due) - b.done / (b.kind === 'week' ? b.goal : b.due))[0];
+    if (behind) tip = `Nächste Woche zuerst: ${behind.label} (${behind.sub}).`;
+  }
+  if (tip) lines.push(tip);
+  return { title: `Deine Woche: ${w.verdict.label}`, body: lines.join('\n') };
+}
+
+/**
  * Was jetzt fällig ist: ``messages`` (zu senden) und ``checked`` (Arten, die heute geprüft sind und
  * nichts zu sagen haben – zählen als erledigt, damit nicht jeder Lauf erneut Garmin fragt).
- * ``sent`` je Art das Datum, an dem sie erledigt wurde · ``hints`` Daten der letzten Mittags-Hinweise.
+ * ``sent`` je Art das Datum, an dem sie erledigt wurde · ``hints`` Daten der letzten Mittags-Hinweise ·
+ * ``pauses`` Krankheitsmodus/Urlaub, ``goals`` Wochenziele, ``lever`` stärkster Hebel, ``conf`` Störfaktoren (aus den Daten).
  */
-export function evaluate(model, now, sent = {}, prefs = {}, { hints = [] } = {}) {
+export function evaluate(model, now, sent = {}, prefs = {}, { hints = [], pauses = [], goals = null, lever = null, conf = null } = {}) {
   const out = [];
   const checked = [];
   if (!model || model.empty) return { messages: out, checked };
@@ -420,15 +481,19 @@ export function evaluate(model, now, sent = {}, prefs = {}, { hints = [] } = {})
   const st = d.stats || {};
   const goal = E.isNum(st.stepGoal) && st.stepGoal > 0 ? st.stepGoal : 8000;
   const steps = E.isNum(st.steps) ? st.steps : null;
+  // Krankheitsmodus: Bewegung, Trainingsziel, Schritte und das Freitags-Ziel pausieren (gelten als erledigt)
+  const sick = E.sickMode(pauses, now.date).on;
+  if (sick) for (const k of [...SICK_PAUSED, ...(now.weekday === 5 ? ['weekly'] : [])]) if (due(k)) checked.push(k);
+  const live = (k) => due(k) && !(sick && (SICK_PAUSED.includes(k) || (k === 'weekly' && now.weekday === 5)));
 
   // Morgenbericht, sobald die Nacht da ist – ab 11 Uhr als Kurzfassung
   if (due('morning') && d.recovery != null) {
     const short = now.minutes >= SHORT_FROM;
-    out.push({ kind: 'morning', ...(short ? morningShort(model, i) : morningReport(model, i)), short, tag: 'morning', url: `${site}?tab=heute` });
+    out.push({ kind: 'morning', ...(short ? morningShort(model, i, { pauses }) : morningReport(model, i, { pauses })), short, tag: 'morning', url: `${site}?tab=heute` });
   }
 
   // Mittag: Stress deutlich über deiner Basis? Sonst: deutlich weniger Bewegung als sonst? Höchstens 3 in 7 Tagen.
-  if (due('midday')) {
+  if (live('midday')) {
     const capped = recentHints(hints, now.date).length >= MIDDAY_MAX_WEEK;
     const msg = capped ? null : middayHint(model, i, now);
     if (msg) out.push(msg);
@@ -436,7 +501,7 @@ export function evaluate(model, now, sent = {}, prefs = {}, { hints = [] } = {})
   }
 
   // Nachmittag (14–18:30 Uhr): Trainingsziel – ab 17 Uhr als „heute noch“
-  if (due('afternoon') && d.target) {
+  if (live('afternoon') && d.target) {
     const coach = E.buildCoach(model, i);
     const strain = d.strain ?? 0;
     const late = now.minutes >= LATE_AFTERNOON;
@@ -454,20 +519,19 @@ export function evaluate(model, now, sent = {}, prefs = {}, { hints = [] } = {})
     if (msg) out.push({ kind: 'afternoon', ...msg, tag: 'afternoon' });
     // Roter Tag, Strain noch im Rahmen: bis 17 Uhr offen lassen – „Genug für heute“ kann noch kommen
     else if (late || !(d.alarm || d.zone === 'red')) checked.push('afternoon');
-  } else if (due('afternoon')) {
+  } else if (live('afternoon')) {
     // Ohne Nacht kein Ziel: nichts zu sagen – erledigt, sonst fragte jeder Lauf bis 18:30 erneut Garmin
     checked.push('afternoon');
   }
 
-  // Freitag: Intensitätsminuten der Woche · Sonntag: Wochenbericht
-  if (due('weekly') && (now.weekday === 5 || now.weekday === 0)) {
+  // Freitag: Intensitätsminuten der Woche · Sonntag: Wochenbericht mit Zielbilanz und Vorschlag
+  if (live('weekly') && (now.weekday === 5 || now.weekday === 0)) {
     let msg = null;
     if (now.weekday === 5) {
       const im = weekIntensity(model);
       if (im < 150) msg = { title: `Noch ${150 - im} Intensitätsminuten diese Woche`, body: `Bisher ${im} von 150. Am Wochenende z. B. ${Math.ceil((150 - im) / 2 / 5) * 5} Min. zügig Radfahren oder Joggen (zählt doppelt).` };
     } else {
-      const w = E.weeklyAssessment(model, i);
-      if (w.current.recovery != null) msg = { title: `Deine Woche: ${w.verdict.label}`, body: `Ø Recovery ${round(w.current.recovery)} % · ${w.current.green} grüne Tage. ${w.verdict.text}` };
+      msg = weeklyReport(model, i, { goals, pauses, lever, conf });
     }
     if (msg) out.push({ kind: 'weekly', ...msg, tag: 'weekly' });
     else checked.push('weekly');
@@ -475,11 +539,11 @@ export function evaluate(model, now, sent = {}, prefs = {}, { hints = [] } = {})
 
   // Abendbericht: Bilanz des Tages und die Nacht (ohne Nacht heute gibt es nichts zu berichten)
   const evening = due('evening') && d.recovery != null;
-  if (evening) out.push({ kind: 'evening', ...eveningReport(model, i, now), tag: 'evening', url: `${site}?tab=heute` });
+  if (evening) out.push({ kind: 'evening', ...eveningReport(model, i, now, { pauses }), tag: 'evening', url: `${site}?tab=heute` });
   else if (due('evening')) checked.push('evening');
 
   // Früher Abend: Schritte (im Abendbericht stehen sie ohnehin – dann erledigt)
-  if (due('steps') && steps != null) {
+  if (live('steps') && steps != null) {
     if (evening) checked.push('steps');
     else if (steps < goal) {
       const left = goal - steps;
@@ -660,6 +724,24 @@ export function prefsFor(data, state) {
   return p && typeof p === 'object' && !Array.isArray(p) ? cleanPrefs(p) : state?.prefs;
 }
 
+/** Pausen (Krankheitsmodus, Urlaub) und Wochenziele: aus den Daten – dort legt der Abruf den Zustand der App ab. */
+export const pausesFor = (data) => E.cleanPauses(data?.pauses);
+export function goalsFor(data) {
+  const g = data?.goals;
+  return g && typeof g === 'object' && !Array.isArray(g) ? E.normGoals(g) : null;
+}
+/** Störfaktoren aus den Daten (Alkohol, unterwegs) – das Tagebuch selbst bleibt auf dem Gerät. */
+export function confFor(data) {
+  const c = data?.illness?.conf;
+  return c && typeof c === 'object' && !Array.isArray(c) ? c : null;
+}
+/** Stärkster Hebel aus dem App-Zustand (nur Name, Effekt in %, Zielgröße) – oder null. */
+export function cleanLever(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.label !== 'string' || !E.isNum(raw.v) || Math.abs(raw.v) > 300) return null;
+  const label = raw.label.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
+  return label ? { label, v: Math.round(raw.v * 10) / 10, what: raw.what === 'Recovery' ? 'Recovery' : 'HRV' } : null;
+}
+
 /**
  * Anstrengung je Einheit aus dem App-Zustand übernehmen: neue Angaben ergänzen die alten (mehrere Geräte),
  * behalten werden nur Einheiten, die es in den Daten noch gibt. Bleibt verschlüsselt im Push-Zustand.
@@ -734,17 +816,26 @@ export function sealWidget(obj, pass) {
   return { v: 1, iv: iv.toString('base64'), ct: ct.toString('base64'), mac: mac.toString('base64') };
 }
 
-/** Was das Widget zeigt: Ringe, Körperwerte, Training heute, Woche, Infekt-Stufe – nur Kennzahlen. */
-export function widgetPayload(model) {
+/** Was das Widget zeigt: Ringe, Körperwerte, Training heute, Woche, Infekt-Stufe, Serie – nur Kennzahlen. */
+export function widgetPayload(model, { pauses = [], conf = null } = {}) {
   const i = model.days.length - 1;
   const d = model.days[i];
   const labels = model.labels || {};
-  const plan = T.trainingPlan(model, i, { labels });
+  const sick = E.returnPlan(model, i, pauses);
+  const plan = T.trainingPlan(model, i, { labels, sick });
+  // Längste laufende Serie ohne Tagebuch (Im Ziel, Pünktlich im Bett) – fürs Flammen-Symbol
+  let streak = null;
+  try {
+    const st = E.streaks(model, i, { pauses, conf });
+    streak = st.best && st.best.n > 0 ? { n: st.best.n, k: st.best.key, p: st.paused ? 1 : 0 } : null;
+  } catch {
+    streak = null;
+  }
   const wk = T.trainingWeek(model, i, labels);
   // Schlafenszeit und Bedarf für heute Nacht: dieselbe Rechnung wie in der App (bedtimePlan)
   const sp = E.bedtimePlan(model, i);
   const bed = d.recovery != null ? sp.bed : null;
-  const short = plan.kind === 'rest' ? 'Pause' : plan.kind === 'bike' ? `Rad ${plan.min} Min.` : plan.kind === 'gym' ? plan.title.replace(' · ', ' ') : plan.kind === 'done' ? 'Training erledigt' : '';
+  const short = sick ? (plan.kind === 'rest' ? 'Pause' : sick.stage === 'easy' ? 'Locker Z1–2' : 'Steigern') : plan.kind === 'rest' ? 'Pause' : plan.kind === 'bike' ? `Rad ${plan.min} Min.` : plan.kind === 'gym' ? plan.title.replace(' · ', ' ') : plan.kind === 'done' ? 'Training erledigt' : '';
   const sub = plan.kind === 'bike' ? plan.sub.replace(', längere Anstiege gern kräftig', '') : plan.kind === 'gym' ? plan.volume : (plan.sub || '').split(' – ')[0];
   const lvl = d.ill?.level ?? 0;
   const r0 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v));
@@ -764,7 +855,7 @@ export function widgetPayload(model) {
     sleepMin: r0(d.sleepMin),
     needMin: r0(sp.need.total),
     strain: r1(d.strain),
-    target: d.target ? [d.target.low, d.target.high] : null,
+    target: d.target && !sick ? [d.target.low, d.target.high] : null, // Krankheitsmodus: Strain-Ziel pausiert
     hrv: r0(d.hrv),
     hrvBase: d.base?.hrv ? r0(Math.exp(d.base.hrv.mean)) : null,
     rhr: r0(d.rhr),
@@ -772,8 +863,10 @@ export function widgetPayload(model) {
     steps: r0(st.steps),
     stepGoal: r0(st.stepGoal),
     stress: r0(st.stress),
-    plan: plan.kind === 'none' || plan.kind === 'free' ? null : { title: plan.title, sub, short, kind: plan.kind },
+    plan: (plan.kind === 'none' || plan.kind === 'free') && !sick ? null : { title: plan.title, sub, short, kind: plan.kind === 'free' ? 'rest' : plan.kind },
     ill: { level: lvl, label: E.ILL_LEVELS[lvl] },
+    sick: sick ? { day: sick.day, stage: sick.stage } : null,
+    streak,
     bed: bed != null ? E.fmtClock(bed) : null,
     // fürs Widget: „Jetzt ins Bett“ und „Noch … Schlaf möglich“ mit derselben Funktion wie die App (bedtimeStatus)
     bp: bed != null ? { date: sp.date, bed: sp.bed, late: sp.late, wake: sp.wake, eff: Math.round(sp.eff * 1000) / 1000 } : null,
@@ -787,10 +880,10 @@ export function widgetPayload(model) {
   };
 }
 
-function writeWidget(cacheDir, pass, model) {
+function writeWidget(cacheDir, pass, model, opts) {
   const name = widgetFileName(pass);
   for (const f of fs.readdirSync(cacheDir)) if (/^w-[0-9a-f]+\.json$/.test(f) && f !== name) fs.unlinkSync(path.join(cacheDir, f));
-  writeAtomic(path.join(cacheDir, name), JSON.stringify(sealWidget(widgetPayload(model), pass)));
+  writeAtomic(path.join(cacheDir, name), JSON.stringify(sealWidget(widgetPayload(model, opts), pass)));
   log('Widget-Datei aktualisiert.');
 }
 
@@ -818,7 +911,7 @@ async function plan(cacheDir, pass) {
   } catch {
     model = null;
   }
-  const decision = planRun({ now: localNow(), state: state && { ...state, prefs: prefsFor(store?.data, state) }, model });
+  const decision = planRun({ now: localNow(), state: state && { ...state, prefs: prefsFor(store?.data, state), pauses: pausesFor(store?.data) }, model });
   setOutput('sync', decision.sync ? 'true' : 'false');
   setOutput('watch', decision.watch ? 'true' : 'false');
   // Ohne Grund: der verrät im öffentlichen Log, welche Nachricht fällig ist
@@ -891,6 +984,8 @@ async function send(cacheDir, pass) {
     state.prefs = cleanPrefs(app.set.prefs);
   }
   if (app?.rpe && typeof app.rpe === 'object' && !Array.isArray(app.rpe)) state.rpe = mergeRpe(state.rpe, app.rpe, store?.data);
+  // stärkster Hebel für den Sonntags-Bericht (null: keiner mehr)
+  if (app && 'lever' in app) state.lever = cleanLever(app.lever);
   if (app?.sub) {
     if (validSubscription(app.sub)) await subscribe(app.sub, app.h?.sub);
     else log('Benachrichtigungen: übergebenes Abo ist ungültig.');
@@ -918,6 +1013,8 @@ async function send(cacheDir, pass) {
   try {
     const model = modelFrom(withRpe(store?.data, state), settingsFor(store?.data, state));
     const prefs = prefsFor(store?.data, state);
+    const pauses = pausesFor(store?.data);
+    const conf = confFor(store?.data);
     const now = localNow();
     const last = model && !model.empty ? model.days[model.days.length - 1] : null;
     if (last && last.date === now.date && last.recovery != null) state.morningDone = now.date;
@@ -938,13 +1035,13 @@ async function send(cacheDir, pass) {
     }
     if (model && !model.empty) {
       try {
-        writeWidget(cacheDir, pass, model);
+        writeWidget(cacheDir, pass, model, { pauses, conf });
       } catch (err) {
         log(`Widget-Datei nicht geschrieben (${err?.name || 'Fehler'}).`);
       }
     }
     if (!walkRun && mode !== 'off') {
-      const { messages, checked } = evaluate(model, now, state.sent, prefs, { hints: state.midHints });
+      const { messages, checked } = evaluate(model, now, state.sent, prefs, { hints: state.midHints, pauses, goals: goalsFor(store?.data), lever: state.lever, conf });
       // Mehrere fällige Nachrichten gehen als eine raus. Wer die App gerade offen hat, sieht alles schon:
       // dann nur als erledigt merken.
       let ok = true;

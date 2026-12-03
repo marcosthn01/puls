@@ -255,7 +255,15 @@ function render(d, env) {
   const PLAN_SYM = { gym: 'dumbbell.fill', bike: 'bicycle', rest: 'bed.double.fill', done: 'checkmark', none: 'hourglass' };
   const PLAN_C = { gym: C.gym, bike: C.bike, rest: C.sleep, done: C.green, none: C.dim };
   const planKind = d.plan?.kind || (d.plan ? (/rad/i.test(d.plan.short || '') ? 'bike' : /pause/i.test(d.plan.short || '') ? 'rest' : 'gym') : 'none');
-  const ill = d.ill && d.ill.level >= 2;
+  const sick = d.sick && d.sick.day ? d.sick : null; // Krankheitsmodus (Training pausiert)
+  const ill = !sick && d.ill && d.ill.level >= 2;
+  // Flamme: längste laufende Serie (Im Ziel / Pünktlich im Bett); ❄ = gerade pausiert
+  function flame(stack, size) {
+    if (!d.streak || !(d.streak.n > 0)) return;
+    sym(stack, d.streak.p ? 'snowflake' : 'flame.fill', size, d.streak.p ? C.sleep : C.strain);
+    stack.addSpacer(2);
+    txt(stack, String(d.streak.n), NUM(size + 2), C.text);
+  }
   // Schlaf-Score (Puls' eigener, 0–100) unter dem Schlaf-Ring; ältere Widget-Dateien ohne Feld zeigen nur die Dauer
   const scoreSub = typeof d.sleepScore === 'number' ? `Score ${d.sleepScore}` : '';
   const sleepSub = d.sleepMin != null ? `${hm(d.sleepMin)}${scoreSub ? ` · ${scoreSub}` : ' Std.'}` : scoreSub;
@@ -282,7 +290,8 @@ function render(d, env) {
   if (fam === 'accessoryRectangular') {
     if (/train|plan|text/.test(param)) {
       txt(w, `${pct(d.recovery)} RECOVERY`, Font.heavySystemFont(14));
-      if (ill) txt(w, `⚠︎ Infekt-Warnung: ${d.ill.label}`, Font.semiboldSystemFont(12));
+      if (sick) txt(w, `Krankheitsmodus · Tag ${sick.day}`, Font.semiboldSystemFont(12));
+      else if (ill) txt(w, `⚠︎ Infekt-Warnung: ${d.ill.label}`, Font.semiboldSystemFont(12));
       else if (d.plan) txt(w, d.plan.title, Font.semiboldSystemFont(12));
       txt(w, `Schlaf ${pct(d.sleep)} · Strain ${de(d.strain, 1)}`, Font.mediumSystemFont(11));
       return w;
@@ -334,13 +343,16 @@ function render(d, env) {
     const chip = box.addStack();
     chip.size = new Size(30, 30);
     chip.cornerRadius = 9;
-    chip.backgroundColor = new Color(ill ? C.red : PLAN_C[planKind] || C.dim);
+    chip.backgroundColor = new Color(sick ? C.sleep : ill ? C.red : PLAN_C[planKind] || C.dim);
     chip.centerAlignContent();
-    centered(chip, (row) => sym(row, ill ? 'exclamationmark.triangle.fill' : PLAN_SYM[planKind] || 'figure.walk', 15, '#FFFFFF'));
+    centered(chip, (row) => sym(row, sick ? 'cross.case.fill' : ill ? 'exclamationmark.triangle.fill' : PLAN_SYM[planKind] || 'figure.walk', 15, '#FFFFFF'));
     box.addSpacer(9);
     const tx = box.addStack();
     tx.layoutVertically();
-    if (ill) {
+    if (sick) {
+      txt(tx, `Krankheitsmodus · Tag ${sick.day}`, Font.boldSystemFont(13), C.text);
+      txt(tx, d.plan ? `Heute: ${d.plan.title}` : 'Heute Pause', Font.mediumSystemFont(11), C.muted);
+    } else if (ill) {
       txt(tx, `Infekt-Frühwarnung: ${d.ill.label}`, Font.boldSystemFont(13), '#FFFFFF');
       txt(tx, d.plan ? `Heute: ${d.plan.short}` : 'Heute ruhig angehen', Font.mediumSystemFont(11), '#FFB3BC');
     } else {
@@ -371,6 +383,7 @@ function render(d, env) {
     top.addSpacer();
     if (ill) sym(top, 'exclamationmark.triangle.fill', 12, C.red);
     else if (stale) sym(top, 'clock', 11, C.yellow);
+    else flame(top, 10);
     w.addSpacer(3);
     centered(w, (row) => row.addImage(ring(80, frac(d.recovery, 100), zoneC, d.recovery == null ? '–' : `${d.recovery}%`)));
     w.addSpacer(5);
@@ -412,6 +425,10 @@ function render(d, env) {
   head.addSpacer();
   if (stale) txt(head, 'Noch keine Daten von heute', Font.semiboldSystemFont(10.5), C.yellow);
   else if (atText) txt(head, `Stand ${atText}`, Font.mediumSystemFont(10.5), C.dim);
+  if (d.streak && d.streak.n > 0 && !stale) {
+    head.addSpacer(6);
+    flame(head, 11);
+  }
   w.addSpacer(tight ? 5 : 8);
 
   const rings = w.addStack();

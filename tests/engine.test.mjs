@@ -2634,3 +2634,241 @@ test('P22: Koffein aus dem Essen zählt als Restkoffein; „Kaffee bis“ im Ern
   assert.ok(fit.caffeine.logged >= 18, String(fit.caffeine.logged));
   assert.equal(fit.caffeine.until, Math.floor(Inf.caffeineUntil(fit.caffeine.bed, 60) / 15) * 15);
 });
+
+// --- P23: Krankheitsmodus, Rückkehr-Plan, Serien, Wochenziele je Wochentag ---
+
+const WED = makeDemoStore({ now: new Date('2026-11-11T21:00:00') }); // Mittwoch
+const wedModel = E.analyze(WED, {});
+const wed = wedModel.days.length - 1;
+const at = (m, k) => m.days[k].date;
+
+/** Modell, in dem die letzten ``n`` Tage sauber im Ziel liegen (Strain 10 bei Ziel 8–12). */
+function inTargetModel(base, n = 12) {
+  const m = structuredClone(base);
+  const i = m.days.length - 1;
+  for (let k = i - n + 1; k <= i; k++) Object.assign(m.days[k], { target: { low: 8, high: 12 }, strain: 10, alarm: false, ill: { level: 0 } });
+  return m;
+}
+
+test('P23: Eine Serie friert bei Pause ein, statt zu reißen', () => {
+  assert.equal(E.weekday(at(wedModel, wed)), 3);
+  const m = inTargetModel(wedModel);
+  const i = m.days.length - 1;
+  m.days[i - 3].strain = 2; // ein verpasster Tag
+  const plain = E.streaks(m, i, { pauses: [] });
+  assert.equal(plain.target.n, 3); // heute, gestern, vorgestern – dann gerissen
+  assert.equal(plain.target.today, 'hit');
+  // derselbe Tag im Urlaub: zählt nicht, die Serie läuft weiter (eingefroren statt gerissen)
+  const away = [{ s: at(m, i - 3), u: at(m, i - 3), e: at(m, i - 3), k: 'urlaub' }];
+  const frozen = E.streaks(m, i, { pauses: away });
+  assert.ok(frozen.target.n >= 3 + 8, `n=${frozen.target.n}`);
+  // krank ab heute: heute pausiert, die Zahl bleibt stehen
+  const sick = [{ s: at(m, i), k: 'krank' }];
+  const st = E.streaks(m, i, { pauses: sick });
+  assert.equal(st.target.today, 'paused');
+  assert.equal(st.paused, true);
+  assert.equal(st.target.n, 2);
+  // auch ohne App-Pause: unterwegs im Lifestyle-Log und Infekt-Phasen frieren ein
+  const j = { [at(m, i - 3)]: { _t: { unterwegs: ['09:00'] } } };
+  assert.ok(E.streaks(m, i, { journal: j }).target.n >= 11);
+  assert.ok(E.pausedDays(m, { conf: { [at(m, i - 3)]: { u: 1 } } }).has(at(m, i - 3)));
+  // Ruhetag empfohlen (Warnsignal) und eingehalten zählt; heute offen reißt nichts
+  const r = inTargetModel(wedModel);
+  Object.assign(r.days[i - 1], { alarm: true, strain: 3 });
+  Object.assign(r.days[i], { strain: 4 });
+  const rs = E.streaks(r, i);
+  assert.equal(rs.target.today, 'open');
+  assert.ok(rs.target.n >= 11);
+  // Morgen-Check: der Check für gestern zählt heute; ohne Tagebuch keine Serie
+  const check = {};
+  for (let k = 1; k <= 5; k++) check[E.addDays(at(m, i), -k)] = { _done: true };
+  const cs = E.streaks(m, i, { journal: check });
+  assert.equal(cs.check.n, 5);
+  assert.equal(cs.check.today, 'hit');
+  assert.equal(E.streaks(m, i).check, null);
+  delete check[E.addDays(at(m, i), -3)];
+  assert.equal(E.streaks(m, i, { journal: check }).check.n, 2);
+  // … aber nicht, wenn der Tag dazwischen pausiert war
+  assert.equal(E.streaks(m, i, { journal: check, pauses: [{ s: at(m, i - 2), e: at(m, i - 2), k: 'urlaub' }] }).check.n, 4);
+  // Pünktlich im Bett: ±30 Min. um die Schlafenszeit des Vortags
+  const b = structuredClone(wedModel);
+  for (let k = i - 4; k <= i; k++) b.days[k].sleep = { ...(b.days[k].sleep || {}), bed: E.bedtimePlan(b, k - 1).bed + 20 };
+  b.days[i - 5].sleep = { ...(b.days[i - 5].sleep || {}), bed: E.bedtimePlan(b, i - 6).bed + 90 };
+  assert.equal(E.streaks(b, i).bed.n, 5);
+});
+
+test('P23: Meilensteine 7/30/100 einmal feiern, nach dem Reißen wieder', () => {
+  const st = (n) => ({ target: { key: 'target', label: 'Im Ziel', n }, bed: { key: 'bed', label: 'Pünktlich im Bett', n: 0 }, check: null });
+  let r = E.streakMilestones(st(7), {});
+  assert.deepEqual(r.hits, [{ key: 'target', label: 'Im Ziel', m: 7 }]);
+  assert.deepEqual(E.streakMilestones(st(8), r.seen).hits, []);
+  r = E.streakMilestones(st(31), r.seen);
+  assert.deepEqual(r.hits.map((x) => x.m), [30]);
+  r = E.streakMilestones(st(2), r.seen); // gerissen
+  assert.deepEqual(r.hits, []);
+  assert.deepEqual(E.streakMilestones(st(7), r.seen).hits.map((x) => x.m), [7]);
+});
+
+test('P23: „Bis heute fällig“ am Mittwoch – kein „0/7“', () => {
+  const d = wedModel.days[wed];
+  const g = E.weekGoals(wedModel, wed, { train: 4, sleepH: 7, steps: 5000 }, { journal: {} });
+  assert.equal(g.start, E.addDays(d.date, -2)); // Montag
+  assert.equal(g.days, 3);
+  // Schlaf: Mo, Di und heute (die Nacht ist da) sind fällig – nicht 7
+  assert.equal(g.sleep.goal, 7);
+  assert.equal(g.sleep.due, d.sleep ? 3 : 2);
+  const nights = [0, 1, 2].filter((k) => (wedModel.days[wed - k].sleepMin ?? 0) >= 7 * 60).length;
+  assert.equal(g.sleep.done, nights);
+  // Schritte: heute zählt erst, wenn geschafft
+  const metToday = (d.stats?.steps ?? 0) >= 5000;
+  assert.equal(g.steps.due, 2 + (metToday ? 1 : 0));
+  // Training: anteilig – 4 pro Woche → am Mittwoch 2 fällig
+  assert.equal(g.train.goal, 4);
+  assert.equal(g.train.due, 2);
+  assert.ok(g.items.every((x) => x.kind === 'max' || x.due <= 3), JSON.stringify(g.items));
+  assert.equal(g.of, g.items.filter((x) => x.kind === 'max' || x.due > 0).length);
+  // Montag im Urlaub: zählt nicht, das Wochenziel wird kleiner
+  const p = E.weekGoals(wedModel, wed, { train: 4, sleepH: 7, steps: 5000 }, { journal: {}, pauses: [{ s: g.start, e: g.start, k: 'urlaub' }] });
+  assert.equal(p.paused, 1);
+  assert.equal(p.train.goal, 3);
+  assert.equal(p.train.due, 1);
+  assert.equal(p.sleep.due, g.sleep.due - 1);
+  // ganze Woche krank: alles pausiert
+  const all = E.weekGoals(wedModel, wed, {}, { pauses: [{ s: g.start, k: 'krank' }] });
+  assert.equal(all.allPaused, true);
+  assert.equal(E.goalBalance(all), 'Wochenziele pausiert – erst gesund werden bzw. ankommen.');
+  // altes Format läuft weiter
+  assert.equal(E.weekGoals(wedModel, wed, { train: 5 }).train.goal, 5);
+});
+
+test('P23: Wochenziele je Wochentag, Minuten-Ziele und Verhalten aus dem Lifestyle-Log', () => {
+  const sun = wedModel.days.map((x) => x.date).filter((x) => E.weekday(x) === 0).pop();
+  const si = wedModel.index[sun];
+  // Sa–So eigener Wert: unter der Woche unerreichbar, am Wochenende leicht
+  const g = E.weekGoals(wedModel, si, { sleepH: 12, sleepHWe: 4, steps: 50000, stepsWe: 500 }, { journal: {} });
+  const we = [si - 1, si].filter((k) => (wedModel.days[k].sleepMin ?? 0) >= 240).length;
+  assert.equal(g.sleep.done, we);
+  assert.match(g.sleep.sub, /12 Std\. Mo–Fr · 4 Std\. Sa–So/);
+  assert.match(g.steps.sub, /50k Mo–Fr · 500 Sa–So/);
+  // Zone 2 und Kraft in Minuten (auf 5 gerundet), als Wochensumme
+  const z = E.weekGoals(wedModel, si, { z2: 150, kraft: 60 }, { journal: {} });
+  const z2 = z.items.find((x) => x.key === 'z2');
+  const kraft = z.items.find((x) => x.key === 'kraft');
+  assert.equal(z2.goal, 150);
+  assert.equal(z2.due, 150); // sonntags ist die ganze Woche fällig
+  assert.ok(z2.done >= 0 && kraft.goal === 60);
+  // Alkohol höchstens 1×, kein Kaffee nach 14 Uhr (Kaffee am Morgen zählt nicht)
+  const start = E.addDays(sun, -6);
+  const journal = {
+    [start]: { _t: { alkohol: ['20:00'], koffein: ['08:30'] } },
+    [E.addDays(start, 1)]: { alkohol: true, _t: { koffein: ['15:10'] } },
+  };
+  const b = E.weekGoals(wedModel, si, { alc: 1, caf: true }, { journal });
+  const alc = b.items.find((x) => x.key === 'alc');
+  const caf = b.items.find((x) => x.key === 'caf');
+  assert.deepEqual([alc.done, alc.goal, alc.ok], [2, 1, false]);
+  assert.equal(caf.due - caf.done, 1);
+  // ohne Tagebuch (Server): Alkohol aus den Störfaktoren, Kaffee-Ziel fällt weg
+  const srv = E.weekGoals(wedModel, si, { alc: 3, caf: true }, { conf: { [start]: { a: 2 } } });
+  assert.equal(srv.items.find((x) => x.key === 'alc').done, 1);
+  assert.equal(srv.items.find((x) => x.key === 'caf'), undefined);
+  // Vorlagen und Prüfung der Werte
+  for (const t of Object.values(E.GOAL_TEMPLATES)) assert.deepEqual(E.normGoals(t.goals), { ...t.goals });
+  assert.deepEqual(E.normGoals({ train: 'x', sleepH: 30, steps: 9000, z2: -5, alc: 9, caf: 'ja', tpl: 'fit' }), { ...E.GOAL_DEFAULTS, steps: 9000, tpl: 'fit' });
+  assert.equal(E.normGoals({ tpl: 'quatsch' }).tpl, undefined);
+  // Zielbilanz und Hebel als Satz
+  assert.match(E.goalBalance(b), /^Wochenziele: \d von \d geschafft \(.*Alkohol 2\/1.*\)\.$/);
+  assert.equal(E.leverTip({ label: 'Alkohol', v: -11.6, what: 'HRV' }), 'Dein stärkster Hebel: Alkohol – danach ist deine HRV im Schnitt 12 % tiefer. Nächste Woche an 1–2 Abenden mehr darauf verzichten.');
+  assert.match(E.leverTip({ label: 'Sauna', v: 8, what: 'Recovery' }), /Recovery im Schnitt 8 % höher\. Plane es nächste Woche 2–3-mal ein\./);
+  assert.equal(E.leverTip({ label: 'x', v: 0.2 }), '');
+  assert.equal(E.leverTip(null), '');
+});
+
+test('P23: Krankheitsmodus – Pausen prüfen, Ablauf nach 14 Tagen, Rückkehr-Plan', () => {
+  // Prüfen: Unsinn fällt weg, Ende höchstens 60 Tage, symptomfreie Tage sortiert
+  const clean = E.cleanPauses([
+    { s: '2026-11-05', k: 'krank', f: ['2026-11-07', '2026-11-06', '2026-11-06', '2026-11-01', 'x'], inf: 1 },
+    { s: '2026-10-01', k: 'urlaub', u: '2027-05-01' },
+    { s: 'gestern', k: 'krank' },
+    { s: '2026-11-01', k: 'faul' },
+    null,
+  ]);
+  assert.deepEqual(clean, [
+    { s: '2026-10-01', u: '2026-11-30', k: 'urlaub' },
+    { s: '2026-11-05', u: '2026-11-18', k: 'krank', inf: 1, f: ['2026-11-06', '2026-11-07'] },
+  ]);
+  // 14 Tage, dann sicher aus – mit Rückfrage (expired); beendet: weder an noch abgelaufen
+  const p = [{ s: '2026-11-01', k: 'krank' }];
+  assert.deepEqual(E.sickMode(p, '2026-11-01'), { on: true, pause: { s: '2026-11-01', u: '2026-11-14', k: 'krank' }, day: 1, left: 13, expired: false });
+  assert.equal(E.sickMode(p, '2026-11-14').on, true);
+  const gone = E.sickMode(p, '2026-11-15');
+  assert.deepEqual([gone.on, gone.expired], [false, true]);
+  const done = E.sickMode([{ s: '2026-11-01', e: '2026-11-04', k: 'krank' }], '2026-11-15');
+  assert.deepEqual([done.on, done.expired], [false, false]);
+  assert.equal(E.sickMode([{ s: '2026-11-01', k: 'urlaub' }], '2026-11-02').on, false);
+  // Rückkehr: Ruhe bis 2 symptomfreie Tage → locker (Werte noch nicht zurück) → steigern
+  const m = structuredClone(wedModel);
+  const i = m.days.length - 1;
+  const today = at(m, i);
+  const d = m.days[i];
+  const s = E.addDays(today, -4);
+  assert.equal(E.returnPlan(m, i, []), null);
+  const rest = E.returnPlan(m, i, [{ s, k: 'krank', f: [today] }]);
+  assert.deepEqual([rest.stage, rest.day, rest.free, rest.freeToday], ['rest', 5, 1, true]);
+  d.rhr = d.base.rhr.mean + 6; // Ruhepuls noch 6 bpm drüber
+  const f2 = [E.addDays(today, -1), today];
+  const easy = E.returnPlan(m, i, [{ s, k: 'krank', f: f2 }]);
+  assert.equal(easy.stage, 'easy');
+  assert.equal(easy.base.back, false);
+  assert.equal(easy.base.items.find((x) => x.key === 'rhr').ok, false);
+  assert.match(easy.base.items.find((x) => x.key === 'rhr').text, /^\+6 bpm$/);
+  d.rhr = d.base.rhr.mean + 2;
+  d.hrv = Math.exp(d.base.hrv.mean) * 0.95;
+  // Werte zurück, aber erst der erste lockere Tag: noch nicht steigern (locker kommt vor steigern)
+  const first = E.returnPlan(m, i, [{ s, k: 'krank', f: f2 }]);
+  assert.equal(first.stage, 'easy');
+  assert.equal(first.base.back, true);
+  const f3 = [E.addDays(today, -2), ...f2];
+  const build = E.returnPlan(m, i, [{ s, k: 'krank', f: f3 }]);
+  assert.equal(build.stage, 'build');
+  assert.equal(build.base.back, true);
+  // Symptome heute: wieder Ruhe; gestern frei, heute noch nicht angetippt: zählt bis gestern
+  assert.equal(E.returnPlan(m, i, [{ s, k: 'krank', f: f2 }], { sickToday: true }).stage, 'rest');
+  assert.equal(E.freeRun({ s, f: [E.addDays(today, -2), E.addDays(today, -1)] }, today), 2);
+  // „heute“ über das letzte Datum hinaus (die Daten von heute fehlen noch)
+  const next = E.addDays(today, 1);
+  assert.equal(E.returnPlan(m, i, [{ s: next, k: 'krank' }]), null);
+  assert.equal(E.returnPlan(m, i, [{ s: next, k: 'krank' }], { date: next }).day, 1);
+});
+
+test('P23: Krankheitsmodus vorschlagen – ab Stufe „hoch“ oder 2 Tagen angeschlagen, einmal je Episode', () => {
+  const m = structuredClone(wedModel);
+  const i = m.days.length - 1;
+  const today = at(m, i);
+  m.days[i].ill = { level: 3 };
+  assert.equal(E.sickSuggest(m, i).why, 'level');
+  // abgelehnt: 10 Tage Ruhe; danach wieder
+  assert.equal(E.sickSuggest(m, i, { asked: E.addDays(today, -3) }), null);
+  assert.equal(E.sickSuggest(m, i, { asked: E.addDays(today, -10) }).why, 'level');
+  // läuft schon / gerade erst beendet: nicht fragen
+  assert.equal(E.sickSuggest(m, i, { pauses: [{ s: E.addDays(today, -1), k: 'krank' }] }), null);
+  assert.equal(E.sickSuggest(m, i, { pauses: [{ s: E.addDays(today, -9), e: E.addDays(today, -4), k: 'krank' }] }), null);
+  assert.equal(E.sickSuggest(m, i, { pauses: [{ s: E.addDays(today, -20), e: E.addDays(today, -12), k: 'krank' }] }).why, 'level');
+  // 2 Tage angeschlagen (oder „krank“ im Morgen-Check)
+  m.days[i].ill = { level: 1 };
+  assert.equal(E.sickSuggest(m, i, { feelDays: [today] }), null);
+  assert.equal(E.sickSuggest(m, i, { feelDays: [today, E.addDays(today, -1)] }).why, 'feel');
+  assert.equal(E.sickSuggest(m, i, { journal: { [E.addDays(today, -1)]: { krank: true }, [E.addDays(today, -2)]: { krank: true } } }).why, 'feel');
+  assert.equal(E.sickSuggest(m, i, { feelDays: [E.addDays(today, -1), E.addDays(today, -3)] }), null);
+});
+
+test('P23: Rückblick im Krankheitsmodus ohne Strain- und Schrittziel', () => {
+  const m = inTargetModel(wedModel);
+  m.days[wed].stats = { ...(m.days[wed].stats || {}), steps: 2000, stepGoal: 8000 };
+  assert.match(E.dayReview(m, wed).title, /genau im Ziel$/);
+  assert.ok(E.dayReview(m, wed).items.some((x) => /unter Ziel/.test(x)));
+  const r = E.dayReview(m, wed, { paused: true });
+  assert.match(r.title, /^Strain 10,0 – Ziel pausiert/);
+  assert.ok(r.items.includes('2.000 Schritte'));
+  assert.ok(r.tonight);
+});

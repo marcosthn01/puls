@@ -706,7 +706,8 @@ def clean_ics(raw: Any) -> str | None:
 # ---------------------------------------------------------------- Zustand der App
 #
 # Die App schickt bei jedem Start eines Abrufs einen kleinen, verschlüsselten Zustandsblock (Eingabe
-# „illness“, Format v2): {v: 2, set: {settings, prefs}, ill, sub, mfa, h: {set, ill, sub, mfa}}.
+# „illness“, Format v2): {v: 2, set: {settings, prefs, goals, pauses}, ill, sub, mfa, h: {set, ill, sub, mfa}}.
+# goals = Wochenziele, pauses = Krankheitsmodus/Urlaub (notify.mjs pausiert damit Erinnerungen).
 # ``h`` sind Prüfsummen der App. Was übernommen ist, bestätigt der Abruf in status.ack
 # (settingsHash, illHash, mfa; subHash schreibt notify.mjs). Bis dahin schickt die App es erneut –
 # so geht nichts verloren, wenn GitHub einen wartenden Lauf durch einen neueren ersetzt.
@@ -765,6 +766,48 @@ def clean_prefs(raw: Any) -> dict[str, bool]:
     return {str(k): bool(v) for k, v in list(raw.items())[:30] if re.fullmatch(r"[a-z]{1,16}", str(k))}
 
 
+_GOAL_NUMS = (("train", 0, 7), ("sleepH", 4, 12), ("sleepHWe", 4, 12), ("steps", 500, 50000), ("stepsWe", 500, 50000),
+              ("z2", 0, 1500), ("kraft", 0, 1500), ("alc", 0, 7))
+
+
+def clean_goals(raw: Any) -> dict:
+    """Wochenziele der App (wie engine.normGoals): nur bekannte Felder mit gültigen Werten."""
+    raw = raw if isinstance(raw, dict) else {}
+    out: dict[str, Any] = {}
+    for key, lo, hi in _GOAL_NUMS:
+        v = raw.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        if lo <= v <= hi:
+            out[key] = round(float(v), 2) if key in ("sleepH", "sleepHWe") else int(round(v))
+    for key in ("bed", "caf"):
+        if raw.get(key) is True:
+            out[key] = True
+    if raw.get("tpl") in ("fit", "erholung", "abnehmen"):
+        out["tpl"] = raw["tpl"]
+    return out
+
+
+def clean_pauses(raw: Any) -> list[dict]:
+    """Pausen der App (Krankheitsmodus, Urlaub) wie engine.cleanPauses: Daten, Art, Ende, bestätigter Infekt, symptomfreie Tage."""
+    out = []
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, dict) or not _DATE.match(str(x.get("s", ""))) or x.get("k") not in ("krank", "urlaub"):
+            continue
+        item: dict[str, Any] = {"s": x["s"], "k": x["k"]}
+        for key in ("u", "e"):
+            if _DATE.match(str(x.get(key, ""))) and str(x[key]) >= x["s"]:
+                item[key] = x[key]
+        if x.get("inf") in (0, 1) and not isinstance(x.get("inf"), bool):
+            item["inf"] = x["inf"]
+        raw_f = x.get("f") if isinstance(x.get("f"), list) else []
+        free = sorted({str(d) for d in raw_f if _DATE.match(str(d)) and str(d) >= x["s"]})[-21:]
+        if free:
+            item["f"] = free
+        out.append(item)
+    return sorted(out, key=lambda p: p["s"])[-40:]
+
+
 def apply_illness(store: dict, payload: Any) -> None:
     """Infekt-Angaben der App übernehmen; Kalender-Phasen bleiben, die iCal-Adresse nur, wenn mitgeschickt."""
     old = store.get("illness") or {}
@@ -794,6 +837,11 @@ def apply_app_state(store: dict, state: dict, cache_dir: Path) -> str | None:
     if isinstance(state.get("set"), dict):
         store["settings"] = clean_settings(state["set"].get("settings"))
         store["pushPrefs"] = clean_prefs(state["set"].get("prefs"))
+        for key, value in (("goals", clean_goals(state["set"].get("goals"))), ("pauses", clean_pauses(state["set"].get("pauses")))):
+            if value:
+                store[key] = value
+            else:
+                store.pop(key, None)
         log("App-Zustand: Einstellungen übernommen.")
         if "set" in h:
             ack["settingsHash"] = h["set"]

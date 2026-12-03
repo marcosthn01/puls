@@ -54,6 +54,9 @@ const LS = {
   layout: 'puls.layout', // Heute: Reihenfolge, ausgeblendete Karten, Kennzahlen
   reportSeen: 'puls.reportSeen',
   lifeTip: 'puls.lifeTip', // Erklär-Blatt beim Lifestyle-Loggen schon einmal gesehen
+  pauses: 'puls.pauses', // Krankheitsmodus und Urlaub: [{ s, u, e?, k, inf?, f? }]
+  sickAsked: 'puls.sickAsked', // Vorschlag „Krankheitsmodus“ zuletzt abgelehnt am …
+  streakSeen: 'puls.streakSeen', // schon gefeierte Serien-Meilensteine
 };
 
 const PUSH_KINDS = [
@@ -151,6 +154,7 @@ const I = {
   heart: svg('<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>'),
   steps: svg('<path d="M7 16c-1.6 0-2.5-1.3-2.5-3.2S5.6 7 7.4 7 9.6 9.3 9.4 11.4 8.6 16 7 16z"/><path d="M5.3 18.5h3.4"/><path d="M16.6 13c1.6 0 2.5-1.3 2.5-3.2S18 4 16.2 4 14 6.3 14.2 8.4 15 13 16.6 13z"/><path d="M14.9 15.5h3.4"/>'),
   stress: svg('<path d="M4 15a8 8 0 1 1 16 0"/><path d="M12 15l3.5-4.5"/><path d="M4 19h16"/>'),
+  snow: svg('<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5"/>'),
   flame: svg('<path d="M12 21c-3.9 0-6.5-2.6-6.5-6.2 0-3.4 2.4-5.2 3.4-8.3.9 1.8 2 2.8 3.1 3.3.4-2.3 1.4-4.4 3.5-6.3.4 3.3 3 5.5 3 10.3 0 4-2.9 7.2-6.5 7.2z"/>'),
   wine: svg('<path d="M8 3h8l-.4 5.2a3.6 3.6 0 0 1-7.2 0z"/><path d="M12 11.8V20"/><path d="M8.5 20.5h7"/>'),
   phone: svg('<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>'),
@@ -425,8 +429,33 @@ function feelOn(date) {
   const d = date === last && now > date ? now : date;
   return d >= f.date && d <= (f.until || f.date) ? 'sick' : null;
 }
-const reportExtra = () => (feelOn(state.model.days[state.model.days.length - 1].date) ? 'krank' : '');
-const planFor = (i) => T.trainingPlan(state.model, i, { labels: splitLabels(), feel: feelOn(state.model.days[i].date), journal: journal() });
+const reportExtra = () => (feelOn(state.model.days[state.model.days.length - 1].date) || sickNow().on ? 'krank' : '');
+const planFor = (i) => T.trainingPlan(state.model, i, { labels: splitLabels(), feel: feelOn(state.model.days[i].date), journal: journal(), sick: sickFor(i) });
+
+// ------------------------------------------------------------------ Krankheitsmodus und Pausen
+
+/** Pausen (krank, Urlaub) – in der Demo nur im Speicher. */
+const pauses = () => E.cleanPauses(state.demo ? state.demoPauses || [] : ls.get(LS.pauses, []));
+function savePauses(v) {
+  const clean = E.cleanPauses(v);
+  if (state.demo) state.demoPauses = clean;
+  else {
+    ls.set(LS.pauses, clean);
+    queueStateSync(); // Benachrichtigungen und Widget pausieren mit
+  }
+}
+/** „Heute“ für den Modus: der Tag laut Uhrzeit (bis 4 Uhr der Vortag) – auch wenn die Daten von heute noch fehlen. */
+const sickDate = () => Life.logDate();
+/** Datum eines Tages im Modell; der letzte Datentag steht für heute. */
+function modeDate(i) {
+  const m = state.model;
+  const d = m.days[i].date;
+  return i === m.days.length - 1 && sickDate() > d ? sickDate() : d;
+}
+/** Rückkehr-Plan für Tag ``i`` (null ohne Krankheitsmodus). */
+const sickFor = (i) => (state.model && !state.model.empty ? E.returnPlan(state.model, i, pauses(), { sickToday: feelOn(state.model.days[i].date) === 'sick', date: modeDate(i) }) : null);
+/** Krankheitsmodus jetzt: { on, pause, day, left, expired }. */
+const sickNow = () => E.sickMode(pauses(), sickDate());
 const questions = () => E.journalQuestions(ls.get(LS.customQ, []));
 // Das Tagebuch wird nur gelesen (Änderungen über saveJournal): einmal entpacken, nicht bei jedem Neuzeichnen mehrfach
 const journal = () => (state.demo ? state.demoJournal : ls.shared(LS.journal, {}));
@@ -461,6 +490,13 @@ function illnessLabels() {
     if (a) c.a = a;
     if (e.unterwegs) c.u = 1;
     if (Object.keys(c).length) conf[date] = c;
+  }
+  // Krankheitsmodus: zählt als Infekt (vorläufig, solange er läuft) – außer du hast „kein Infekt“ gesagt
+  const today = todayIso();
+  for (const p of pauses()) {
+    if (p.k !== 'krank' || p.inf === 0 || p.s > today) continue;
+    const end = E.pauseEnd(p) < today ? E.pauseEnd(p) : today;
+    if (!pos.some((x) => x.s === p.s && x.src !== 'journal')) pos.push({ s: p.s, e: end, src: 'sick' });
   }
   return { pos, neg: [...(own.neg || [])], conf };
 }
@@ -500,6 +536,8 @@ function setStore(store, { animate = true } = {}) {
   const plain = (v) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length;
   if (!state.demo && ls.get(LS.settings, null) == null && plain(store.settings)) ls.set(LS.settings, store.settings);
   if (!state.demo && ls.get(LS.pushPrefs, null) == null && plain(store.pushPrefs)) ls.set(LS.pushPrefs, store.pushPrefs);
+  if (!state.demo && ls.get(LS.goals, null) == null && plain(store.goals)) ls.set(LS.goals, store.goals);
+  if (!state.demo && ls.get(LS.pauses, null) == null && Array.isArray(store.pauses) && store.pauses.length) ls.set(LS.pauses, E.cleanPauses(store.pauses));
   if (!state.demo) noteAcks();
   analyzeStore(store, ls.get(LS.settings, {}));
   state.lastFetch = Date.now();
@@ -702,6 +740,10 @@ async function startDemo() {
   state.demoFeel = {};
   state.demoSplits = {};
   state.demoSportAsked = [];
+  state.demoPauses = [];
+  state.demoGoals = {};
+  state.demoSickAsked = null;
+  state.demoStreakSeen = {};
   ls.set(LS.demo, true);
   setStore(store);
 }
@@ -789,7 +831,17 @@ function pendingMfa() {
   if (m) ls.del(LS.mfa);
   return null;
 }
-const appSettings = () => ({ settings: ls.get(LS.settings, {}), prefs: ls.get(LS.pushPrefs, {}) });
+/**
+ * Einstellungen fürs Abruf-Konto: dazu Wochenziele (auch die Standardwerte, die die App zeigt – sonst fehlte die
+ * Zielbilanz im Sonntags-Push) und Pausen (Push und Widget pausieren mit, nur wenn gesetzt).
+ */
+function appSettings() {
+  const set = { settings: ls.get(LS.settings, {}), prefs: ls.get(LS.pushPrefs, {}) };
+  set.goals = E.normGoals(ls.get(LS.goals, {}));
+  const p = E.cleanPauses(ls.get(LS.pauses, []));
+  if (p.length) set.pauses = p;
+  return set;
+}
 
 /**
  * Der Block: Einstellungen und Push-Auswahl immer, alles andere nur, solange es unbestätigt ist.
@@ -822,7 +874,17 @@ async function stateBlock(ack = serverAck()) {
   // Anstrengung je Einheit (letzte 180 Tage) für den Abend-Push – nur verschlüsselt, der Abruf speichert sie nicht
   const rpe = recentRpe();
   if (Object.keys(rpe).length) block.rpe = rpe;
+  // Stärkster Hebel (aus dem Tagebuch, nur auf dem Gerät) für den Vorschlag im Sonntags-Push – nur verschlüsselt
+  const lever = leverForPush();
+  block.lever = lever;
   return block;
+}
+/** { label, v, what } des stärksten Hebels – oder null. */
+function leverForPush() {
+  if (!state.model || state.model.empty) return null;
+  const lv = safe(() => E.strongestLever(state.model, journal(), questions()), null);
+  if (!lv?.main || !Number.isFinite(lv.main.value)) return null;
+  return { label: String(Life.byId[lv.id]?.label || lv.label || '').slice(0, 40), v: Math.round(lv.main.value), what: lv.main.label === 'Recovery' ? 'Recovery' : 'HRV' };
 }
 /** Anstrengungen der letzten 180 Tage: { Id: 1–10 } – höchstens die neuesten 400 (der Block muss klein bleiben). */
 function recentRpe() {
@@ -1804,6 +1866,8 @@ function viewToday(anim) {
 
   // Aktive Kontextkarten: Rückfragen, Infekt-Warnung, Gesundheits-Hinweis, neuer Bericht
   const context = [
+    isLatest ? safe(() => sickCard(m, i)) : '',
+    isLatest ? safe(() => sickSuggestCard(m)) : '',
     isLatest ? safe(() => illQuestionCard(m)) : '',
     isLatest ? safe(() => sportQuestionCard(m)) : '',
     isLatest ? safe(() => watchSyncRow(m)) : '',
@@ -1958,7 +2022,7 @@ function nutritionRow(m, i) {
 
 // ------------------------------------------------------------------ Training heute, Infekt-Frühwarnung
 
-const shortPlan = (p) => (p.kind === 'rest' ? 'Heute Pause' : p.kind === 'done' ? 'Training erledigt' : p.kind === 'none' || p.kind === 'free' ? '' : p.kind === 'bike' ? `Rad ${p.min} Min.` : p.title.replace(' · ', ' '));
+const shortPlan = (p) => (p.kind === 'rest' ? 'Heute Pause' : p.kind === 'free' && p.sick?.on ? p.title.replace(' · ', ' ') : p.kind === 'done' ? 'Training erledigt' : p.kind === 'none' || p.kind === 'free' ? '' : p.kind === 'bike' ? `Rad ${p.min} Min.` : p.title.replace(' · ', ' '));
 const KIND_IC = { bike: () => I.bike, gym: () => I.lift, rest: () => I.bed, done: () => I.check, none: () => I.watch, free: () => I.act };
 
 /** Heute genau eine erledigte Einheit (ohne Laufband): Training-Karte und „Aktivitäten“ zeigen dasselbe. */
@@ -1975,26 +2039,30 @@ function trainingCard(m, i, slot = 'tag') {
       ? `<div class="tr-ask"><span>${gym.guess ? `Letztes Gym (${esc(shortDate(gym.unlabeled.date))}) als <b>${T.SPLITS[gym.guess]}</b> gezählt – stimmt das?` : `Dein letztes Gym (${esc(shortDate(gym.unlabeled.date))}) war …`}</span>${['push', 'pull', 'legs'].map((k) => `<button class="qchip ${gym.guess === k ? 'on' : ''}" data-act="split" data-id="${esc(String(gym.unlabeled.id))}" data-split="${k}">${T.SPLITS[k]}</button>`).join('')}</div>`
       : '';
   const sick = feelOn(d.date) === 'sick';
+  const mode = !!p.sick?.on; // Krankheitsmodus: Knöpfe stehen in der Karte oben
   // Genau eine Einheit erledigt: die Karte öffnet sie direkt (und ersetzt die Zeile unter „Aktivitäten“)
   const single = isToday && soloDone(p, d);
   const open = single ? 'data-act="act" data-idx="0"' : 'data-tab="belastung"';
   // Abends nach dem Training (oder am Ruhetag) reicht eine Zeile – „angeschlagen“ gibt es auch unter Recovery
-  if (isToday && slot === 'abend' && !ask && !sick && (p.kind === 'done' || p.kind === 'rest')) {
+  if (isToday && slot === 'abend' && !ask && (!sick || mode) && (p.kind === 'done' || p.kind === 'rest')) {
     // Mehrere Einheiten stehen schon unter „Aktivitäten“: keine zweite Zeile
     if (p.kind === 'done' && !single && d.acts?.length && !layout().hidden.includes('acts')) return '';
     return `<section class="card slim" data-card="training">${rowLink(KIND_IC[p.kind]?.() || I.act, p.kind === 'done' ? 'var(--green)' : 'var(--sleep)', esc(p.title), esc(sub[0] || ''), open)}</section>`;
   }
   // Begründung und Alternative zum Aufklappen – die Karte bleibt kurz
   const why = p.bullets.length || p.alt ? `<details class="tr-more"><summary>Warum?</summary>${p.bullets.length ? `<ul class="tr-why">${p.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}${p.alt ? `<p class="tr-alt">${esc(p.alt)}</p>` : ''}</details>` : '';
-  const feel = sick
-    ? `<button class="feelbtn on" data-act="feel">${I.alert}<span>Du fühlst dich angeschlagen – tippe, wenn es dir wieder gut geht</span></button>`
-    : `<button class="feelchip" data-act="feel">${I.alert}<span>Angeschlagen?</span></button>`;
+  // Angeschlagen: daneben der Schalter für den Krankheitsmodus
+  const feel = mode
+    ? ''
+    : sick
+      ? `<button class="feelbtn on" data-act="feel">${I.alert}<span>Du fühlst dich angeschlagen – tippe, wenn es dir wieder gut geht</span></button>${sickSwitch()}`
+      : `<button class="feelchip" data-act="feel">${I.alert}<span>Angeschlagen?</span></button>`;
   return `<section class="card train lv-${p.level || p.kind}" data-card="training">
     <h2>Training ${isToday ? 'heute' : 'an diesem Tag'}${infoBtn('training')}</h2>
     ${single ? `<button class="tr-main tap" ${open}>` : '<div class="tr-main">'}<span class="tr-ic k-${p.kind}">${KIND_IC[p.kind]?.() || I.act}</span><div><b>${esc(p.title)}</b>${sub[0] ? `<span>${esc(sub[0])}</span>` : ''}</div>${single ? '</button>' : '</div>'}
     ${sub[1] ? `<p class="tr-how">${esc(sub[1])}</p>` : ''}
     ${ask}
-    ${isToday && (p.kind !== 'done' || sick) ? `<div class="tr-foot${why ? '' : ' solo'}${sick ? ' sick' : ''}">${why}${feel}</div>` : why && !isToday ? `<div class="tr-foot solo">${why}</div>` : ''}
+    ${isToday && (p.kind !== 'done' || sick) && (feel || why) ? `<div class="tr-foot${why && feel ? '' : ' solo'}${sick && !mode ? ' sick' : ''}">${why}${feel}</div>` : why && !isToday ? `<div class="tr-foot solo">${why}</div>` : ''}
   </section>`;
 }
 
@@ -2196,6 +2264,7 @@ const pct0 = (p) => `${Math.round(p * 100)} %`;
 const matchText = (mt) => (mt ? `So sah es ${mt.before > 0 ? `${mt.before === 1 ? 'einen Tag' : `${mt.before} Tage`} vor` : mt.before === 0 ? 'zu Beginn' : 'im Verlauf'} deines Infekts am ${shortDate(mt.date)} aus (Ähnlichkeit ${Math.round(mt.sim * 100)} %).` : '');
 
 function illnessRow(m, i) {
+  if (i === m.days.length - 1 && sickNow().on) return ''; // Krankheitsmodus: die Karte oben sagt alles
   const r = E.illnessRisk(m, i, { feel: feelOn(m.days[i].date), journal: journal() });
   if (r.level < 1) return '';
   const top = r.signals.slice(0, 2).map((x) => x.label).join(' · ');
@@ -2222,7 +2291,8 @@ function illnessCard(m, i) {
     ${r.note ? `<p class="small" style="margin-top:8px">${esc(r.note)}</p>` : ''}
     ${r.modifiers.length ? `<p class="small" style="margin-top:6px"><b>Anfälliger gerade:</b> ${esc(r.modifiers.map((x) => x.text).join(' · '))}</p>` : ''}
     ${r.advice.length ? `<ul class="ntips">${r.advice.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-    ${i === m.days.length - 1 ? `<button class="feelbtn ${sick ? 'on' : ''}" data-act="feel">${I.alert}<span>${sick ? 'Du fühlst dich angeschlagen – tippe, wenn es dir wieder gut geht' : 'Ich fühle mich angeschlagen'}</span></button>` : ''}
+    ${i === m.days.length - 1 && !sickNow().on ? `<button class="feelbtn ${sick ? 'on' : ''}" data-act="feel">${I.alert}<span>${sick ? 'Du fühlst dich angeschlagen – tippe, wenn es dir wieder gut geht' : 'Ich fühle mich angeschlagen'}</span></button>` : ''}
+    ${i === m.days.length - 1 ? sickSwitch() : ''}
     ${m.illness ? rowLink(I.trends, 'var(--text)', 'So lernt Puls', illLearnSub(m.illness), 'data-act="ill-model"') : ''}`,
     'illcard',
     'illness',
@@ -2267,7 +2337,7 @@ function illModelBody(m) {
     .slice()
     .reverse()
     .slice(0, 8)
-    .map((e) => `<span class="ilm-ep">${shortDate(e.s)}${e.e && e.e !== e.s ? `–${shortDate(e.e)}` : ''}${e.src === 'journal' ? ' · Morgen-Check' : e.src === 'feel' ? ' · angeschlagen' : e.src === 'kalender' ? ' · Kalender' : ''}${e.src !== 'journal' && e.src !== 'kalender' ? `<button data-act="ill-del" data-date="${e.s}" aria-label="Entfernen">×</button>` : ''}</span>`)
+    .map((e) => `<span class="ilm-ep">${shortDate(e.s)}${e.e && e.e !== e.s ? `–${shortDate(e.e)}` : ''}${e.src === 'journal' ? ' · Morgen-Check' : e.src === 'feel' ? ' · angeschlagen' : e.src === 'kalender' ? ' · Kalender' : e.src === 'sick' ? ' · Krankheitsmodus' : ''}${e.src !== 'journal' && e.src !== 'kalender' && e.src !== 'sick' ? `<button data-act="ill-del" data-date="${e.s}" aria-label="Entfernen">×</button>` : ''}</span>`)
     .join('');
   return `<div class="ilmcard"><p class="small">${n ? `Puls hat aus ${n === 1 ? 'deinem Infekt' : `${n} Infekten`} gelernt, wie sich ein Infekt bei <b>dir</b> ankündigt. Jeder weitere macht es genauer.` : 'Noch kein Infekt gelernt – Puls warnt mit Werten aus Studien. Trag frühere Infekte nach, dann lernt es dein Muster.'} Warnschwelle: ${pct0(h.threshold)} (${h.tuned ? 'für dich eingestellt' : 'Standard'}).</p>
     ${n ? tiles : ''}
@@ -2288,6 +2358,192 @@ function illQuestionCard(m) {
   // Jede Antwort macht die Frühwarnung genauer: Puls lernt, wie sich ein Infekt bei dir ankündigt
   return `<section class="card illq"><p><span class="illq-k">Puls lernt dich kennen</span>Um den <b>${esc(longDate(c.date))}</b> waren ${esc(c.signals.join(' und ') || 'mehrere Werte')} auffällig${c.days > 1 ? ` (${c.days} Tage)` : ''}. Warst du da krank oder angeschlagen?</p>
     <div class="illq-btns three"><button class="btn" data-act="ill-yes" data-date="${c.date}">Ja, krank</button><button class="btn ghost" data-act="ill-no" data-date="${c.date}">Nein</button><button class="btn ghost" data-act="ill-skip" data-date="${c.date}">Weiß nicht</button></div></section>`;
+}
+
+// ------------------------------------------------------------------ Krankheitsmodus: Schalter, Karte, Vorschlag, Rückfrage
+
+/** Schalter „Ich bin krank“ (Heute bei „angeschlagen“, Recovery, Wochenziele). */
+function sickSwitch() {
+  const s = sickNow();
+  const sub = s.on ? `Krankheitsmodus seit ${shortDate(s.pause.s)} · Tag ${s.day}` : 'Pausiert Strain-Ziel, Wochenziele, Serien und Erinnerungen – mit Plan zurück ins Training';
+  return `<label class="toggle sk-switch"><span><b>Ich bin krank</b><small>${esc(sub)}</small></span><input type="checkbox" data-act="sick-toggle" ${s.on ? 'checked' : ''}><i></i></label>`;
+}
+
+const SICK_STEPS = [
+  ['rest', 'Ruhe', 'bis 2 Tage ohne Symptome'],
+  ['easy', 'Locker', 'Zone 1–2'],
+  ['build', 'Steigern', 'Werte zurück'],
+];
+
+/** „Zurück zur Basis“: letzte Nacht gegen deine Basis ohne Infekt-Phasen. */
+function baseRows(base) {
+  if (!base?.items?.length) return '<p class="small muted">Noch keine Nacht mit Ruhepuls oder HRV – sobald deine Uhr sie schickt, siehst du hier den Abstand zu deiner Basis.</p>';
+  return `<div class="sk-base">${base.items
+    .map((x) => `<div class="sk-row${x.ok ? ' ok' : ''}"><span>${esc(x.label)}</span><b>${esc(x.text)}</b><small>${x.ok ? `${I.check}zurück` : `Ziel ${esc(x.goal)}`}</small></div>`)
+    .join('')}</div>`;
+}
+
+/** Karte oben auf „Heute“: Tag, Rückkehr-Stufe, Abstand zur Basis, Symptome heute, Beenden. */
+function sickCard(m, i) {
+  if (i !== m.days.length - 1) return '';
+  const r = sickFor(i);
+  if (!r) return sickExpiredCard();
+  const at = SICK_STEPS.findIndex(([k]) => k === r.stage);
+  const steps = SICK_STEPS.map(([k, label, sub], n) => `<li class="${n < at ? 'done' : n === at ? 'on' : ''}"><i>${n < at ? I.check : n + 1}</i><b>${label}</b><small>${sub}</small></li>`).join('');
+  const head = r.stage === 'rest' ? 'Pause – Ruhe ist jetzt dein Training' : r.stage === 'easy' ? 'Locker bewegen in Zone 1–2' : 'Langsam steigern';
+  const need = E.SICK.free - r.free;
+  const next =
+    r.stage === 'rest'
+      ? r.free
+        ? `Noch ${need === 1 ? 'ein Tag' : `${need} Tage`} ohne Symptome, dann darfst du locker los.`
+        : 'Locker los geht es nach 2 Tagen ohne Symptome. Bei Fieber kein Sport.'
+      : r.stage === 'easy'
+        ? r.base?.back
+          ? 'Ruhepuls und HRV sind zurück. Bleibt es morgen ohne Symptome, darfst du langsam steigern.'
+          : 'Steigern, sobald Ruhepuls ≤ Basis + 3 und HRV ≥ Basis − 10 %.'
+        : 'Ruhepuls und HRV sind zurück. Fühlst du dich gesund, beende den Krankheitsmodus.';
+  const symptoms = feelOn(m.days[i].date) === 'sick';
+  const left = r.left > 0 ? ` · noch ${r.left} ${r.left === 1 ? 'Tag' : 'Tage'}, dann fragt Puls nach` : '';
+  return `<section class="card sickcard" data-card="sick">
+    <p class="illq-k">Krankheitsmodus · Tag ${r.day}</p>
+    <h3 class="sk-head">${esc(head)}</h3>
+    <ol class="sk-steps">${steps}</ol>
+    <p class="small">${esc(next)}</p>
+    <p class="sk-h">Zurück zur Basis${r.base?.date && r.base.date !== m.days[i].date ? ` <small>Nacht vom ${esc(shortDate(r.base.date))}</small>` : ''}</p>
+    ${baseRows(r.base)}
+    <p class="sk-h">Wie geht es dir heute?</p>
+    <div class="sk-q"><button class="qchip ${r.freeToday ? 'on' : ''}" data-act="sick-free" data-v="1">Ohne Symptome</button><button class="qchip ${symptoms ? 'on' : ''}" data-act="sick-free" data-v="0">Noch Symptome</button></div>
+    <p class="small muted sk-note">Strain-Ziel, Wochenziele, Serien und Erinnerungen pausieren – der Morgenbericht kommt weiter${left}.</p>
+    <button class="btn ghost" data-act="sick-end-ask">Wieder gesund</button>
+  </section>`;
+}
+
+/** Nach 14 Tagen ohne „Wieder gesund“ ist der Modus aus – Puls fragt nach. */
+function sickExpiredCard() {
+  const s = sickNow();
+  if (!s.expired || !s.pause) return '';
+  return `<section class="card illq"><p><span class="illq-k">Krankheitsmodus beendet</span>Dein Krankheitsmodus vom <b>${esc(shortDate(s.pause.s))}</b> ist nach ${E.SICK.days} Tagen ausgelaufen – Ziele und Erinnerungen laufen wieder. Bist du wieder gesund?</p>
+    <div class="illq-btns"><button class="btn" data-act="sick-end-ask">Ja, wieder gesund</button><button class="btn ghost" data-act="sick-extend">Noch krank</button></div></section>`;
+}
+
+/** Tage mit „angeschlagen“ (Antippen merkt sich das Datum, der laufende Zeitraum zählt ganz). */
+function feelDays() {
+  const out = (illLocal().pos || []).filter((x) => x.src === 'feel').map((x) => x.s);
+  const f = feelState();
+  if (f?.date) for (let d = f.date; d <= (f.until || f.date) && d <= sickDate(); d = E.addDays(d, 1)) out.push(d);
+  return out;
+}
+const sickAsked = () => (state.demo ? state.demoSickAsked || null : ls.get(LS.sickAsked, null));
+
+/** Vorschlag „Krankheitsmodus einschalten?“ – ab Infekt-Stufe „hoch“ oder 2 Tagen angeschlagen, einmal je Episode. */
+function sickSuggestCard(m) {
+  const i = m.days.length - 1;
+  const sg = E.sickSuggest(m, i, { feelDays: feelDays(), journal: journal(), pauses: pauses(), asked: sickAsked() });
+  if (!sg) return '';
+  return `<section class="card illq sk-sug"><p><span class="illq-k">Krankheitsmodus</span><b>${esc(sg.text)}</b> Schalte den Krankheitsmodus ein: Strain-Ziel, Wochenziele, Serien und Erinnerungen pausieren, und Puls begleitet dich Schritt für Schritt zurück ins Training.</p>
+    <div class="illq-btns"><button class="btn" data-act="sick-on">Ja, ich bin krank</button><button class="btn ghost" data-act="sick-later">Nein, danke</button></div></section>`;
+}
+
+/** Blatt: Krankheitsmodus beenden – war es ein Infekt? (Ja = Puls lernt daraus) */
+function sickEndBody() {
+  const s = sickNow();
+  if (!s.pause) return '<p class="muted">Der Krankheitsmodus ist schon aus.</p>';
+  return `<h3>Wieder gesund?</h3>
+    <p class="muted small">War das ein Infekt – Erkältung, Grippe, Corona oder Ähnliches? Dann lernt Puls daraus, wie sich ein Infekt bei dir ankündigt. Bei etwas anderem (z. B. Verletzung) lernt es nichts daraus.</p>
+    <div class="illq-btns"><button class="btn" data-act="sick-end" data-inf="1">Ja, ein Infekt</button><button class="btn ghost" data-act="sick-end" data-inf="0">Nein, etwas anderes</button></div>
+    <button class="btn ghost" data-act="sheet-close">Noch nicht</button>`;
+}
+
+/** Ein Eintrag der Pausen-Liste ändern (gleicher Beginn und gleiche Art). */
+function patchPause(p, patch) {
+  savePauses(pauses().map((x) => (x.s === p.s && x.k === p.k ? { ...x, ...patch } : x)));
+}
+/** Modell neu rechnen (Krankheitsmodus zählt als Infekt-Phase) und zeichnen. */
+function sickChanged(msg) {
+  if (state.store) analyzeStore(state.store, ls.get(LS.settings, {}));
+  render();
+  if (msg) toast(msg);
+}
+
+/** Aktionen des Krankheitsmodus und der Urlaubs-Pause (aus der Seite und aus Blättern). */
+function sickAction(act, t) {
+  const today = sickDate();
+  const s = sickNow();
+  if (act === 'sick-on' || (act === 'sick-toggle' && t.checked)) {
+    if (s.on) return render();
+    // Abgelaufene, unbeantwortete Modi sind damit vorbei – sonst käme ihre Rückfrage nach dem neuen wieder
+    const old = pauses().map((p) => (p.k === 'krank' && !p.e && p.u < today ? { ...p, e: p.u } : p));
+    savePauses([...old.filter((p) => !(p.k === 'krank' && p.s === today)), { s: today, k: 'krank', u: E.addDays(today, E.SICK.days - 1) }]);
+    if (state.sheet?.type === 'goals') renderSheet(true);
+    return sickChanged('Krankheitsmodus an – gute Besserung!');
+  }
+  if (act === 'sick-toggle' || act === 'sick-end-ask') {
+    if (!s.pause) return render();
+    // Am ersten Tag wieder aus: ein Versehen – ohne Rückfrage entfernen
+    if (s.on && s.pause.s === today) {
+      savePauses(pauses().filter((p) => !(p.k === 'krank' && p.s === today)));
+      if (state.sheet?.type === 'goals') renderSheet(true);
+      return sickChanged('Krankheitsmodus aus.');
+    }
+    render();
+    return openSheet({ type: 'sick-end' });
+  }
+  if (act === 'sick-end') {
+    if (!s.pause) return closeSheet();
+    const inf = t.dataset.inf === '1' ? 1 : 0;
+    // Ende: gestern (heute zählt wieder normal) – abgelaufen: das geplante Ende
+    const y = E.addDays(today, -1);
+    const e = s.on ? (y < s.pause.s ? s.pause.s : y) : E.pauseEnd(s.pause);
+    patchPause(s.pause, { e, inf });
+    if (feelOn(today) === 'sick') saveFeel({});
+    closeSheet();
+    return sickChanged(inf ? 'Willkommen zurück! Puls lernt aus diesem Infekt. Ziele und Erinnerungen laufen wieder.' : 'Willkommen zurück! Ziele und Erinnerungen laufen wieder.');
+  }
+  if (act === 'sick-extend') {
+    if (!s.pause) return render();
+    const u = E.addDays(today, E.SICK.extend - 1);
+    // Nach 60 Tagen beginnt ein neuer Abschnitt
+    if (u > E.addDays(s.pause.s, E.SICK.maxLen)) {
+      patchPause(s.pause, { e: E.pauseEnd(s.pause) });
+      savePauses([...pauses(), { s: today, k: 'krank', u }]);
+    } else patchPause(s.pause, { u });
+    return sickChanged('Krankheitsmodus 7 Tage verlängert – gute Besserung!');
+  }
+  if (act === 'sick-free') {
+    if (!s.on) return render();
+    const free = t.dataset.v === '1';
+    const f = (s.pause.f || []).filter((d) => d !== today);
+    // Symptome heute: die Reihe davor zählt nicht mehr – auch für Push und Widget, die das Gefühl nicht kennen
+    patchPause(s.pause, { f: free ? [...f, today] : f.filter((d) => d > today) });
+    if (free && feelOn(today) === 'sick') saveFeel({});
+    if (!free && feelOn(today) !== 'sick') saveFeel({ date: today, until: E.addDays(today, 2) });
+    const r = sickFor(state.model.days.length - 1);
+    render();
+    if (free) toast(r && r.free >= E.SICK.free ? 'Zwei Tage ohne Symptome – locker bewegen ist jetzt okay.' : 'Notiert – noch ein Tag ohne Symptome, dann darfst du locker los.');
+    else toast('Notiert – heute weiter Ruhe.');
+    return;
+  }
+  if (act === 'sick-later') {
+    if (state.demo) state.demoSickAsked = today;
+    else ls.set(LS.sickAsked, today);
+    render();
+    return toast('Okay – Puls fragt in den nächsten Tagen nicht noch einmal.');
+  }
+  if (act === 'pause-away') {
+    const from = document.getElementById('away-s')?.value || today;
+    const to = document.getElementById('away-e')?.value || E.addDays(from, E.SICK.away - 1);
+    if (to < from) return toast('Das Ende liegt vor dem Beginn.');
+    if (to > E.addDays(from, E.SICK.maxLen)) return toast(`Höchstens ${E.SICK.maxLen} Tage am Stück.`);
+    savePauses([...pauses().filter((p) => !(p.k === 'urlaub' && p.s === from)), { s: from, k: 'urlaub', u: to, e: to }]);
+    renderSheet(true);
+    render();
+    return toast('Urlaub eingetragen – Wochenziele und Serien pausieren.');
+  }
+  if (act === 'pause-del') {
+    savePauses(pauses().filter((p) => !(p.s === t.dataset.s && p.k === t.dataset.k)));
+    renderSheet(true);
+    render();
+  }
 }
 
 // ------------------------------------------------------------------ Sportart prüfen (Garmin hat sich vertan?)
@@ -2398,28 +2654,148 @@ function reviewCard(m, i, { tonight = true } = {}) {
   const d = m.days[i];
   const isToday = d.date === todayIso();
   if (isToday && new Date().getHours() < 18) return '';
-  const r = E.dayReview(m, i, { now: nowLocal() });
+  const r = E.dayReview(m, i, { now: nowLocal(), paused: !!safe(() => sickFor(i), null) });
   if (!r) return '';
   return card(isToday ? 'Dein Tag im Rückblick' : 'Rückblick', `<h3 class="rv-title">${esc(r.title)}</h3><ul class="ntips">${r.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${r.tonight && tonight ? `<p class="small" style="margin-top:10px">${esc(r.tonight)}</p>` : ''}`);
 }
 
+/** Wochenziele (Demo nur im Speicher). */
+const goalsRaw = () => (state.demo ? state.demoGoals || {} : ls.get(LS.goals, {}));
+function saveGoals(g) {
+  if (state.demo) state.demoGoals = g;
+  else {
+    ls.set(LS.goals, g);
+    queueStateSync(); // Sonntags-Push rechnet mit denselben Zielen
+  }
+}
+const streakSeen = () => (state.demo ? state.demoStreakSeen || {} : ls.get(LS.streakSeen, {}));
+
+/** Serien: Flamme mit Tagen – eingefroren (Schneeflocke), solange pausiert ist. */
+function streakRow(st) {
+  const list = [st.target, st.bed, st.check].filter(Boolean);
+  return `<div class="st-row">${list
+    .map((x) => `<span class="st-chip${x.n ? ' on' : ''}${st.paused ? ' frozen' : ''}" title="${esc(x.label)}">${st.paused ? I.snow : I.flame}<b>${x.n}</b><small>${esc(x.label)}${st.paused ? ' · eingefroren' : x.today === 'hit' ? ' · heute ✓' : ''}</small></span>`)
+    .join('')}</div>`;
+}
+
+/** Neue Meilensteine (7, 30, 100 Tage) einmal feiern. */
+function celebrateStreaks(st) {
+  const { hits, seen } = E.streakMilestones(st, streakSeen());
+  if (JSON.stringify(seen) !== JSON.stringify(streakSeen())) {
+    if (state.demo) state.demoStreakSeen = seen;
+    else ls.set(LS.streakSeen, seen);
+  }
+  const top = hits.sort((a, b) => b.m - a.m)[0];
+  if (top) setTimeout(() => toast(`🔥 ${top.m} Tage in Folge: ${top.label}! Weiter so.`), 400);
+}
+
 function goalsCard(m, i, L = layout()) {
   if (m.days[i].date !== todayIso() && i !== m.days.length - 1) return '';
-  const g = E.weekGoals(m, i, ls.get(LS.goals, {}));
-  const mini = (done, goal, color, label, sub) => `<div class="goal">${ring({ value: Math.min(done, goal), max: goal, color, size: 64, stroke: 6, label: `${done}/${goal}`, labelSize: 16 })}<b>${label}</b><span>${sub}</span></div>`;
-  const met = [g.train, g.sleep, g.steps].filter((x) => x.done >= x.goal).length;
+  const opts = { journal: journal(), pauses: pauses() };
+  const g = E.weekGoals(m, i, goalsRaw(), opts);
+  const st = safe(() => E.streaks(m, i, opts), null);
+  if (st && i === m.days.length - 1) safe(() => celebrateStreaks(st));
+  const COL = { train: 'var(--strain)', sleep: 'var(--sleep)', steps: 'var(--green)', z2: 'var(--z2)', kraft: 'var(--strain)', bed: 'var(--sleep)', alc: 'var(--yellow)', caf: 'var(--yellow)' };
+  // Bis heute fällig: am Mittwoch zählen Mo–Mi (heute erst, wenn es geschafft ist) – kein „0/7“
+  const mini = (x) => {
+    const max = x.kind === 'max' ? Math.max(1, x.goal) : x.due;
+    const label = x.kind === 'max' ? `${x.done}/${x.goal}` : x.due ? `${x.done}/${x.due}` : `${x.done}`;
+    const sub = x.kind === 'max' ? esc(x.sub) : x.due ? `${esc(x.sub)} · fällig bis heute` : `${esc(x.sub)} · noch nichts fällig`;
+    const color = x.kind === 'max' && !x.ok ? 'var(--red)' : COL[x.key] || 'var(--green)';
+    return `<div class="goal${x.ok ? ' ok' : ''}">${ring({ value: Math.min(x.done, max || 1), max: max || 1, color, size: 64, stroke: 6, label, labelSize: label.length > 4 ? 13 : 16 })}<b>${esc(x.label)}${x.reached && x.kind !== 'max' ? ` ${I.check}` : ''}</b><span>${sub}</span></div>`;
+  };
+  const flame = st?.best?.n ? ` · ${st.best.n} ${st.best.n === 1 ? 'Tag' : 'Tage'} ${st.best.label}` : '';
+  // Grund der Pause: heute – bzw. für die ganze Woche, was in ihr pausiert
+  const reason = (dates) => {
+    const kinds = new Set(dates.map((dt) => E.pauseOn(pauses(), dt)?.k).filter(Boolean));
+    return kinds.has('krank') ? 'Krankheitsmodus' : kinds.has('urlaub') ? 'Urlaub' : 'Infekt oder unterwegs';
+  };
+  const why = g.allPaused ? reason(Array.from({ length: g.days }, (_, k) => E.addDays(g.start, k))) : reason([modeDate(i)]);
+  if (g.allPaused) {
+    return foldCard(
+      'goals',
+      I.check,
+      'Wochenziele',
+      `Pausiert – ${why}`,
+      `<p class="small">Diese Woche pausiert bisher alles (${why}). Ziele und Serien laufen weiter, sobald es vorbei ist – nichts reißt.</p>${st ? streakRow(st) : ''}<button class="linkbtn" data-act="goals">Ziele und Pausen ändern</button>`,
+      L,
+    );
+  }
+  const counted = g.items.filter((x) => x.kind === 'max' || x.due > 0);
+  const sum = g.pausedToday
+    ? `Pausiert – ${why}${counted.length ? ` · bisher ${g.met} von ${g.of}` : ''}`
+    : counted.length
+      ? `Bis heute fällig: ${g.met} von ${g.of} geschafft`
+      : 'Neue Woche – noch nichts fällig';
   return foldCard(
     'goals',
     I.check,
     'Wochenziele',
-    `Training ${g.train.done}/${g.train.goal} · Schlaf ${g.sleep.done}/${g.sleep.goal} · Schritte ${g.steps.done}/${g.steps.goal}${met === 3 ? ' · alle erreicht' : ''}`,
-    `<div class="goals">
-      ${mini(g.train.done, g.train.goal, 'var(--strain)', 'Training', 'Tage diese Woche')}
-      ${mini(g.sleep.done, g.sleep.goal, 'var(--sleep)', 'Schlaf', `Nächte ≥ ${String(g.goals.sleepH).replace('.', ',')} Std.`)}
-      ${mini(g.steps.done, g.steps.goal, 'var(--green)', 'Schritte', `Tage ≥ ${int(g.goals.steps)}`)}
-    </div><button class="linkbtn" data-act="goals">Ziele ändern</button>`,
+    `${sum}${flame}`,
+    `${st ? streakRow(st) : ''}
+    <div class="goals">${g.items.map(mini).join('')}</div>
+    ${g.paused ? `<p class="small muted gl-note">${g.paused} ${g.paused === 1 ? 'Tag' : 'Tage'} pausiert (krank, Urlaub oder unterwegs) – sie zählen nicht, die Wochenziele sind entsprechend kleiner.</p>` : ''}
+    <button class="linkbtn" data-act="goals">Ziele ändern</button>`,
     L,
   );
+}
+
+/** Blatt „Wochenziele“: Vorlagen, Werte Mo–Fr / Sa–So, Verhalten, Pausen (krank, Urlaub). */
+function goalsSheet() {
+  const g = E.normGoals(goalsRaw());
+  const today = sickDate();
+  const num = (k, v, { step = 1, min = 0, max = 99999, mode = 'numeric', ph = '' } = {}) => `<input data-goal="${k}" type="number" inputmode="${mode}" step="${step}" min="${min}" max="${max}" value="${v ?? ''}"${ph ? ` placeholder="${ph}"` : ''}>`;
+  const tpls = Object.entries(E.GOAL_TEMPLATES)
+    .map(([id, t]) => `<button class="gl-tpl${g.tpl === id ? ' on' : ''}" data-act="goal-tpl" data-id="${id}"><b>${esc(t.label)}</b><small>${esc(t.text)}</small></button>`)
+    .join('');
+  const away = pauses()
+    .filter((p) => p.k === 'urlaub' && E.pauseEnd(p) >= today)
+    .map((p) => `<span class="ilm-ep">Urlaub ${shortDate(p.s)}–${shortDate(E.pauseEnd(p))}<button data-act="pause-del" data-s="${p.s}" data-k="urlaub" aria-label="Urlaub entfernen">×</button></span>`)
+    .join('');
+  return `<h3>Wochenziele</h3>
+    <p class="muted small">Gezählt wird, was bis heute fällig ist. Kranke Tage, Urlaub und Reisetage zählen nicht.</p>
+    <p class="gl-h">Vorlagen</p><div class="gl-tpls">${tpls}</div>
+    <p class="gl-h">Bewegung</p>
+    <label class="field"><span>Trainingstage pro Woche</span>${num('train', g.train, { min: 0, max: 7 })}</label>
+    <div class="fields2">
+      <label class="field"><span>Schritte Mo–Fr</span>${num('steps', g.steps, { step: 500, min: 500, max: 50000 })}</label>
+      <label class="field"><span>Schritte Sa–So</span>${num('stepsWe', g.stepsWe, { step: 500, min: 500, max: 50000, ph: 'wie Mo–Fr' })}</label>
+      <label class="field"><span>Zone 2 (Min./Woche)</span>${num('z2', g.z2 || '', { step: 10, max: 1500, ph: 'aus' })}</label>
+      <label class="field"><span>Kraft (Min./Woche)</span>${num('kraft', g.kraft || '', { step: 10, max: 1500, ph: 'aus' })}</label>
+    </div>
+    <p class="gl-h">Schlaf</p>
+    <div class="fields2">
+      <label class="field"><span>Std. pro Nacht Mo–Fr</span>${num('sleepH', g.sleepH, { step: 0.25, min: 4, max: 12, mode: 'decimal' })}</label>
+      <label class="field"><span>Std. pro Nacht Sa–So</span>${num('sleepHWe', g.sleepHWe, { step: 0.25, min: 4, max: 12, mode: 'decimal', ph: 'wie Mo–Fr' })}</label>
+    </div>
+    <label class="toggle"><span><b>Pünktlich ins Bett</b><small>±30 Min. um deine geplante Schlafenszeit</small></span><input type="checkbox" data-goal="bed" ${g.bed ? 'checked' : ''}><i></i></label>
+    <p class="gl-h">Verhalten <small>aus deinem Lifestyle-Log</small></p>
+    <label class="field"><span>Alkohol höchstens … Abende pro Woche</span>${num('alc', g.alc, { max: 7, ph: 'kein Ziel' })}</label>
+    <label class="toggle"><span><b>Kein Kaffee nach 14 Uhr</b><small>zählt, wenn du Kaffee nach 14 Uhr einträgst</small></span><input type="checkbox" data-goal="caf" ${g.caf ? 'checked' : ''}><i></i></label>
+    <button class="btn" data-act="goals-save">Speichern</button>
+    <p class="gl-h">Pausen <small>Ziele und Serien frieren ein</small></p>
+    ${sickSwitch()}
+    <div class="fields2">
+      <label class="field"><span>Urlaub ab</span><input id="away-s" type="date" value="${today}"></label>
+      <label class="field"><span>bis</span><input id="away-e" type="date" value="${E.addDays(today, E.SICK.away - 1)}"></label>
+    </div>
+    <button class="btn ghost" data-act="pause-away">Urlaub eintragen</button>
+    ${away ? `<div class="ilm-list">${away}</div>` : ''}`;
+}
+
+/** Vorlage übernehmen: Felder füllen und speichern. */
+function applyGoalTemplate(id) {
+  const t = E.GOAL_TEMPLATES[id];
+  if (!t) return;
+  saveGoals({ ...t.goals, tpl: id });
+  for (const el of sheetEl.querySelectorAll('[data-goal]')) {
+    const v = t.goals[el.dataset.goal];
+    if (el.type === 'checkbox') el.checked = v === true;
+    else el.value = v == null || v === 0 ? '' : String(v);
+  }
+  sheetEl.querySelectorAll('.gl-tpl').forEach((b) => b.classList.toggle('on', b.dataset.id === id));
+  render();
+  toast(`Vorlage „${t.label}“ übernommen – du kannst jeden Wert anpassen.`);
 }
 
 // ------------------------------------------------------------------ Tagesbericht, Ernährung, Gesundheit
@@ -4532,10 +4908,13 @@ function viewStrain(anim) {
   const coach = safe(() => E.buildCoach(m, i, { isToday }), {});
   const colors = ['var(--z1)', 'var(--z2)', 'var(--z3)', 'var(--z4)', 'var(--z5)'];
   const parts = [];
+  // Krankheitsmodus: Strain-Ziel pausiert
+  const sick = safe(() => sickFor(i), null);
+  const tgt = sick ? null : d.target;
 
   parts.push(safe(() => `<section class="hero" style="--glow:var(--strain)">
-    ${orbRing(ring({ value: d.strain, max: 21, color: 'var(--strain)', size: 184, stroke: 17, label: de1(d.strain), sub: 'Strain von 21', band: d.target ? [d.target.low, d.target.high] : null, labelSize: 48, count: d.strain, digits: 1, anim, glow: true }), HEX.strain, 142, [
-      { k: 'Ziel', v: d.target ? `${de1(d.target.low)}–${de1(d.target.high)}` : null },
+    ${orbRing(ring({ value: d.strain, max: 21, color: 'var(--strain)', size: 184, stroke: 17, label: de1(d.strain), sub: 'Strain von 21', band: tgt ? [tgt.low, tgt.high] : null, labelSize: 48, count: d.strain, digits: 1, anim, glow: true }), HEX.strain, 142, [
+      { k: 'Ziel', v: sick ? 'Pause' : tgt ? `${de1(tgt.low)}–${de1(tgt.high)}` : null },
       { k: 'Zone 4–5', v: d.zoneMin ? Math.round(d.zoneMin[3] + d.zoneMin[4]) : null, u: 'min' },
       { k: 'Training', v: d.acts.length, u: d.acts.length === 1 ? 'Einheit' : 'Einh.' },
       { k: 'Stress', v: isNum(d.stats?.stress) ? Math.round(d.stats.stress) : null },
@@ -4549,7 +4928,10 @@ function viewStrain(anim) {
   parts.push(
     safe(() => card(
       'Strain-Coach',
-      `${d.target ? `<div class="row between"><span class="muted small">${isToday ? 'Dein Ziel heute' : 'Dein Ziel an diesem Tag'}</span><span class="target-pill">${de1(d.target.low)}–${de1(d.target.high)}</span></div>${strainGauge(d.strain, d.target)}` : '<p class="muted small">Ohne Recovery kein Ziel.</p>'}
+      sick
+        ? `<p class="small"><b>Strain-Ziel pausiert</b> – Krankheitsmodus, Tag ${sick.day}. ${sick.stage === 'rest' ? 'Ruhe ist jetzt dein Training.' : sick.stage === 'easy' ? 'Locker in Zone 1–2 ist okay, ohne Ziel.' : 'Steigere langsam: erst die Dauer, dann die Intensität.'}</p>
+      ${isToday ? '<button class="linkbtn" data-tab="heute">Rückkehr-Plan auf Heute ›</button>' : ''}`
+        : `${d.target ? `<div class="row between"><span class="muted small">${isToday ? 'Dein Ziel heute' : 'Dein Ziel an diesem Tag'}</span><span class="target-pill">${de1(d.target.low)}–${de1(d.target.high)}</span></div>${strainGauge(d.strain, d.target)}` : '<p class="muted small">Ohne Recovery kein Ziel.</p>'}
       ${d.target && d.strain != null && isToday ? `<p class="small" style="margin-bottom:4px">Bisher <b>${de1(d.strain)}</b> von deinem Ziel <b>${de1(d.target.low)}–${de1(d.target.high)}</b>.</p>` : ''}
       ${d.target?.why ? `<p class="small muted" style="margin-bottom:4px">${esc(d.target.why)}</p>` : ''}
       ${coach.remaining ? `<p class="small"><b>${esc(coach.remaining.text)}</b></p>` : ''}
@@ -4756,7 +5138,7 @@ function journalListCard(m) {
 const coachApp = {
   model: () => state.model,
   journal,
-  trainingOpts: () => ({ labels: splitLabels(), feel: feelOn(state.model.days[state.model.days.length - 1].date) }),
+  trainingOpts: () => ({ labels: splitLabels(), feel: feelOn(state.model.days[state.model.days.length - 1].date), sick: sickFor(state.model.days.length - 1) }),
   reportExtra,
   saveJournal: (date, answers) => saveJournal(date, answers),
   saveSettings: (patch) => {
@@ -5000,15 +5382,10 @@ function renderSheet(force = false) {
       <div class="breath-time" id="breath-time">2:00</div>
       <button class="btn" data-act="breath-start" id="breath-btn">Start</button>
       <button class="btn ghost" data-act="sheet-close">Schließen</button>`;
+  } else if (sh.type === 'sick-end') {
+    body = sickEndBody();
   } else if (sh.type === 'goals') {
-    const g = { train: 4, sleepH: 7.5, steps: 8000, ...ls.get(LS.goals, {}) };
-    body = `<h3>Wochenziele</h3>
-      <div class="fields2" style="margin-top:12px">
-        <label class="field"><span>Trainingstage pro Woche</span><input data-goal="train" type="number" inputmode="numeric" min="1" max="7" value="${g.train}"></label>
-        <label class="field"><span>Schlaf pro Nacht (Std.)</span><input data-goal="sleepH" type="number" inputmode="decimal" step="0.25" min="5" max="10" value="${g.sleepH}"></label>
-      </div>
-      <label class="field"><span>Schritte pro Tag</span><input data-goal="steps" type="number" inputmode="numeric" step="500" min="1000" max="40000" value="${g.steps}"></label>
-      <button class="btn" data-act="goals-save">Speichern</button>`;
+    body = goalsSheet();
   } else if (sh.type === 'act') {
     const d = (sh.date && state.model.days[state.model.index[sh.date]]) || state.model.days[state.sel];
     const a = d?.acts[sh.idx];
@@ -5392,6 +5769,8 @@ sheetEl.addEventListener('click', async (e) => {
   }
   if (['setup-sync', 'setup-coach', 'setup-push'].includes(act) && state.sheet?.type === 'setup-list') return openSheet({ type: act });
   if (act.startsWith('lo-')) return layoutAction(act, t);
+  if (/^(sick|pause)-/.test(act)) return sickAction(act, t);
+  if (act === 'goal-tpl') return applyGoalTemplate(t.dataset.id);
   if (act === 'sport-pick') return openSheet({ type: 'sport-pick', id: t.dataset.id, date: t.dataset.date });
   if (act === 'meal-fav') {
     const meal = findMeal(t.dataset.id);
@@ -5528,12 +5907,20 @@ sheetEl.addEventListener('click', async (e) => {
   }
   if (act === 'pad-send') sendPadLog();
   if (act === 'goals-save') {
-    const g = {};
+    const raw = { ...E.normGoals(goalsRaw()) };
     sheetEl.querySelectorAll('[data-goal]').forEach((el) => {
-      const v = Number(el.value.replace(',', '.'));
-      if (Number.isFinite(v) && v > 0) g[el.dataset.goal] = v;
+      const k = el.dataset.goal;
+      if (el.type === 'checkbox') return (raw[k] = el.checked);
+      const txt = el.value.trim().replace(',', '.');
+      const v = txt === '' ? null : Number(txt);
+      // leer = aus (Zone 2, Kraft), wie Mo–Fr (Wochenende) bzw. kein Ziel (Alkohol)
+      raw[k] = Number.isFinite(v) ? v : ['z2', 'kraft'].includes(k) ? 0 : null;
     });
-    ls.set(LS.goals, { ...ls.get(LS.goals, {}), ...g });
+    const g = E.normGoals(raw);
+    // Vorlage nur, solange ihre Werte gelten
+    const tpl = E.GOAL_TEMPLATES[g.tpl];
+    if (tpl && Object.entries(tpl.goals).some(([k, v]) => g[k] !== v)) delete g.tpl;
+    saveGoals(g);
     closeSheet();
     render();
     toast('Wochenziele gespeichert.');
@@ -5714,6 +6101,7 @@ const BACKUP_LS = {
   journal: LS.journal,
   profile: LS.profile,
   goals: LS.goals,
+  pauses: LS.pauses,
   settings: LS.settings,
   splits: LS.splits,
   pushPrefs: LS.pushPrefs,
@@ -5728,7 +6116,7 @@ const BACKUP_LS = {
 
 /** Was gerade auf dem Gerät liegt – in der Demo nur die Demo-Daten. */
 async function backupLocal() {
-  if (state.demo) return { data: { journal: state.demoJournal, illness: state.demoIll, illAsked: state.demoAsked }, food: { meals: state.demoFood || [], photos: {} } };
+  if (state.demo) return { data: { journal: state.demoJournal, illness: state.demoIll, illAsked: state.demoAsked, pauses: state.demoPauses }, food: { meals: state.demoFood || [], photos: {} } };
   const data = {};
   for (const [k, key] of Object.entries(BACKUP_LS)) {
     const v = ls.get(key, null);
@@ -5820,6 +6208,7 @@ async function restoreBackup(file) {
       if (res.data.journal) state.demoJournal = res.data.journal;
       if (res.data.illness) state.demoIll = res.data.illness;
       if (res.data.illAsked) state.demoAsked = res.data.illAsked;
+      if (res.data.pauses) state.demoPauses = E.cleanPauses(res.data.pauses);
       if (res.meals.length) state.demoFood = [...(state.demoFood || []), ...res.meals];
     } else {
       for (const [k, v] of Object.entries(res.data)) ls.set(BACKUP_LS[k], v);
@@ -6209,6 +6598,7 @@ app.addEventListener('click', async (e) => {
     render();
     return;
   }
+  if (/^(sick|pause)-/.test(t.dataset.act || '')) return sickAction(t.dataset.act, t);
   switch (t.dataset.act) {
     case 'refresh':
       refresh();

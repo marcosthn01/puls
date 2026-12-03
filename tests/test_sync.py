@@ -1663,3 +1663,38 @@ def test_inventory_skips_garmin_sleep_need_and_alerts_only_positive():
     assert "sleepTimeSeconds" in inv["dailySleepDTO"] and "lowestRespirationValue" in inv["dailySleepDTO"]
     # Puls-Alarme nur als positive Anzahl
     assert gd.normalize_stats({"abnormalHeartRateAlertsCount": -1, "totalSteps": 10}) == {"steps": 10}
+
+
+def test_app_state_stores_week_goals_and_pauses(tmp_path):
+    """P23: Wochenziele und Pausen (Krankheitsmodus, Urlaub) aus dem Block – für Push und Widget, ohne Unsinn."""
+    mod, _ = fake_module()
+    goals = {"train": 4, "sleepH": 7.5, "sleepHWe": 8.25, "steps": 9000, "stepsWe": None, "z2": 150, "kraft": 0,
+             "bed": True, "alc": 1, "caf": "ja", "tpl": "fit", "boese": 1, "train2": 3}
+    pauses = [
+        {"s": "2026-11-05", "k": "krank", "u": "2026-11-18", "f": ["2026-11-07", "2026-11-06", "2026-11-06", "2026-11-01"], "inf": 1, "x": 1},
+        {"s": "2026-10-01", "k": "urlaub", "u": "2026-10-07", "e": "2026-10-07"},
+        {"s": "gestern", "k": "krank"},
+        {"s": "2026-11-01", "k": "party"},
+        {"s": "2026-11-02", "k": "krank", "inf": True},
+    ]
+    block = app_block(set=({"settings": SETTINGS, "prefs": {}, "goals": goals, "pauses": pauses}, "1111222233334444"))
+    assert run(tmp_path, mod, inputs={"illness": block}, event="workflow_dispatch", **CREDS) == 0
+    st = read_store(tmp_path)
+    assert st["goals"] == {"train": 4, "sleepH": 7.5, "sleepHWe": 8.25, "steps": 9000, "z2": 150, "kraft": 0, "alc": 1, "bed": True, "tpl": "fit"}
+    assert st["pauses"] == [
+        {"s": "2026-10-01", "k": "urlaub", "u": "2026-10-07", "e": "2026-10-07"},
+        {"s": "2026-11-02", "k": "krank"},
+        {"s": "2026-11-05", "k": "krank", "u": "2026-11-18", "inf": 1, "f": ["2026-11-06", "2026-11-07"]},
+    ]
+    assert st["status"]["ack"]["settingsHash"] == "1111222233334444"
+    # Ohne Ziele und Pausen im nächsten Block: entfernt (Modus beendet, Ziele zurückgesetzt)
+    block2 = app_block(set=({"settings": SETTINGS, "prefs": {}}, "5555666677778888"))
+    assert run(tmp_path, mod, inputs={"illness": block2}, event="workflow_dispatch", now=NOW + dt.timedelta(hours=1)) == 0
+    st = read_store(tmp_path)
+    assert "goals" not in st and "pauses" not in st
+    assert puls_sync.clean_pauses("kaputt") == [] and puls_sync.clean_goals(None) == {}
+    # Unsinn in „f“ darf den ganzen Zustand nicht kippen (sonst fielen auch Einstellungen weg)
+    assert puls_sync.clean_pauses([{"s": "2026-11-05", "k": "krank", "f": 5}, {"s": "2026-11-06", "k": "urlaub", "f": "2026-11-07"}]) == [
+        {"s": "2026-11-05", "k": "krank"},
+        {"s": "2026-11-06", "k": "urlaub"},
+    ]
