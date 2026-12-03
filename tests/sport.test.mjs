@@ -33,7 +33,7 @@ test('Name und Titel wie auf der Uhr', () => {
 test('Messwerte je Sportart', () => {
   const ride = { type: 'indoor_cycling', dur: 3000, moving: 2700, pwr: 182, np: 190, maxPwr: 410, cad: 88, dist: 0, resp: 28.4 };
   const keys = S.sportFacts(ride).map((f) => f.k);
-  assert.deepEqual(keys.slice(0, 4), ['Ø Leistung', 'Norm. Leistung', 'Max. Leistung', 'Ø Trittfrequenz']);
+  assert.deepEqual(keys.slice(0, 4), ['Ø Leistung', 'Norm. Leistung', 'Max. Leistung', 'Ø Kadenz']);
   assert.ok(!keys.includes('Distanz') && keys.includes('In Bewegung') && keys.includes('Ø Atmung'));
   assert.deepEqual(S.sportMeta(ride), ['182 W', '88 U/min']);
   const run = { type: 'running', dur: 3000, dist: 10000, spd: 3.333, cad: 168 };
@@ -96,4 +96,27 @@ test('Bekannte Sportart direkt, Wörter statt Wortteile: Bergsteigen ist kein Ra
     if (/^(other|fitness_equipment|indoor_cardio|multi_sport)$/.test(type)) continue;
     assert.equal(S.activityKind({ type, name: 'Gym Push Rad' }), kind, type);
   }
+});
+
+test('P14: Kurznamen für Wochenleiste und Kalender – höchstens 8 Zeichen, kein „…“', () => {
+  assert.equal(S.shortLabel('Indoor-Rad', 'indoor_cycling'), 'Indoor');
+  assert.equal(S.shortLabel('Krafttraining', 'strength_training'), 'Kraft');
+  assert.equal(S.shortLabel('Laufband', 'treadmill_running'), 'Band');
+  assert.equal(S.shortLabel('Push'), 'Push');
+  assert.equal(S.shortLabel('Mobility am Abend'), 'Mobility');
+  assert.equal(S.shortLabel('Schwimmtraining'), 'Schwimm.');
+  assert.equal(S.shortLabel('Klettern (Halle)'), 'Klettern');
+  for (const [type, [label]] of Object.entries(S.SPORTS)) {
+    const s = S.shortLabel(label, type);
+    assert.ok(s.length <= 8 && !s.includes('…'), `${type}: ${s}`);
+  }
+  // Einheit für die Wochenleiste: Gym behält den Split-Namen, Rad bekommt den Kurznamen
+  const day = { acts: [{ type: 'indoor_cycling', name: 'Gym', dur: 3000 }, { type: 'strength_training', name: 'Push', dur: 3600 }] };
+  const ses = T.sessionsOn(day);
+  assert.equal(ses[0].label, 'Indoor-Rad');
+  assert.equal(ses[0].short, 'Indoor');
+  assert.equal(ses[1].short, 'Push');
+  // Rad heißt jetzt auch „Ø Kadenz“ (wie beim Laufen)
+  const keys = S.sportFacts({ type: 'cycling', dur: 3600, cad: 88 }).map((f) => f.k);
+  assert.ok(keys.includes('Ø Kadenz') && !keys.includes('Ø Trittfrequenz'));
 });

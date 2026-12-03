@@ -134,6 +134,29 @@ export function sportLabel(a) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+/** Kurznamen für enge Stellen (Wochenleiste, Kalender): höchstens 8 Zeichen. */
+const SHORT = {
+  cycling: 'Rad', road_biking: 'Rennrad', indoor_cycling: 'Indoor', virtual_ride: 'Rad', mountain_biking: 'MTB', gravel_cycling: 'Gravel',
+  e_bike_fitness: 'E-Bike', e_bike_mountain: 'E-MTB', spinning: 'Spin', running: 'Lauf', treadmill_running: 'Band', indoor_running: 'Lauf',
+  trail_running: 'Trail', virtual_run: 'Lauf', strength_training: 'Kraft', functional_strength_training: 'Kraft', indoor_climbing: 'Klettern',
+  indoor_cardio: 'Cardio', fitness_equipment: 'Gerät', elliptical: 'Cross', stair_climbing: 'Treppe', indoor_rowing: 'Rudern',
+  casual_walking: 'Gehen', speed_walking: 'Walking', indoor_walking: 'Gehen', lap_swimming: 'Bahnen', open_water_swimming: 'See',
+  swimming: 'Schwimm.', breathwork: 'Atmen', meditation: 'Medit.', table_tennis: 'TT', basketball: 'Basket', volleyball: 'Volley',
+  mixed_martial_arts: 'Kampf', inline_skating: 'Inline', resort_skiing_snowboarding_ws: 'Ski', resort_skiing: 'Ski', resort_snowboarding: 'Snowb.',
+  cross_country_skiing_ws: 'Langl.', backcountry_skiing: 'Skitour',
+};
+
+/** Kurzer Name (≤ 8 Zeichen) für Wochenleiste und Kalender – ohne „…“ mitten im Wort. */
+export function shortLabel(label, type = '') {
+  const t = lower(type);
+  if (SHORT[t]) return SHORT[t];
+  const s = String(label || '').trim() || 'Training';
+  if (s.length <= 8) return s;
+  const first = s.split(/[\s\-(/]/)[0];
+  if (first.length >= 2 && first.length <= 8) return first;
+  return `${s.slice(0, 7)}.`;
+}
+
 const nameKind = (n) => (BIKE_N.test(n) ? 'bike' : RUN_N.test(n) ? 'run' : GYM_N.test(n) ? 'gym' : null);
 
 /** Titel einer Einheit: eigener Name, wenn du einen vergeben hast – sonst die Sportart. */
@@ -215,7 +238,7 @@ export function sportFacts(a) {
     add('Ø Leistung', isNum(a.pwr) ? int(a.pwr) : null, 'W');
     add('Norm. Leistung', isNum(a.np) ? int(a.np) : null, 'W');
     add('Max. Leistung', isNum(a.maxPwr) ? int(a.maxPwr) : null, 'W');
-    add('Ø Trittfrequenz', isNum(a.cad) ? int(a.cad) : null, 'U/min');
+    add('Ø Kadenz', isNum(a.cad) ? int(a.cad) : null, 'U/min');
     add('Distanz', km != null ? n1(km) : null, 'km');
     add('Ø Tempo', isNum(a.spd) && km != null ? n1(a.spd * 3.6) : null, 'km/h');
     add('Max. Tempo', isNum(a.maxSpd) && km != null ? n1(a.maxSpd * 3.6) : null, 'km/h');
@@ -247,7 +270,7 @@ export function sportFacts(a) {
 /** Kurzzeile für Listen: die zwei, drei wichtigsten Werte der Sportart. */
 export function sportMeta(a) {
   const f = sportFacts(a);
-  const want = { bike: ['Ø Leistung', 'Ø Trittfrequenz', 'Distanz'], run: ['Distanz', 'Ø Pace'], gym: ['Sätze', 'Wiederholungen'], other: ['Distanz', 'Ø Leistung'] }[activityKind(a)];
+  const want = { bike: ['Ø Leistung', 'Ø Kadenz', 'Distanz'], run: ['Distanz', 'Ø Pace'], gym: ['Sätze', 'Wiederholungen'], other: ['Distanz', 'Ø Leistung'] }[activityKind(a)];
   return want
     .map((k) => f.find((x) => x.k === k))
     .filter(Boolean)

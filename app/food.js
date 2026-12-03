@@ -117,6 +117,8 @@ export function mealFromAnalysis(a, { id, date, time, src = 'foto', note = '', m
     micro,
     conf: ['hoch', 'mittel', 'niedrig'].includes(a?.sicherheit) ? a.sicherheit : 'mittel',
     ask: String(a?.rueckfrage || '').slice(0, 200),
+    // Antworten zum Antippen (fehlen sie, bleibt nur das Textfeld)
+    askOpts: a?.rueckfrage && Array.isArray(a?.antworten) ? [...new Set(a.antworten.map((x) => String(x ?? '').trim().slice(0, 40)).filter(Boolean))].slice(0, 3) : [],
     fazit: String(a?.fazit || '').slice(0, 300),
     tipp: String(a?.tipp || '').slice(0, 300),
     src,
@@ -288,6 +290,21 @@ export function mealTotals(meal) {
     if (it.proc === 'hochverarbeitet') out.procKcal += it.kcal || 0;
   }
   for (const k of Object.keys(out)) out[k] = r1(out[k]);
+  return out;
+}
+
+/**
+ * Anteile von Eiweiß, Kohlenhydraten und Fett an den Makro-Kalorien (4/4/9 kcal pro g) in ganzen Prozent,
+ * zusammen genau 100 (größter Rest bekommt die Rundung). Ohne Makros: alle 0.
+ */
+export function macroShares(t) {
+  const kc = { p: 4 * Math.max(0, t?.p || 0), c: 4 * Math.max(0, t?.c || 0), f: 9 * Math.max(0, t?.f || 0) };
+  const sum = kc.p + kc.c + kc.f;
+  if (!(sum > 0)) return { p: 0, c: 0, f: 0 };
+  const raw = Object.entries(kc).map(([k, v]) => [k, (100 * v) / sum]);
+  const out = Object.fromEntries(raw.map(([k, v]) => [k, Math.floor(v)]));
+  let rest = 100 - Object.values(out).reduce((a, b) => a + b, 0);
+  for (const [k] of raw.sort((a, b) => (b[1] % 1) - (a[1] % 1))) if (rest-- > 0) out[k] += 1;
   return out;
 }
 
@@ -527,6 +544,19 @@ export function foodEffects(food, days, planFor = () => null) {
   return { rows: rows.length, factors: out };
 }
 
+/**
+ * Wie weit der erste Vergleich ist (für die Zeile „sammelt noch Tage (n/14)“): unter MIN_DAYS vollständigen Tagen
+ * zählen die Tage. Danach braucht jede Gruppe („mit“ und „ohne“) MIN_DAYS – dann zählt der Faktor, dessen kleinere
+ * Gruppe am vollsten ist (``near``), sonst stünde dort ewig „14/14“.
+ */
+export function effectsProgress(fx) {
+  const rows = fx?.rows || 0;
+  const factors = (fx?.factors || []).filter((x) => Array.isArray(x?.n) && x.n.length === 2);
+  if (rows < MIN_DAYS || !factors.length) return { n: Math.min(rows, MIN_DAYS), of: MIN_DAYS, near: null };
+  const near = factors.reduce((a, x) => (Math.min(...x.n) > Math.min(...a.n) ? x : a));
+  return { n: Math.min(MIN_DAYS, ...near.n), of: MIN_DAYS, near };
+}
+
 // ------------------------------------------------------------------ Für den KI-Coach
 
 /** Ernährungstagebuch als Text für Coach und Bericht (heute ausführlich, dazu die letzten 7 Tage). */
@@ -551,7 +581,7 @@ export function foodBlock(food, date, plan, { sex } = {}) {
     L.push('Heute noch nichts eingetragen.');
   }
   const w = weekStats(food, date);
-  if (w.logged) L.push(`Letzte 7 Tage (${w.logged} Tage vollständig eingetragen): Ø ${w.kcal} kcal, Ø Eiweiß ${w.p} g, Ø Ballaststoffe ${w.fib} g, Ø Obst & Gemüse ${w.veg} g.`);
+  if (w.logged) L.push(`Letzte 7 Tage (${w.logged} ${w.logged === 1 ? 'Tag' : 'Tage'} vollständig eingetragen): Ø ${w.kcal} kcal, Ø Eiweiß ${w.p} g, Ø Ballaststoffe ${w.fib} g, Ø Obst & Gemüse ${w.veg} g.`);
   return L.join('\n');
 }
 

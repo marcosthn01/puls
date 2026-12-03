@@ -1244,3 +1244,24 @@ test('P12 Akuter HRV-Einbruch: eigener Hinweis, wenn kein Alarm', () => {
   assert.ok(ins.some((x) => x.title === 'HRV heute deutlich unter deinem Verlauf'), JSON.stringify(ins.map((x) => x.title)));
   assert.ok(demo120.days[i].hrvExpected > demo120.days[i].hrv);
 });
+
+test('P14 Treiber: Pfeil zeigt die Richtung des Werts, die Farbe die Bewertung', () => {
+  for (const d of demo120.days.slice(-40)) {
+    for (const x of E.recoveryDrivers(d)) {
+      assert.ok(['up', 'down', 'flat'].includes(x.dir), `${x.key}: ${x.dir}`);
+      const n = Number(String(x.label).match(/[+−-]?\d+(?:,\d+)?/)?.[0]?.replace('−', '-').replace(',', '.'));
+      if (x.key === 'hrv' || x.key === 'rhr') {
+        // Vorzeichen im Text und Pfeil passen zusammen
+        if (n > 0) assert.equal(x.dir, 'up', x.label);
+        if (n < 0) assert.equal(x.dir, 'down', x.label);
+      }
+    }
+  }
+  // höherer Ruhepuls: Pfeil hoch, Bewertung schlecht
+  const d = { comps: [{ key: 'rhr', value: 60, ref: 54, z: 2, pts: -8 }, { key: 'hrv', value: 40, level: 40, ref: 50, z: -1.5, pts: -6 }], penalties: [{ key: 'temp', delta: 0.6, points: 4 }] };
+  const dr = Object.fromEntries(E.recoveryDrivers(d).map((x) => [x.key, x]));
+  assert.equal(dr.rhr.dir, 'up');
+  assert.equal(dr.rhr.good, false);
+  assert.equal(dr.hrv.dir, 'down');
+  assert.equal(dr.temp.dir, 'up');
+});

@@ -14,6 +14,7 @@ import * as Life from './lifestyle.js';
 import { widgetScript } from './widget.js';
 import { cachedStorage } from './lscache.js';
 import * as H from './heute.js';
+import * as U from './ui.js';
 
 const VERSION = '5.22.0';
 const DATA_URL = 'data.enc.json';
@@ -52,6 +53,7 @@ const LS = {
   recHint: 'puls.recHint',
   layout: 'puls.layout', // Heute: Reihenfolge, ausgeblendete Karten, Kennzahlen
   reportSeen: 'puls.reportSeen',
+  lifeTip: 'puls.lifeTip', // Erklär-Blatt beim Lifestyle-Loggen schon einmal gesehen
 };
 
 const PUSH_KINDS = [
@@ -260,21 +262,41 @@ const INFO = {
 };
 
 let toastTimer = null;
-/** Kurze Meldung unten. Mit ``onTap`` zum Antippen (z. B. „Analyse fertig – ansehen“). */
+/**
+ * Kurze Meldung unten. Mit ``onTap`` (Funktion) zum Antippen (z. B. „Analyse fertig – ansehen“),
+ * mit ``{ label, run }`` als Meldung plus Knopf daneben (z. B. „Rückgängig“).
+ */
 function toast(text, onTap = null) {
   document.querySelector('.toast')?.remove();
-  const el = document.createElement(onTap ? 'button' : 'div');
-  el.className = onTap ? 'toast tap' : 'toast';
-  el.textContent = text;
-  if (onTap) {
+  const action = onTap && typeof onTap === 'object' ? onTap : null;
+  const tap = typeof onTap === 'function' ? onTap : null;
+  const el = document.createElement(tap ? 'button' : 'div');
+  el.className = tap ? 'toast tap' : action ? 'toast act' : 'toast';
+  if (action) {
+    el.setAttribute('role', 'status');
+    const msg = document.createElement('span');
+    msg.textContent = text;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-act';
+    btn.dataset.toastAct = '1';
+    btn.textContent = action.label || 'Rückgängig';
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      el.remove();
+      action.run();
+    });
+    el.append(msg, btn);
+  } else el.textContent = text;
+  if (tap) {
     el.addEventListener('click', () => {
       el.remove();
-      onTap();
+      tap();
     });
   }
   document.body.appendChild(el);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.remove(), onTap ? 8000 : 3500);
+  toastTimer = setTimeout(() => el.remove(), tap || action ? 8000 : 3500);
 }
 
 // ------------------------------------------------------------------ Eingaben beim Neuzeichnen behalten
@@ -1243,7 +1265,7 @@ function dayHeader() {
     <div class="hd-l"><button class="avatar" data-act="settings" aria-label="Einstellungen">${I.user}</button>${['heute', 'recovery'].includes(state.tab) ? trendsBtn() : ''}</div>
     <div class="datepill">
       <button data-act="day-prev" aria-label="Vorheriger Tag" ${state.sel <= 0 && !extra ? 'disabled' : ''}>${I.back}</button>
-      <span><b>${extra ? 'Heute' : dayTitle(d.date)}</b>${state.demo ? '<i class="demo-tag">DEMO</i>' : ''}</span>
+      <span><b>${extra ? 'Heute' : dayTitle(d.date)}</b></span>
       <button data-act="day-next" aria-label="Nächster Tag" ${canNext ? '' : 'disabled'}>${I.chevron}</button>
     </div>
     <div class="hd-r">${syncChip()}${coachBtn()}</div>
@@ -1253,7 +1275,7 @@ function dayHeader() {
 function simpleHeader(title, back = false, right = null) {
   return `<header class="top v4 simple">
     <div class="hd-l">${back ? `<button class="avatar plain" data-act="back" aria-label="Zurück">${I.back}</button>` : `<button class="avatar" data-act="settings" aria-label="Einstellungen">${I.user}</button>`}</div>
-    <div class="ptitle">${title}${state.demo ? '<i class="demo-tag">DEMO</i>' : ''}</div>
+    <div class="ptitle">${title}${state.demo && right != null ? '<i class="demo-tag">DEMO</i>' : ''}</div>
     <div class="hd-r">${right ?? syncChip() + coachBtn()}</div>
   </header>`;
 }
@@ -1396,14 +1418,27 @@ async function sendDiag() {
   }
 }
 
+/**
+ * Diagramme sind 340 Einheiten breit und werden auf die Kartenbreite skaliert – die Achsen-Schrift
+ * soll trotzdem echt 11 px groß sein (auch auf schmalen iPhones). CSS rechnet mit --axis-k.
+ */
+function fitAxes(root) {
+  for (const svg of root.querySelectorAll('svg.chart')) {
+    const w = svg.getBoundingClientRect().width;
+    const vb = svg.viewBox?.baseVal?.width;
+    if (w > 0 && vb) svg.style.setProperty('--axis-k', Math.max(1, vb / w).toFixed(3));
+  }
+}
+
 let appShown = ''; // welche Seite gerade gezeichnet ist (Ansicht + Tab)
 /** Seite zeichnen. Dieselbe Seite neu (neue Daten, Abruf, Bericht): aufgeklappte Abschnitte, Felder mit id und das Feld, in dem du tippst, behalten. */
 function paintApp(shown, html) {
   const snap = appShown === shown ? snapFields(app, { idsOnly: true }) : null;
-  app.innerHTML = html;
+  app.innerHTML = U.nbspUnits(html); // Zahl und Einheit nie getrennt umbrechen („72 bpm“)
   appShown = shown;
   markBase(app);
   restoreFields(app, snap);
+  fitAxes(app);
 }
 let fullAt = { shown: '', t: 0 }; // letzter voller Aufbau (Seite, Zeit)
 function render() {
@@ -1533,8 +1568,9 @@ function dials(d, anim) {
   const cmp = (cur, prev, fmt, betterUp = true) => {
     if (cur == null || prev == null) return '<span class="capsub">&nbsp;</span>';
     const diff = cur - prev;
-    const cls = Math.abs(diff) < 0.05 ? 'muted' : (diff > 0) === betterUp ? 'up' : 'down';
-    return `<span class="capsub ${cls}">${diff > 0 ? '▲' : diff < 0 ? '▼' : '•'} ${fmt(Math.abs(diff))} ggü. gestern</span>`;
+    // Pfeil = Richtung, Farbe = Bewertung; unter 3 % grau
+    const cls = U.changeTone(cur, prev, betterUp);
+    return `<span class="capsub ${cls === 'flat' ? 'muted' : cls}">${diff > 0 ? '▲' : diff < 0 ? '▼' : '•'} ${fmt(Math.abs(diff))} ggü. gestern</span>`;
   };
   const caps = [
     cmp(d.perf, y?.perf, (v) => `${Math.round(v)}`),
@@ -1725,7 +1761,7 @@ function layoutBody() {
     .join('');
   const mets = H.METRICS.map(([k, label]) => `<button class="qchip ${L.metrics.includes(k) ? 'on' : ''}" data-act="lo-metric" data-id="${k}">${esc(label)}</button>`).join('');
   return `<h3>Heute bearbeiten</h3>
-    <label class="lo-auto"><span><b>Nach Tageszeit ordnen</b><small>Morgens Morgen-Check, Bericht und Training oben, tagsüber Training und Lifestyle, abends Rückblick und Schlafenszeit.</small></span><input type="checkbox" data-act="lo-auto" ${L.auto ? 'checked' : ''}></label>
+    <label class="toggle lo-auto"><span><b>Nach Tageszeit ordnen</b><small>Morgens Morgen-Check, Bericht und Training oben, tagsüber Training und Lifestyle, abends Rückblick und Schlafenszeit.</small></span><input type="checkbox" data-act="lo-auto" ${L.auto ? 'checked' : ''}><i></i></label>
     <p class="ilm-h">Karten <small>Haken = sichtbar · Pfeile = Reihenfolge</small></p>
     <div class="lo-list">${rows}</div>
     <p class="ilm-h" id="lo-metrics">Kennzahlen <small>4 bis 6 wählen</small></p>
@@ -1782,7 +1818,7 @@ function metricsCard(m, i, L) {
   const all = state.showAllMetrics
     ? `<div class="kall">${rest
         .map((r) => `<button class="kall-row" data-tab="${STAT_UI[r.key]?.[1] || 'heute'}"><span class="dr-ic">${STAT_UI[r.key]?.[0] || I.act}</span><span>${r.label}</span><b>${fmtVal(r.value, r.digits)}${r.unit ? `<small>${r.unit}</small>` : ''}</b><span class="muted">${r.base == null ? 'läuft' : `Ø ${fmtVal(r.base, r.digits)}`}</span>${arrow(r)}</button>`)
-        .join('')}</div>${note('Ø = dein Schnitt der letzten 30 Tage · ▲▼ grün = besser als sonst, rot = schlechter')}`
+        .join('')}</div>${note('Ø = dein Schnitt der letzten 30 Tage · Pfeil = Richtung, grün = besser als sonst, rot = schlechter, grau = kaum anders (unter 3 %)')}`
     : '';
   return `<section class="card kmetrics" data-card="metrics"><h2>Kennzahlen<button class="infobtn editbtn" data-act="layout" aria-label="Kennzahlen wählen">${I.gear}</button></h2>
     ${keys.length ? `<div class="kgrid">${keys.map(cell).join('')}</div>` : '<p class="muted small">Für diesen Tag gibt es noch keine Werte.</p>'}
@@ -1861,7 +1897,7 @@ function weekTrainingCard(m, i, L = layout()) {
     .map((d) => {
       const wd = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'][(E.weekday(d.date) + 6) % 7];
       const chips = d.sessions.length
-        ? d.sessions.slice(0, 2).map((x) => `<i class="wk-chip k-${x.kind}">${esc(x.label)}</i>`).join('')
+        ? d.sessions.slice(0, 2).map((x) => `<i class="wk-chip k-${x.kind}" title="${esc(x.label)}">${esc(x.short || x.label)}</i>`).join('')
         : `<i class="wk-chip k-none">${d.future ? '' : '–'}</i>`;
       const idx = m.index[d.date];
       return `<button class="wk-day ${d.date === sel ? 'on' : ''} ${d.future ? 'future' : ''}" ${idx != null ? `data-goto="${idx}"` : 'disabled'}><span>${wd}</span>${chips}</button>`;
@@ -2006,12 +2042,33 @@ function logLife(id, time = null) {
   const bed = isLast ? E.bedtimePlan(m, m.days.length - 1)?.options?.[0]?.bed : null;
   const lines = isLast ? Life.adviceFor(id, min, lifeInsights(), { bedMin: bed }) : [];
   if (navigator.vibrate) navigator.vibrate(12);
-  if (lines.length) openSheet({ type: 'logged', id, time: hhmm, date, lines });
-  else {
+  // Erklär-Blatt nur beim allerersten Mal (nicht im Demo) – sonst kurze Meldung mit „Rückgängig“.
+  // Den Tipp gibt es jederzeit per langem Drücken auf das Symbol.
+  if (lines.length && !state.demo && !ls.get(LS.lifeTip, false)) {
+    ls.set(LS.lifeTip, true);
+    openSheet({ type: 'logged', id, time: hhmm, date, lines });
+  } else {
     if (state.sheet?.type === 'lifemore') closeSheet();
-    toast(`${Life.byId[id].label} eingetragen · ${hhmm}${past ? ' (letzte Nacht)' : ''}`);
+    toast(`${Life.byId[id].label} eingetragen · ${hhmm}${past ? ' (letzte Nacht)' : ''}`, {
+      label: 'Rückgängig',
+      run: () => {
+        saveJournal(date, Life.removeLog(journal()[date], id, hhmm));
+        render();
+      },
+    });
   }
   render();
+}
+
+/** Tipp zu einem Verhalten ohne Eintragen (langes Drücken auf das Symbol). */
+function lifeTip(id) {
+  const now = new Date();
+  const min = now.getHours() * 60 + now.getMinutes();
+  const m = state.model;
+  const bed = m && !m.empty ? E.bedtimePlan(m, m.days.length - 1)?.options?.[0]?.bed : null;
+  const lines = m && !m.empty ? Life.adviceFor(id, Life.toMin(nowHHMM()) ?? min, lifeInsights(), { bedMin: bed }) : [];
+  if (!state.demo) ls.set(LS.lifeTip, true); // Erklärung gesehen – „Jetzt eintragen“ zeigt sie nicht noch einmal
+  openSheet({ type: 'lifetip', id, lines });
 }
 
 function lifeInsightsCard() {
@@ -2029,9 +2086,9 @@ function lifeInsightsCard() {
       .map((k) => x.effects[k] && `${x.effects[k].label} ${fmt(x.effects[k].diff, x.effects[k].digits)}${x.effects[k].unit === '%-Pkt.' ? ' %-Pkt.' : ` ${x.effects[k].unit}`}`)
       .filter(Boolean)
       .join(' · ');
-    return `<div class="li-row"><span class="li-ic ${x.diff >= 0 ? 'good' : 'bad'}">${lifeIcon(x.id)}</span><div class="li-main"><div class="li-top"><b>${esc(x.label)}</b><em class="${x.diff >= 0 ? 'up' : 'down'}">${fmt(x.diff)} %</em></div>
+    return `<div class="li-row"><span class="li-ic ${x.diff >= 0 ? 'good' : 'bad'}">${lifeIcon(x.id)}</span><div class="li-main"><div class="li-top"><b>${esc(x.label)}</b><em class="${impactTone(x.diff)}">${fmt(x.diff)} %</em></div>
       <div class="li-bar"><i class="${x.diff >= 0 ? 'pos' : 'neg'}" style="width:${w.toFixed(1)}%"></i></div>
-      <span class="li-sub">${sub}${sub ? ' · ' : ''}${x.ny} gegen ${x.nn} Nächte${x.solid ? '' : ' · Tendenz'}</span></div></div>`;
+      <span class="li-sub">${sub}${sub ? ' · ' : ''}${x.ny} gegen ${U.plural(x.nn, 'Nacht', 'Nächte')}${x.solid ? '' : ' · Tendenz'}</span></div></div>`;
   };
   const c = ins.caffeine;
   const caf =
@@ -2214,7 +2271,7 @@ function reviewCard(m, i, { tonight = true } = {}) {
 function goalsCard(m, i, L = layout()) {
   if (m.days[i].date !== todayIso() && i !== m.days.length - 1) return '';
   const g = E.weekGoals(m, i, ls.get(LS.goals, {}));
-  const mini = (done, goal, color, label, sub) => `<div class="goal">${ring({ value: Math.min(done, goal), max: goal, color, size: 64, stroke: 6, label: `${done}/${goal}`, labelSize: 17 })}<b>${label}</b><span>${sub}</span></div>`;
+  const mini = (done, goal, color, label, sub) => `<div class="goal">${ring({ value: Math.min(done, goal), max: goal, color, size: 64, stroke: 6, label: `${done}/${goal}`, labelSize: 16 })}<b>${label}</b><span>${sub}</span></div>`;
   const met = [g.train, g.sleep, g.steps].filter((x) => x.done >= x.goal).length;
   return foldCard(
     'goals',
@@ -2232,7 +2289,7 @@ function goalsCard(m, i, L = layout()) {
 
 // ------------------------------------------------------------------ Tagesbericht, Ernährung, Gesundheit
 
-const rich = (t) => esc(t || '').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+const rich = (t) => U.nbspUnits(esc(t || '')).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
 const reportRun = { busy: false, error: null, tried: new Set() };
 
 function reportCard(m, i) {
@@ -2934,10 +2991,11 @@ async function correctMeal(id, text) {
 
 // ---------------------------------------------------------------- Ansicht „Essen“
 
+// Makros als Serien: eigene Farben, keine Ampel (grün/gelb/rot heißt bei Puls Bewertung)
 const MAC = [
-  ['p', 'Eiweiß', 'protein', 'var(--green)'],
-  ['c', 'Kohlenhydrate', 'carbs', 'var(--strain)'],
-  ['f', 'Fett', 'fat', 'var(--yellow)'],
+  ['p', 'Eiweiß', 'protein', 'var(--c-prot)'],
+  ['c', 'Kohlenhydrate', 'carbs', 'var(--c-carb)'],
+  ['f', 'Fett', 'fat', 'var(--c-fat)'],
 ];
 const fmt1 = (v) => (v >= 100 ? int(v) : de1(v));
 
@@ -2949,7 +3007,7 @@ function mealThumb(m) {
 function mealRow(m) {
   const t = Food.mealTotals(m);
   return `<button class="fd-meal" data-act="meal-open" data-id="${m.id}">${mealThumb(m)}
-    <span class="fd-main"><b>${esc(m.title)}</b><small>${esc(m.time)} · Eiweiß ${Math.round(t.p)} g · KH ${Math.round(t.c)} g · Fett ${Math.round(t.f)} g</small></span>
+    <span class="fd-main"><b>${esc(m.title)}</b><small>${[esc(m.time), `Eiweiß ${Math.round(t.p)} g`, `KH ${Math.round(t.c)} g`, `Fett ${Math.round(t.f)} g`].map((x) => x.replace(/ /g, '\u00a0')).join(' · ')}</small></span>
     <span class="fd-kcal">${int(t.kcal)}<small>kcal</small></span></button>`;
 }
 
@@ -2984,26 +3042,35 @@ function viewFood() {
     parts.push(safe(() => `<section class="card slim">${rowLink(I.camera, 'var(--green)', 'Foto-Analyse aktivieren', 'Essen fotografieren – Claude erkennt Lebensmittel, Portionen und Nährwerte. Braucht deinen KI-Coach.', 'data-act="setup-coach"')}</section>`));
   }
 
-  // Bilanz: Kalorien und Makros gegen das Ziel
+  // Bilanz: Kalorien gegen das Ziel – ohne Ziel kein Ring, nur die große Zahl
   const kcalT = plan?.kcal || null;
   const left = kcalT ? kcalT - t.kcal : null;
-  const ringPct = kcalT ? Math.min(1, t.kcal / kcalT) : 0;
   const over = kcalT && t.kcal > kcalT * 1.05;
-  const R = 52;
-  const C = 2 * Math.PI * R;
-  const ringSvg = `<svg viewBox="0 0 120 120" class="fd-ring"><circle cx="60" cy="60" r="${R}" class="trk"/><circle cx="60" cy="60" r="${R}" class="val${over ? ' over' : ''}" stroke-dasharray="${(C * ringPct).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 60 60)"/></svg>`;
-  const macroBars = MAC.map(([k, label, pk, col]) => {
+  const water = t.h2o ? `<span class="fd-water">${I.drop}${de1(t.h2o / 1000)}${plan ? ` / ${de1(plan.water)}` : ''}\u00a0L</span>` : '';
+  let top;
+  if (kcalT) {
+    const R = 52;
+    const C = 2 * Math.PI * R;
+    const ringPct = Math.min(1, t.kcal / kcalT);
+    const ringSvg = `<svg viewBox="0 0 120 120" class="fd-ring"><circle cx="60" cy="60" r="${R}" class="trk"/>${ringPct > 0 ? `<circle cx="60" cy="60" r="${R}" class="val${over ? ' over' : ''}" stroke-dasharray="${(C * ringPct).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 60 60)"/>` : ''}</svg>`;
+    top = `<div class="fd-top"><div class="fd-ringbox">${ringSvg}<div class="fd-rtxt"><b>${int(t.kcal)}</b><small>von ${int(kcalT)} kcal</small></div></div>
+      <div class="fd-left"><b class="${over ? 'warn' : ''}">${left >= 0 ? int(left) : int(-left)}</b><small>${left >= 0 ? (isToday ? 'kcal noch offen' : 'kcal unter Ziel') : 'kcal über Ziel'}</small>${water}</div></div>`;
+  } else {
+    top = `<div class="fd-top nogoal"><div class="fd-big"><b>${int(t.kcal)}</b><small>kcal${isToday ? ' heute' : ''}</small>${water}</div>
+      <button class="btn ghost fd-goal" data-act="profile">Ziel festlegen</button></div>`;
+  }
+  // Makros als gestapelte Anteile an den Kalorien
+  const sh = Food.macroShares(t);
+  const stack = MAC.map(([k, , , col]) => (sh[k] ? `<i style="width:${sh[k]}%;background:${col}"></i>` : '')).join('');
+  const legend = MAC.map(([k, label, pk, col]) => {
     const target = plan?.[pk];
-    const pct = target ? Math.min(100, (100 * t[k]) / target) : 0;
-    return `<div class="fd-mac"><span class="fd-ml">${label}</span><div class="fd-bar"><i style="width:${pct.toFixed(0)}%;background:${col}"></i></div><span class="fd-mv"><b>${Math.round(t[k])}</b>${target ? ` / ${target}` : ''} g</span></div>`;
+    return `<div><span class="fd-ml"><i style="background:${col}"></i>${k === 'c' ? 'Kohlenhydr.' : label}</span><b>${Math.round(t[k])}${target ? `<small> / ${target}</small>` : ''}\u00a0g</b><small>${sh[k]}\u00a0% der kcal</small></div>`;
   }).join('');
+  const macros = `<div class="fd-stack" role="img" aria-label="${MAC.map(([k, label]) => `${label} ${sh[k]} %`).join(', ')} der Kalorien">${stack}</div><div class="fd-leg">${legend}</div>`;
   parts.push(safe(() => `<section class="card fd-hero">
-    <div class="fd-top"><div class="fd-ringbox">${ringSvg}<div class="fd-rtxt"><b>${int(t.kcal)}</b><small>${kcalT ? `von ${int(kcalT)} kcal` : 'kcal'}</small></div></div>
-      <div class="fd-left">${kcalT ? `<b class="${over ? 'warn' : ''}">${left >= 0 ? int(left) : int(-left)}</b><small>${left >= 0 ? (isToday ? 'kcal noch offen' : 'kcal unter Ziel') : 'kcal über Ziel'}</small>` : '<small>Gewicht & Ziel eintragen – dann kennt Puls dein Kalorienziel.</small>'}
-      ${t.h2o ? `<span class="fd-water">${I.drop}${de1(t.h2o / 1000)}${plan ? ` / ${de1(plan.water)}` : ''} L</span>` : ''}</div></div>
-    ${macroBars}
+    ${top}
+    ${macros}
     ${foodAddButtons(date)}
-    ${!plan && !state.demo ? '<button class="linkbtn" data-act="profile">Gewicht & Ziel eintragen</button>' : ''}
     ${isToday ? askLink(meals.length ? 'Was soll ich heute noch essen?' : 'Was soll ich heute essen?') : ''}
   </section>`));
 
@@ -3057,7 +3124,7 @@ function viewFood() {
         return `<div class="fd-mic"><span>${x.label}</span><div class="fd-bar"><i style="width:${Math.min(100, pct)}%;background:${col}"></i></div><span class="fd-mv">${pct} %</span></div>`;
       })
       .join('');
-    parts.push(safe(() => card('Nährstoffe', `<div class="trows">${rows}</div><h3 class="subhead">Vitamine & Mineralstoffe <small class="muted">(% vom Tagesbedarf)</small></h3>${micro}<p class="note">Vom Foto geschätzt – gut für Tendenzen, nicht aufs Milligramm. Richtwerte: DGE, WHO, EFSA.</p>`)));
+    parts.push(safe(() => card('Nährstoffe', `<div class="trows">${rows}</div><h3 class="subhead">Vitamine & Mineralstoffe</h3><p class="cardsub">% vom Tagesbedarf</p>${micro}<p class="note">Vom Foto geschätzt – gut für Tendenzen, nicht aufs Milligramm. Richtwerte: DGE, WHO, EFSA.</p>`)));
   }
 
   // Woche
@@ -3081,15 +3148,20 @@ function viewFood() {
     parts.push(safe(() => card('Diese Woche', `<div class="fd-week">${bars}</div><p class="small" style="margin-top:8px">${facts.length ? esc(facts.join(' · ')) : 'Noch kein Tag vollständig eingetragen.'}</p><p class="note">${wk.logged} von 7 Tagen vollständig eingetragen (mind. 2 Mahlzeiten). Strich = dein Kalorienziel.</p>`)));
   }
 
-  // Zusammenhänge mit Schlaf und Recovery
+  // Zusammenhänge mit Schlaf und Recovery: die Karte erst, wenn es Ergebnisse gibt – vorher eine Zeile
   if (foodList().length) {
     const fx = Food.foodEffects(foodList(), m.days, (x) => foodPlan(x));
     const ready = fx.factors.filter((x) => x.ready);
     const pct = (v, unit = ' %') => (v == null ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v)}${unit}`);
-    const body = ready.length
-      ? ready.map((x) => `<div class="trow"><span class="tl">${x.label}</span><span class="tv">Recovery ${pct(x.rec, '')}</span><span class="td muted">HRV ${pct(x.hrv)}</span><span class="ts muted">${x.n[0]}/${x.n[1]} T.</span></div>`).join('') + '<p class="note">Nacht danach: Tage „mit“ gegen „ohne“, jeweils dein Schnitt.</p>'
-      : `<p class="small muted">Noch zu wenig Daten: Puls vergleicht z. B. Tage mit später Mahlzeit gegen Tage ohne – erst ab ${Food.MIN_DAYS} Tagen je Gruppe ist das aussagekräftig. Bisher ${fx.rows} vollständig eingetragene Tage mit Nacht danach.</p>`;
-    parts.push(safe(() => card('Was dein Essen mit dir macht', body)));
+    if (ready.length) {
+      const body = ready.map((x) => `<div class="trow"><span class="tl">${x.label}</span><span class="tv">Recovery ${pct(x.rec, '')}</span><span class="td muted">HRV ${pct(x.hrv)}</span><span class="ts muted">${x.n[0]}/${x.n[1]} T.</span></div>`).join('') + '<p class="note">Nacht danach: Tage „mit“ gegen „ohne“, jeweils dein Schnitt.</p>';
+      parts.push(safe(() => card('Was dein Essen mit dir macht', body)));
+    } else {
+      // Genug Tage, aber noch kein Vergleich: je Gruppe („mit“ und „ohne“) braucht es 14 Tage – zeig den nächsten
+      const pr = Food.effectsProgress(fx);
+      const what = pr.near ? `braucht je ${pr.of} Tage mit und ohne – am weitesten: ${esc(pr.near.label)}` : 'sammelt noch Tage';
+      parts.push(`<p class="fx-wait">Was dein Essen mit dir macht: ${what} <span>(${pr.n}/${pr.of})</span></p>`);
+    }
   }
 
   // Was koche ich? Rezepte passend zu Zielen – auch aus dem, was im Kühlschrank ist
@@ -3212,12 +3284,13 @@ function foodSheet(sh) {
         <input type="time" data-food-time="${m.id}" value="${esc(m.time)}"><span class="muted small">${esc(conf || '')}</span></div>
       <div class="grid" style="margin-top:10px">${tile('Kalorien', int(t.kcal), 'kcal')}${tile('Eiweiß', Math.round(t.p), 'g')}${tile('Kohlenhydrate', Math.round(t.c), 'g')}${tile('Fett', Math.round(t.f), 'g')}${tile('Ballaststoffe', de1(t.fib), 'g')}${tile('Zucker', Math.round(t.sug), 'g')}</div>
       ${m.fazit || m.tipp ? `<div class="rp-focus" style="margin-top:12px"><span>Fazit</span>${esc(m.fazit)}${m.tipp ? `<br><b>Tipp:</b> ${esc(m.tipp)}` : ''}</div>` : ''}
-      ${m.ask ? `<div class="fd-ask"><b>Rückfrage:</b> ${esc(m.ask)}</div>` : ''}
-      <h3 class="subhead">Lebensmittel <small class="muted">(Menge ändern rechnet alles neu)</small></h3>${items || '<p class="muted small">Nichts erkannt.</p>'}
-      <label class="field" style="margin-top:12px"><span>${m.ask ? 'Antwort oder Korrektur' : 'Stimmt etwas nicht?'}</span><textarea id="food-fix" rows="2" placeholder="z. B. „nur die Hälfte gegessen“, „Vollkornnudeln“, „dazu ein Glas Cola“"></textarea></label>
+      ${m.ask ? `<div class="fd-ask"><b>Rückfrage:</b> ${esc(m.ask)}${m.askOpts?.length ? `<div class="fd-answers">${m.askOpts.map((a) => `<button class="qchip" data-act="food-answer" data-id="${m.id}" data-a="${esc(a)}" ${fix?.busy ? 'disabled' : ''}>${esc(a)}</button>`).join('')}</div>` : ''}</div>` : ''}
+      <h3 class="subhead">Lebensmittel</h3><p class="cardsub">Menge ändern rechnet alles neu</p>${items || '<p class="muted small">Nichts erkannt.</p>'}
+      <label class="field" style="margin-top:12px"><span>${m.ask ? (m.askOpts?.length ? 'Andere Antwort oder Korrektur' : 'Antwort oder Korrektur') : 'Stimmt etwas nicht?'}</span><textarea id="food-fix" rows="2" placeholder="z. B. „nur die Hälfte gegessen“, „Vollkornnudeln“, „dazu ein Glas Cola“"></textarea></label>
       ${fix?.error ? `<p class="error">${esc(fix.error)}</p>` : ''}
-      <button class="btn" data-act="food-fix" data-id="${m.id}" ${fix?.busy ? 'disabled' : ''}>${fix?.busy ? '<span class="spinner small"></span> Rechne neu …' : 'Neu berechnen'}</button>
-      <button class="btn ghost" data-act="food-del" data-id="${m.id}" style="margin-top:8px">Mahlzeit löschen</button>
+      <button class="btn ghost fd-refix" data-act="food-fix" data-id="${m.id}" ${fix?.busy ? 'disabled' : fix?.error ? '' : 'hidden'}>${fix?.busy ? '<span class="spinner small"></span> Rechne neu …' : 'Neu berechnen'}</button>
+      <button class="btn" data-act="sheet-close" style="margin-top:8px">Fertig</button>
+      <button class="linkbtn danger fd-del" data-act="food-del" data-id="${m.id}">Mahlzeit löschen</button>
       <p class="note">Werte von Claude geschätzt${m.model ? ` (${esc(Coach.MODELS[m.model]?.label || m.model)})` : ''}. Foto bleibt nur auf diesem iPhone.</p>`;
   }
   return '';
@@ -3255,7 +3328,7 @@ function healthTrendsCard(m, i) {
   if (!h.items.length) return '';
   const col = { good: 'var(--green)', ok: 'var(--muted)', watch: 'var(--yellow)' };
   const word = { good: 'gut', ok: 'normal', watch: 'auffällig' };
-  const fmt = (x) => `${x.value >= 1000 ? int(x.value) : String(x.value).replace('.', ',')}${x.unit ? ` ${x.unit}` : ''}`;
+  const fmt = (x) => `${x.value >= 1000 ? int(x.value) : String(x.value).replace('.', ',')}${x.unit ? `\u00a0${x.unit}` : ''}`;
   const delta = (x) => (x.delta == null ? (x.key === 'im' ? 'Ziel 150' : '') : `${x.delta > 0 ? '+' : x.delta < 0 ? '−' : '±'}${String(Math.abs(x.delta)).replace('.', ',')} vs. ${String(x.base).replace('.', ',')}`);
   const rows = h.items.map((x) => `<div class="trow"><span class="tl">${x.label}</span><span class="tv">${fmt(x)}</span><span class="td muted">${delta(x)}</span><span class="ts" style="color:${col[x.status]}">${word[x.status]}</span></div>`).join('');
   const lv = { arzt: ['var(--red)', 'Arzt'], beobachten: ['var(--yellow)', 'Beobachten'], info: ['var(--muted)', 'Info'] };
@@ -3267,11 +3340,13 @@ function healthTrendsCard(m, i) {
 function driversLine(d) {
   const dr = E.recoveryDrivers(d);
   if (!dr.length) return '';
-  const chip = (x) => `<span class="dchip ${x.neutral ? '' : x.good ? 'good' : 'bad'}"><i>${x.neutral ? '•' : x.good ? '▲' : '▼'}</i>${esc(x.label)}</span>`;
+  // Pfeil = Richtung des Werts, Farbe = Bewertung
+  const arrow = { up: '▲', down: '▼', flat: '•' };
+  const chip = (x) => `<span class="dchip ${x.neutral ? '' : x.good ? 'good' : 'bad'}"><i>${arrow[x.dir] || '•'}</i>${esc(x.label)}</span>`;
   return `<div class="drivers">${dr.map(chip).join('')}</div>`;
 }
 
-const note = (text) => (text ? `<p class="note">${text}</p>` : '');
+const note = (text) => (text ? `<p class="note">${U.nbspUnits(text)}</p>` : '');
 const trendWord = (t, upGood = true) => {
   if (!t) return '';
   if (t.dir === 'flat') return 'stabil';
@@ -3331,7 +3406,7 @@ function viewRecovery(anim) {
   const { span, labels, every } = trendSpan();
   const parts = [];
   parts.push(safe(() => `<section class="hero" style="--glow:${zoneColor(d.zone)}">
-    ${orbRing(ring({ value: d.recovery, max: 100, color: zoneColor(d.zone), size: 200, stroke: 19, label: d.recovery == null ? '–' : `${d.recovery}%`, sub: d.recovery == null ? 'keine Daten' : `Recovery · ${zoneName(d.zone)}`, labelSize: 54, count: d.recovery, suffix: '%', anim, glow: true }), zoneHex(d.zone), 156, [
+    ${orbRing(ring({ value: d.recovery, max: 100, color: zoneColor(d.zone), size: 200, stroke: 19, label: d.recovery == null ? '–' : `${d.recovery}%`, sub: d.recovery == null ? 'keine Daten' : `Recovery · ${zoneName(d.zone)}`, labelSize: 48, count: d.recovery, suffix: '%', anim, glow: true }), zoneHex(d.zone), 156, [
       { k: 'HRV', v: isNum(d.hrv) ? Math.round(d.hrv) : null, u: 'ms' },
       { k: 'Ruhepuls', v: d.rhr, u: 'bpm' },
       { k: 'Atmung', v: isNum(d.resp) ? de1(d.resp) : null, u: '/min' },
@@ -3363,8 +3438,8 @@ function viewRecovery(anim) {
       'HRV',
       `${lines({
         series: [
-          { values: span.map((x) => x.hrv), color: 'var(--sleep)', width: 1.2, opacity: 0.5, dots: state.range <= 30 },
-          { values: span.map((x) => x.hrv7), color: 'var(--sleep)', width: 2.5 },
+          { values: span.map((x) => x.hrv), color: 'var(--c-hr)', width: 1.2, opacity: 0.5, dots: state.range <= 30 },
+          { values: span.map((x) => x.hrv7), color: 'var(--c-hr)', width: 2.5 },
         ],
         band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) },
         labels,
@@ -3375,7 +3450,7 @@ function viewRecovery(anim) {
       'hrv',
     )),
   );
-  parts.push(safe(() => card('Ruhepuls', `${lines({ series: [{ values: span.map((x) => x.rhr), color: 'var(--red)', width: 1.2, opacity: 0.55, dots: state.range <= 30 }, { values: span.map((x) => x.rhr3), color: 'var(--red)', width: 2.5 }], labels, every, unit: 'bpm' })}
+  parts.push(safe(() => card('Ruhepuls', `${lines({ series: [{ values: span.map((x) => x.rhr), color: 'var(--c-hr)', width: 1.2, opacity: 0.55, dots: state.range <= 30 }, { values: span.map((x) => x.rhr3), color: 'var(--c-hr)', width: 2.5 }], labels, every, unit: 'bpm' })}
     ${rhrs.length ? note(`Heute ${d.rhr ?? '–'} bpm · Schnitt ${de1(E.mean(rhrs))} bpm · niedrigster ${Math.min(...rhrs)}, höchster ${Math.max(...rhrs)}. Trend: ${trendWord(E.trend(span.map((x) => x.rhr)), false) || '–'}. Niedriger ist besser – ein Anstieg um 3+ bpm deutet auf Stress, Alkohol oder einen Infekt.`) : ''}`)));
   parts.push(safe(() => influencesCard(m, 5)));
   parts.push(safe(() => `<section class="card slim">${rowLink(I.trends, 'var(--text)', 'Trends & Wochenbericht', 'Kalender, Einflüsse, lange Verläufe', 'data-tab="trends"')}</section>`));
@@ -3421,14 +3496,15 @@ function factorsCard(m, i) {
       if (c.key === 'hrv') {
         const lvl = kalman && isNum(c.level) ? c.level : c.value;
         const delta = 100 * (lvl / c.ref - 1);
+        const hrvTone = U.changeTone(lvl, c.ref, true);
         const cmp = kalman && isNum(c.level)
-          ? `Niveau ${Math.round(c.level)} ms · normal ${Math.round(c.ref)} ms · <span class="${delta >= 0 ? 'up' : 'down'}">${sign(delta)} %</span>${pts(c.pts)}${d.hrvAcute ? ' · <span class="down">heute deutlich unter deinem Verlauf</span>' : ''}`
-          : `normal ${Math.round(c.ref)} ms · <span class="${delta >= 0 ? 'up' : 'down'}">${sign(delta)} %</span>${pts(c.pts)}`;
+          ? `Niveau ${Math.round(c.level)} ms · normal ${Math.round(c.ref)} ms · <span class="${hrvTone}">${sign(delta)} %</span>${pts(c.pts)}${d.hrvAcute ? ' · <span class="down">heute deutlich unter deinem Verlauf</span>' : ''}`
+          : `normal ${Math.round(c.ref)} ms · <span class="${hrvTone}">${sign(delta)} %</span>${pts(c.pts)}`;
         return factor(`HRV${share('hrv')}`, `${Math.round(c.value)} ms`, cmp, c.score, 'hrv');
       }
       if (c.key === 'rhr') {
         const delta = c.value - c.ref;
-        return factor(`Ruhepuls${share('rhr')}`, `${Math.round(c.value)} bpm`, `normal ${de1(c.ref)} bpm · <span class="${delta <= 0 ? 'up' : 'down'}">${sign(delta, 1)}</span>${pts(c.pts)}`, c.score);
+        return factor(`Ruhepuls${share('rhr')}`, `${Math.round(c.value)} bpm`, `normal ${de1(c.ref)} bpm · <span class="${U.changeTone(c.value, c.ref, false)}">${sign(delta, 1)}</span>${pts(c.pts)}`, c.score);
       }
       return factor(`Schlaf${share('sleep')}`, `${Math.round(d.perf)} %`, `${E.fmtDur(c.value)} von ${E.fmtDur(c.ref)} Std. Bedarf${pts(c.pts)}`, c.score);
     })
@@ -3542,22 +3618,27 @@ function influencesCard(m, limit = Infinity) {
   const pending = imp.filter((x) => x.pending);
   const inf = m.influences;
   const items = [];
-  for (const x of solid) items.push({ label: x.label + (x.solid ? '' : ' (vorläufig)'), diff: x.diff, sub: `${Math.round(x.yes)} % statt ${Math.round(x.no)} %` });
+  for (const x of solid) items.push({ label: x.label, diff: x.diff, sub: `${x.solid ? '' : 'vorläufig · '}${Math.round(x.yes)} % statt ${Math.round(x.no)} %` });
   for (const x of inf.ready ? inf.items : []) items.push({ label: x.title, diff: x.diff, sub: `${Math.round(x.a)} % statt ${Math.round(x.b)} %` });
   items.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
   const more = items.length > limit ? `<button class="linkbtn" data-tab="trends">Alle ${items.length} ansehen</button>` : '';
   const html = items
     .slice(0, limit)
-    .map((x) => `<div class="impact"><div class="iname">${esc(x.label)}<small>${x.sub}</small></div>${impactBar(x.diff)}<div class="ival ${x.diff >= 0 ? 'up' : 'down'}">${sign(x.diff)}</div></div>`)
+    .map((x) => `<div class="impact"><div class="iname">${esc(x.label)}<small>${x.sub}</small></div>${impactBar(x.diff)}<div class="ival ${impactTone(x.diff)}">${sign(x.diff)}</div></div>`)
     .join('');
-  const empty = !items.length ? '<p class="muted small">Mach jeden Morgen den Morgen-Check – nach ein paar Wochen siehst du hier, was dir hilft und was dir schadet.</p>' : '';
+  // Ohne Ergebnisse keine leere Karte – nur eine Zeile
+  if (!items.length) return `<p class="fx-wait">Was deine Recovery beeinflusst: erscheint nach ein paar Wochen Morgen-Check${pending.length ? ` <span>(${pending.length === 1 ? `${U.plural(1, 'Frage', 'Fragen')} sammelt` : `${U.plural(pending.length, 'Frage', 'Fragen')} sammeln`} schon)</span>` : ''}</p>`;
   const hint = pending.length ? `<p class="muted small" style="margin-top:8px">Sammelt noch Daten: ${pending.map((x) => esc(x.label)).join(', ')}</p>` : '';
-  return card('Was deine Recovery beeinflusst', `${empty}${html}${more}${hint}`, '', 'journal');
+  return card('Was deine Recovery beeinflusst', `${html}${more}${hint}`, '', 'journal');
 }
+
+/** Bewertung eines Einflusses in Recovery-Punkten: unter 3 Punkten grau. */
+const impactTone = (diff) => (Math.abs(diff) < 3 ? 'flat' : diff > 0 ? 'up' : 'down');
 
 function impactBar(diff) {
   const w = Math.min(50, Math.abs(diff) * 1.4);
-  const style = diff >= 0 ? `left:50%;width:${w}%;background:var(--green)` : `left:${50 - w}%;width:${w}%;background:var(--red)`;
+  const col = { up: 'var(--ok)', down: 'var(--bad)', flat: 'var(--flat)' }[impactTone(diff)];
+  const style = diff >= 0 ? `left:50%;width:${w}%;background:${col}` : `left:${50 - w}%;width:${w}%;background:${col}`;
   return `<span class="ib"><i style="${style}"></i><u></u></span>`;
 }
 
@@ -3617,13 +3698,14 @@ function viewSleep(anim) {
     safe(() => card(
       'Schlaf und Bedarf',
       `${bars({
-        values: span.map((n) => ({ v: n.sleepMin != null ? n.sleepMin / 60 : null, color: n.perf == null ? 'var(--track)' : n.perf >= 85 ? 'var(--sleep)' : n.perf >= 70 ? 'var(--yellow)' : 'var(--red)' })),
+        // Serie immer in Schlaf-Farbe; wie gut die Nacht war, zeigt die Deckkraft
+        values: span.map((n) => ({ v: n.sleepMin != null ? n.sleepMin / 60 : null, color: n.perf == null ? 'var(--track)' : 'var(--c-sleep)', opacity: n.perf == null || n.perf >= 85 ? null : n.perf >= 70 ? 0.6 : 0.32 })),
         line: span.map((n) => n.need.total / 60),
         labels,
         every,
         min: 0,
         unit: 'Std.',
-      })}<div class="legend"><span><i style="background:var(--sleep)"></i>≥ 85 %</span><span><i style="background:var(--yellow)"></i>70–84 %</span><span><i style="background:var(--red)"></i>&lt; 70 %</span><span>— Bedarf</span></div>${sleepNote(span)}`,
+      })}<div class="legend"><span><i style="background:var(--c-sleep)"></i>≥ 85 %</span><span><i style="background:var(--c-sleep);opacity:.6"></i>70–84 %</span><span><i style="background:var(--c-sleep);opacity:.32"></i>&lt; 70 %</span><span>— Bedarf</span></div>${sleepNote(span)}`,
     )),
   );
   parts.push(safe(() => sleepScoreTrend(span, labels, every)));
@@ -3809,7 +3891,7 @@ function viewStrain(anim) {
   parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
   const strains = span.filter((x) => x.strain != null);
   const peak = strains.length ? strains.reduce((a, b) => (b.strain > a.strain ? b : a)) : null;
-  parts.push(safe(() => card('Strain', `${bars({ values: span.map((x) => ({ v: x.strain, color: 'var(--strain)' })), line: avg7, labels, every, max: 21 })}<div class="legend"><span><i style="background:var(--strain)"></i>pro Tag</span><span>— 7-Tage-Schnitt</span></div>
+  parts.push(safe(() => card('Strain', `${bars({ values: span.map((x) => ({ v: x.strain, color: 'var(--c-strain)' })), line: avg7, labels, every, max: 21 })}<div class="legend"><span><i style="background:var(--c-strain)"></i>pro Tag</span><span>— 7-Tage-Schnitt</span></div>
     ${peak ? note(`Ø ${de1(E.mean(strains.map((x) => x.strain)))} pro Tag · höchster ${de1(peak.strain)} am ${shortDate(peak.date)} · ${strains.filter((x) => x.strain >= 14).length} harte Tage (ab 14).`) : ''}`)));
   return parts.join('');
 }
@@ -3824,8 +3906,10 @@ function monthCard(m) {
   const cell = (label, cur, prev, fmt, better) => {
     if (cur == null) return '';
     const delta = prev == null ? null : cur - prev;
-    const cls = delta == null || Math.abs(delta) < 1e-6 ? 'muted' : (delta > 0) === better ? 'up' : 'down';
-    return `<div class="mcell"><span>${label}</span><b>${fmt(cur)}</b><em class="${cls}">${delta == null ? '–' : `${delta > 0 ? '▲' : '▼'} ${fmt(Math.abs(delta))}`}</em></div>`;
+    // Pfeil = Richtung, Farbe = Bewertung; unter 3 % und bei neutralen Werten (Strain) grau
+    const tone = U.changeTone(cur, prev, better);
+    const cls = delta == null || tone === 'flat' ? 'muted' : tone;
+    return `<div class="mcell"><span>${label}</span><b>${fmt(cur)}</b><em class="${cls}">${delta == null ? '–' : `${delta > 0 ? '▲' : delta < 0 ? '▼' : '•'} ${fmt(Math.abs(delta))}`}</em></div>`;
   };
   return `<section class="card"><h2>Monatsbericht</h2>
     <div class="verdict ${r.verdict.tone}">${esc(r.verdict.label)}</div>
@@ -3835,7 +3919,7 @@ function monthCard(m) {
       ${cell('HRV', c.hrv, p.hrv, (v) => `${Math.round(v)} ms`, true)}
       ${cell('Ruhepuls', c.rhr, p.rhr, (v) => `${de1(v)}`, false)}
       ${cell('Schlaf', c.sleep, p.sleep, (v) => E.fmtDur(v), true)}
-      ${cell('Strain', c.strain, p.strain, (v) => de1(v), true)}
+      ${cell('Strain', c.strain, p.strain, (v) => de1(v), null)}
       ${cell('Schritte', c.steps, p.steps, (v) => int(v), true)}
     </div>
     <p class="note">Letzte 30 Tage gegen die 30 davor · ${c.green} grüne Tage · ${c.training} Trainingstage${r.best ? ` · beste Recovery ${r.best.recovery} % am ${shortDate(r.best.date)}` : ''}</p>
@@ -3861,7 +3945,9 @@ function viewTrends() {
   const row = (name, cur, prev, fmt, better, fmtDelta = (v) => sign(v, Math.abs(v) < 10 ? 1 : 0)) => {
     if (cur == null) return '';
     const delta = prev == null ? null : cur - prev;
-    const good = delta == null || Math.abs(delta) < 1e-9 ? '' : (delta > 0) === better ? 'up' : 'down';
+    // unter 3 % und neutrale Werte (Strain) grau
+    const tone = U.changeTone(cur, prev, better);
+    const good = delta == null || tone === 'flat' ? 'muted' : tone;
     return `<tr><td>${name}</td><td>${fmt(cur)}</td><td class="muted">${prev == null ? '–' : fmt(prev)}</td><td class="${good}">${delta == null ? '' : fmtDelta(delta)}</td></tr>`;
   };
   const parts = [];
@@ -3874,7 +3960,7 @@ function viewTrends() {
       ${row('HRV', c.hrv, p.hrv, (v) => `${Math.round(v)} ms`, true)}
       ${row('Ruhepuls', c.rhr, p.rhr, (v) => `${de1(v)}`, false)}
       ${row('Schlaf', c.sleep, p.sleep, (v) => `${E.fmtDur(v)}`, true, (v) => `${v >= 0 ? '+' : ''}${E.fmtDur(v)}`)}
-      ${row('Strain', c.strain, p.strain, (v) => de1(v), true)}
+      ${row('Strain', c.strain, p.strain, (v) => de1(v), null)}
     </table></section>`));
   parts.push(safe(() => lifeInsightsCard()));
   parts.push(safe(() => monthCard(m)));
@@ -3883,7 +3969,7 @@ function viewTrends() {
   parts.push(safe(() => habitsCard(m)));
   parts.push(safe(() => journalListCard(m)));
   const span = m.days.slice(Math.max(0, last - 89));
-  parts.push(safe(() => card('HRV · 3 Monate', `${lines({ series: [{ values: span.map((x) => x.hrv7), color: 'var(--sleep)', width: 2.5 }], band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) }, labels: span.map((x) => shortDate(x.date)), every: 21, unit: 'ms' })}`)));
+  parts.push(safe(() => card('HRV · 3 Monate', `${lines({ series: [{ values: span.map((x) => x.hrv7), color: 'var(--c-hr)', width: 2.5 }], band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) }, labels: span.map((x) => shortDate(x.date)), every: 21, unit: 'ms' })}`)));
   const weeks = [];
   for (let k = last; k >= 0 && weeks.length < 13; k -= 7) weeks.unshift(m.days.slice(Math.max(0, k - 6), k + 1));
   const wavg = (f) => weeks.map((wk) => {
@@ -3892,7 +3978,7 @@ function viewTrends() {
   });
   const wl = weeks.map((wk) => shortDate(wk[0].date));
   parts.push(safe(() => card('Wochenschnitt Recovery', bars({ values: wavg((x) => x.recovery).map((v) => ({ v, color: v == null ? 'var(--track)' : scoreColor(v) })), labels: wl, every: 3, max: 100 }))));
-  parts.push(safe(() => card('Wochenschnitt Schlaf', bars({ values: wavg((x) => (x.sleepMin == null ? null : x.sleepMin / 60)).map((v) => ({ v, color: 'var(--sleep)' })), labels: wl, every: 3, min: 0, unit: 'Std.' }))));
+  parts.push(safe(() => card('Wochenschnitt Schlaf', bars({ values: wavg((x) => (x.sleepMin == null ? null : x.sleepMin / 60)).map((v) => ({ v, color: 'var(--c-sleep)' })), labels: wl, every: 3, min: 0, unit: 'Std.' }))));
   return parts.join('');
 }
 
@@ -3916,7 +4002,7 @@ function calendarCard(m) {
     }
     const d = m.days[idx];
     const tr = T.sessionsOn(d, T.effectiveLabels(m, splitLabels()).map);
-    const mark = tr.length ? `<em class="k-${tr[0].kind}">${esc(tr[0].label)}${tr.length > 1 ? '+' : ''}</em>` : '';
+    const mark = tr.length ? `<em class="k-${tr[0].kind}">${esc(tr[0].short || tr[0].label)}${tr.length > 1 ? '+' : ''}</em>` : '';
     cells.push(`<button class="cal ${d.zone ? 'z' : 'none'} ${idx === state.sel ? 'on' : ''}" data-goto="${idx}"${d.zone ? ` style="--z:${zoneColor(d.zone)}"` : ''}><span>${Number(date.slice(8))}</span>${d.recovery != null ? `<small>${d.recovery}</small>` : ''}${mark}</button>`);
   }
   return card('Kalender · Recovery und Training', `<div class="calgrid">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((x) => `<span class="calh">${x}</span>`).join('')}${cells.join('')}</div>`);
@@ -4116,6 +4202,13 @@ function renderSheet(force = false) {
       <p class="muted small">${esc(Life.why(sh.id))}</p>
       <button class="btn" data-act="sheet-close">Alles klar</button>
       <button class="btn ghost" data-act="life-undo" data-id="${sh.id}" data-t="${esc(sh.time)}" data-date="${esc(sh.date || '')}">Doch nicht – rückgängig</button>`;
+  } else if (sh.type === 'lifetip') {
+    const b = Life.byId[sh.id];
+    body = `<div class="lg-head"><span class="lf-ic">${lifeIcon(sh.id)}</span><div><h3>${esc(b.label)}</h3><p class="muted small">Was das für dich heißt</p></div></div>
+      ${sh.lines.length ? `<ul class="lg-list">${sh.lines.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      <p class="muted small">${esc(Life.why(sh.id))}</p>
+      <button class="btn" data-act="life-now" data-id="${sh.id}">Jetzt eintragen</button>
+      <button class="btn ghost" data-act="sheet-close">Schließen</button>`;
   } else if (sh.type === 'lifemore') {
     const now = new Date();
     const cur = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -4182,7 +4275,7 @@ function renderSheet(force = false) {
       const facts = Sp.sportFacts(a);
       const ex = Sp.exercises(a);
       const exList = ex.length
-        ? `<h3 class="subhead">Übungen (von der Uhr erkannt)</h3><ul class="exlist">${ex.map((x) => `<li><span>${esc(x.name)}</span><b>${x.sets ? `${x.sets} Sätze` : ''}${x.sets && x.reps ? ' · ' : ''}${x.reps ? `${x.reps} Wdh.` : ''}</b></li>`).join('')}</ul>`
+        ? `<h3 class="subhead">Übungen</h3><p class="cardsub">von der Uhr erkannt</p><ul class="exlist">${ex.map((x) => `<li><span>${esc(x.name)}</span><b>${x.sets ? `${x.sets} Sätze` : ''}${x.sets && x.reps ? ' · ' : ''}${x.reps ? `${x.reps} Wdh.` : ''}</b></li>`).join('')}</ul>`
         : '';
       const odd = sportAsked().includes(String(a.id)) ? null : Sp.suspicious(a);
       const fixNote = a.typeGarmin
@@ -4285,14 +4378,14 @@ function renderSheet(force = false) {
     const gh = ghConfig();
     const url = `https://api.github.com/repos/${gh.repo || 'DEIN-NAME/puls'}/actions/workflows/${WORKFLOW}/dispatches`;
     const copy = (label, value) => `<button class="copyrow" data-act="copy" data-copy="${esc(value)}"><span>${label}</span><b>Kopieren</b></button>`;
-    body = `<h3>Walking-Pad (PitPat)</h3>
+    body = `<h3>Walking-Pad</h3><p class="cardsub">mit PitPat</p>
       <p class="muted">Am Schreibtisch zählt die Uhr kaum mit, weil dein Arm still bleibt. So kommen die Schritte von PitPat automatisch in Puls. Einmal einrichten, ca. 5 Minuten.</p>
       ${gh.token ? '' : '<p class="small" style="margin:8px 0"><b>Zuerst:</b> „Automatisch aktualisieren“ einrichten – der Kurzbefehl nutzt denselben Schlüssel.</p>'}
       <div class="padalt"><b>Am einfachsten:</b> Nach dem Laufen auf „Heute“ → <b>Laufband</b> antippen und Kilometer und Minuten aus PitPat abtippen. Das klappt immer, auch wenn PitPat nichts an Apple Health schickt.<button class="btn ghost" data-act="pad-log" style="margin-top:10px">Laufband jetzt eintragen</button></div>
       <p class="muted small" style="margin-top:14px">Oder automatisch über Apple Health und einen Kurzbefehl:</p>
       <h4>1 · PitPat</h4>
       <p class="small">In PitPat die Verbindung zu <b>Apple Health</b> einschalten und alles erlauben. Danach einmal laufen und die Einheit in PitPat beenden. Prüfen: Health-App → Profilbild → <b>Apps</b>: Steht dort <b>PitPat</b>? Erst dann taucht PitPat im Kurzbefehl als Quelle auf. Steht dort nichts, schickt PitPat keine Daten – dann nimm den Eintrag von Hand.</p>
-      <h4>2 · Kurzbefehl bauen (2 Aktionen)</h4>
+      <h4>2 · Kurzbefehl bauen</h4><p class="cardsub">2 Aktionen</p>
       <ol class="steps small">
         <li>App <b>Kurzbefehle</b> → <b>+</b>. Oben auf den Namen tippen → <b>Puls Walking-Pad</b>.</li>
         <li>Aktion <b>Health-Messungen suchen</b>: Typ <b>Schritte</b>. Über <b>Filter hinzufügen</b>: <b>Quelle</b> ist <b>PitPat</b> und <b>Startdatum</b> ist <b>heute</b>. Liefert PitPat nur Kilometer: Typ <b>Gehen- und Laufdistanz</b> nehmen und unten hinter <b>Wert</b> noch <b> km</b> tippen.</li>
@@ -4315,7 +4408,7 @@ function renderSheet(force = false) {
     body = `<h3>Pünktliche Benachrichtigungen</h3>
       <p class="muted">GitHub lässt geplante Läufe oft aus oder startet sie spät. Ein Kurzbefehl auf deinem iPhone stößt Puls zu festen Uhrzeiten an – dann kommen Morgenbericht, Mittag und Abend pünktlicher. Puls prüft selbst, ob etwas fällig ist, und fragt Garmin nur dann.</p>
       ${gh.token ? '' : '<p class="small" style="margin:8px 0"><b>Zuerst:</b> „Automatisch aktualisieren“ einrichten – der Kurzbefehl nutzt denselben Schlüssel.</p>'}
-      <h4>1 · Kurzbefehl bauen (1 Aktion)</h4>
+      <h4>1 · Kurzbefehl bauen</h4><p class="cardsub">1 Aktion</p>
       <ol class="steps small">
         <li>App <b>Kurzbefehle</b> → <b>+</b>. Oben auf den Namen tippen → <b>Puls anstoßen</b>.</li>
         <li>Aktion <b>Inhalte von URL abrufen</b>. Ins URL-Feld die Adresse einfügen ↓.</li>
@@ -4359,10 +4452,12 @@ function renderSheet(force = false) {
   sheetEl.hidden = false;
   // Gleiches Blatt neu: ohne Hochfahr-Animation, sonst springt es bei jedem Fortschritt
   const still = snap ? ' still' : '';
-  sheetEl.innerHTML = `<div class="backdrop${still}" data-act="sheet-close"></div><div class="sheet${still}" role="dialog"><div class="grab"></div>${body}</div>`;
+  sheetEl.innerHTML = `<div class="backdrop${still}" data-act="sheet-close"></div><div class="sheet${still}" role="dialog"><div class="grab"></div>${U.nbspUnits(body)}</div>`;
   markBase(sheetEl);
   restoreFields(sheetEl, snap);
   if (snap && sh.type === 'pad-log') document.getElementById('pad-est').innerHTML = padEstimate();
+  if (sh.type === 'meal') syncFoodFix(); // Text im Korrektur-Feld blieb erhalten → Knopf wieder zeigen
+  fitAxes(sheetEl);
 }
 
 /** „Heute bearbeiten“: Karte ein-/ausblenden, verschieben, Kennzahl wählen, Tageszeit an/aus, zurücksetzen. */
@@ -4431,7 +4526,80 @@ function saveProfileFields() {
   });
   ls.set(LS.profile, p);
 }
+
+// Blatt nach unten wischen schließt es – nur wenn es ganz oben steht, sonst scrollt es wie gewohnt.
+// Ab 120 px oder bei schnellem Wischen zu, sonst federt es zurück.
+let swipe = null;
+sheetEl.addEventListener('touchstart', (e) => {
+  const el = e.target.closest('.sheet');
+  swipe = null;
+  if (!el || e.touches.length !== 1 || el.scrollTop > 0) return;
+  if (e.target.closest('input, textarea, select, [contenteditable], .no-swipe')) return;
+  const p = e.touches[0];
+  swipe = { el, bd: sheetEl.querySelector('.backdrop'), x0: p.clientX, y0: p.clientY, ys: p.clientY, t0: e.timeStamp, dy: 0, last: p.clientY, on: false };
+}, { passive: true });
+sheetEl.addEventListener('touchmove', (e) => {
+  if (!swipe) return;
+  const p = e.touches[0];
+  const dy = p.clientY - swipe.y0;
+  const dx = p.clientX - swipe.x0;
+  if (!swipe.on) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) {
+      // Schon die ersten Pixel nach unten abfangen: sonst beginnt iOS das Gummiband-Scrollen und lässt sich nicht mehr stoppen
+      if (dy > 0 && dy >= Math.abs(dx) && e.cancelable) e.preventDefault();
+      return;
+    }
+    // nach oben oder zur Seite: normales Scrollen, kein Wischen
+    if (dy <= 0 || Math.abs(dx) > dy || swipe.el.scrollTop > 0) {
+      swipe = null;
+      return;
+    }
+    swipe.on = true;
+    swipe.y0 = p.clientY; // ohne Sprung ab hier ziehen
+    swipe.el.style.animation = 'none';
+    swipe.el.style.transition = 'none';
+  }
+  e.preventDefault();
+  swipe.last = p.clientY;
+  swipe.dy = Math.max(0, p.clientY - swipe.y0);
+  swipe.el.style.transform = `translateY(${swipe.dy}px)`;
+  if (swipe.bd) swipe.bd.style.opacity = String(Math.max(0.2, 1 - swipe.dy / 400));
+}, { passive: false });
+const swipeEnd = (e) => {
+  const sw = swipe;
+  swipe = null;
+  if (!sw?.on) return;
+  const { el, bd } = sw;
+  // Strecke ab Fingerauflegen und Zeit seitdem: ein schneller kurzer Wisch schließt auch
+  if (U.swipeCloses(sw.dy, Infinity) || U.swipeCloses(sw.last - sw.ys, e.timeStamp - sw.t0)) {
+    el.style.transition = 'transform 0.2s ease-in';
+    el.style.transform = 'translateY(100%)';
+    if (bd) bd.style.opacity = '0';
+    setTimeout(() => {
+      if (sheetEl.contains(el)) closeSheet();
+    }, 190);
+  } else {
+    el.style.transition = 'transform 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.2)';
+    el.style.transform = '';
+    if (bd) bd.style.opacity = '';
+  }
+};
+sheetEl.addEventListener('touchend', swipeEnd);
+sheetEl.addEventListener('touchcancel', (e) => {
+  if (swipe?.on) Object.assign(swipe, { dy: 0, last: swipe.ys }); // abgebrochen: zurückfedern
+  swipeEnd(e);
+});
+
+/** „Neu berechnen“ nur zeigen, wenn im Korrektur-Feld etwas steht (oder gerade gerechnet wird / ein Fehler da ist). */
+function syncFoodFix() {
+  const fx = sheetEl.querySelector('#food-fix');
+  const btn = sheetEl.querySelector('.fd-refix');
+  if (!fx || !btn || btn.disabled) return;
+  const fix = state.foodFix;
+  btn.hidden = !fx.value.trim() && !(fix?.error && fix.id === btn.dataset.id);
+}
 sheetEl.addEventListener('input', (e) => {
+  if (e.target.id === 'food-fix') syncFoodFix();
   if (/^pad-/.test(e.target.id || '')) {
     const est = document.getElementById('pad-est');
     if (est) est.innerHTML = padEstimate();
@@ -4518,11 +4686,27 @@ sheetEl.addEventListener('click', async (e) => {
     return render();
   }
   if (act === 'food-fix') return correctMeal(t.dataset.id, document.getElementById('food-fix')?.value || '');
+  if (act === 'food-answer') {
+    const meal = findMeal(t.dataset.id);
+    if (!meal) return;
+    return correctMeal(meal.id, `Rückfrage: ${meal.ask} – Antwort: ${t.dataset.a}`);
+  }
   if (act === 'food-del') {
-    if (!confirm('Diese Mahlzeit löschen?')) return;
-    await deleteMeal(t.dataset.id);
+    // Ohne Nachfrage löschen – dafür mit „Rückgängig“ (Mahlzeit und Foto kommen zurück)
+    const meal = findMeal(t.dataset.id);
+    if (!meal) return;
+    const pic = meal.photo && !state.demo ? await FoodDB.photo(meal.id) : null;
+    await deleteMeal(meal.id);
     closeSheet();
-    toast('Gelöscht.');
+    toast('Mahlzeit gelöscht.', {
+      label: 'Rückgängig',
+      run: async () => {
+        await saveMeal(meal);
+        if (pic) await FoodDB.putPhoto(meal.id, pic);
+        delete state.thumbs[meal.id]; // Vorschau neu laden
+        render();
+      },
+    });
     return render();
   }
   if (act === 'food-photo') {
@@ -4535,6 +4719,10 @@ sheetEl.addEventListener('click', async (e) => {
   if (act === 'life-at') {
     const time = document.getElementById('life-time')?.value || null;
     logLife(t.dataset.id, time);
+  }
+  if (act === 'life-now') {
+    closeSheet();
+    return logLife(t.dataset.id);
   }
   if (act === 'life-undo') {
     const date = t.dataset.date || Life.logDate();
@@ -4682,7 +4870,7 @@ function renderOnboarding() {
   }
   const k = state.onboarding;
   const s = ONBOARDING[k];
-  const visual = s.icon ? `<div class="ob-icon">${I.coach}</div>` : ring({ value: s.value, max: s.max, color: s.color, size: 170, stroke: 14, label: s.label, band: s.band || null, labelSize: 44, glow: true });
+  const visual = s.icon ? `<div class="ob-icon">${I.coach}</div>` : ring({ value: s.value, max: s.max, color: s.color, size: 170, stroke: 14, label: s.label, band: s.band || null, labelSize: 48, glow: true });
   el.innerHTML = `<div class="ob">
     <button class="ob-skip" data-ob="done">Überspringen</button>
     <div class="ob-visual">${visual}</div>
@@ -5114,6 +5302,33 @@ function saveSetting(el) {
 
 // ------------------------------------------------------------------ Ereignisse
 
+// Lifestyle-Symbol lange drücken (0,5 s): Tipp ansehen, ohne einzutragen
+const lifePress = { timer: null, fired: false, x: 0, y: 0 };
+app.addEventListener('pointerdown', (e) => {
+  const b = e.target.closest('.lf-btn[data-act="life"]');
+  clearTimeout(lifePress.timer);
+  lifePress.fired = false;
+  if (!b) return;
+  lifePress.x = e.clientX;
+  lifePress.y = e.clientY;
+  lifePress.timer = setTimeout(() => {
+    lifePress.fired = true;
+    if (navigator.vibrate) navigator.vibrate(8);
+    lifeTip(b.dataset.id);
+  }, 500);
+});
+app.addEventListener('pointermove', (e) => {
+  if (lifePress.timer && Math.hypot(e.clientX - lifePress.x, e.clientY - lifePress.y) > 10) clearTimeout(lifePress.timer);
+});
+for (const ev of ['pointerup', 'pointercancel']) app.addEventListener(ev, () => clearTimeout(lifePress.timer));
+// Nach langem Drücken keinen Klick mehr auslösen – der träfe sonst den Hintergrund des neuen Blatts und schlösse es sofort
+app.addEventListener('touchend', (e) => {
+  if (lifePress.fired && e.cancelable) e.preventDefault();
+}, { passive: false });
+app.addEventListener('contextmenu', (e) => {
+  if (e.target.closest('.lf-btn[data-act="life"]')) e.preventDefault();
+});
+
 app.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-act],[data-tab],[data-range],[data-day],[data-goto],[data-info],[data-ask],[data-look],[data-coach-q]');
   if (!t) return;
@@ -5167,6 +5382,10 @@ app.addEventListener('click', async (e) => {
       openSheet({ type: 'journal', date: t.dataset.date });
       break;
     case 'life':
+      if (lifePress.fired) {
+        lifePress.fired = false; // langes Drücken hat schon den Tipp geöffnet
+        break;
+      }
       logLife(t.dataset.id);
       break;
     case 'life-del': {
@@ -5413,7 +5632,7 @@ app.addEventListener('click', async (e) => {
         if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error('Format');
         if (state.demo) state.demoJournal = { ...state.demoJournal, ...data }; // Demo: nichts Echtes überschreiben
         else ls.set(LS.journal, { ...ls.get(LS.journal, {}), ...data });
-        toast(`${Object.keys(data).length} Tage übernommen.`);
+        toast(`${U.plural(Object.keys(data).length, 'Tag', 'Tage')} übernommen.`);
         render();
       } catch {
         toast('Das sieht nicht nach gesicherten Antworten aus.');

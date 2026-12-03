@@ -25,7 +25,8 @@ und so auswertet wie Whoop:
   Claude erkennt jedes Lebensmittel, schätzt Portionen über Teller- und Besteckgröße, liest Nährwerttabellen
   und liefert Kalorien, Eiweiß, Kohlenhydrate, Fett, Ballaststoffe, Zucker, gesättigte Fette, Salz, Alkohol,
   Koffein, Obst & Gemüse, Getränkemenge und 10 Vitamine/Mineralstoffe – dazu ein Fazit und einen Tipp, der deine
-  Ziele und den bisherigen Tag kennt. Unsicher? Dann stellt Claude genau eine Rückfrage. Mengen lassen sich per
+  Ziele und den bisherigen Tag kennt. Unsicher? Dann stellt Claude genau eine Rückfrage – mit Antworten zum
+  Antippen. Löschen geht ohne Nachfrage, dafür mit „Rückgängig“. Mengen lassen sich per
   Gramm korrigieren (rechnet alles neu) oder per Satz („nur die Hälfte“). Tages-Check mit Score (Eiweiß und
   Verteilung, Ballaststoffe, „5 am Tag“, Zucker < 10 %, Salz ≤ 6 g, Alkohol, Hochverarbeitetes, letzte Mahlzeit
   und Koffein vs. Schlafenszeit), Wochenansicht gegen dein Kalorienziel und – ab 14 Tagen je Gruppe – was spätes
@@ -49,7 +50,10 @@ und so auswertet wie Whoop:
 - **Lifestyle-Log wie ein Tagebuch:** Symbol-Knöpfe auf „Heute“ (Kaffee, Alkohol, spätes Essen, Handy im Bett,
   Stress, Sauna, Meditation, Kälte …) – antippen, wenn es passiert, Puls merkt sich die Uhrzeit. Danach zeigt
   Puls, wie jedes Verhalten deine Nacht verändert (Recovery, HRV, Ruhepuls, Tiefschlaf), deine persönliche
-  Koffein-Grenze und Alkohol nach Menge – und sagt beim Loggen direkt, was das für heute Nacht bedeutet.
+  Koffein-Grenze und Alkohol nach Menge. Beim Antippen kommt nur eine kurze Meldung mit „Rückgängig“;
+  was das für heute Nacht bedeutet, zeigt Puls beim ersten Mal und jederzeit per langem Drücken auf das Symbol.
+- **Bedienung:** Blätter schließt du per Wischen nach unten (oder Tippen daneben). Pfeile zeigen die Richtung
+  eines Werts, die Farbe die Bewertung (grün besser, rot schlechter, grau unter 3 % Unterschied).
 - **iPhone-Widgets** (Home- und Sperrbildschirm) über die kostenlose App Scriptable. Das große Widget
   zeigt alles auf einen Blick (drei Ringe, HRV, Ruhepuls, Schritte, Schlafbedarf, Training, Schlafenszeit,
   Woche Mo–So); der Sperrbildschirm zeigt runde Ringe (Parameter `recovery`/`schlaf`/`strain`) oder alle
@@ -334,6 +338,7 @@ app/          Web-App (ohne Build-Schritt, ohne externe Bibliotheken)
   engine.js   Auswertung: Recovery, Strain, Schlafbedarf, Schlaf-Score, SRI, Puls-Alter, Coach-Kontext
   app.js      Oberfläche
   heute.js    Aufbau von „Heute“: Tageszeit, eigene Anordnung, Hinweise ohne Doppelungen
+  ui.js       Anzeige-Regeln: Pfeil = Richtung, Farbe = Bewertung (unter 3 % grau), Zahl+Einheit ohne Umbruch, Wisch-Geste
   sport.js    Sportarten wie auf der Garmin-Uhr + alle Messwerte je Einheit
   food.js     Essens-Tagebuch: Nährwerte, Tages-Check, Woche, Zusammenhang mit Recovery
   coach.js    KI-Coach (Claude, Werkzeuge, Chat-Verlauf, Bericht je Tageszeit)

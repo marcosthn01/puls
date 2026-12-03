@@ -11,7 +11,7 @@
 // - Infekt-Zeichen: kein intensives Training; „Neck-Check“ – Symptome unterhalb des Halses = Pause.
 // - Dieselbe Muskelgruppe braucht rund 48 Stunden (Schoenfeld 2016).
 
-import { activityKind, activityTitle, sportLabel } from './sport.js';
+import { activityKind, activityTitle, shortLabel, sportLabel } from './sport.js';
 import { clamp, fmtDur, hrZones, illnessRisk, isNum, median, strainFromTrimp, trimpFromStrain, trimpWeight } from './engine.js';
 
 export const KINDS = { gym: 'Gym', bike: 'Rad', run: 'Laufen', other: 'Sonstiges' };
@@ -388,11 +388,16 @@ export function sessionLabel(a, labels = {}) {
   return n.length > 14 ? `${n.slice(0, 13)}…` : n;
 }
 
-/** Trainings pro Tag (nur Einheiten ab 10 Min.): [{ kind, label, min }] */
+/** Trainings pro Tag (nur Einheiten ab 10 Min.): [{ kind, label, short, min }] – short passt in die Wochenleiste. */
 export function sessionsOn(day, labels = {}) {
   return (day?.acts || [])
     .filter((a) => (a.dur || 0) >= 600)
-    .map((a) => ({ kind: activityKind(a), label: sessionLabel(a, labels), min: Math.round((a.dur || 0) / 60), id: a.id ?? null }));
+    .map((a) => {
+      const kind = activityKind(a);
+      const label = sessionLabel(a, labels);
+      // Gym: Split-Name („Push“) bleibt; sonst Kurzname der Sportart
+      return { kind, label, short: shortLabel(label, kind === 'gym' ? '' : a?.type), min: Math.round((a.dur || 0) / 60), id: a.id ?? null };
+    });
 }
 
 /** Trainingswoche Mo–So um den Tag ``i``: Tage, Anzahl und Vergleich mit der Vorwoche. */

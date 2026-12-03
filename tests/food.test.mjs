@@ -242,3 +242,42 @@ test('Letzte Mahlzeit: Grenze nach Mitternacht („bis 00:30“) macht das Abend
   assert.equal(late({ lastMeal: '22:00' }), true);
   assert.equal(late({ lastMeal: '23:00' }), false);
 });
+
+test('P14: Makros als Anteile an den Kalorien – zusammen genau 100 %', () => {
+  assert.deepEqual(Food.macroShares({ p: 28, c: 47, f: 29 }), { p: 20, c: 33, f: 47 }); // 112 + 188 + 261 kcal
+  assert.deepEqual(Food.macroShares({ p: 10, c: 10, f: 0 }), { p: 50, c: 50, f: 0 });
+  assert.deepEqual(Food.macroShares({}), { p: 0, c: 0, f: 0 });
+  assert.deepEqual(Food.macroShares(null), { p: 0, c: 0, f: 0 });
+  for (const t of [{ p: 1, c: 1, f: 1 }, { p: 33.3, c: 12.7, f: 9.9 }, { p: 0.4, c: 0, f: 0.1 }]) {
+    const s = Food.macroShares(t);
+    assert.equal(s.p + s.c + s.f, 100, JSON.stringify(t));
+  }
+});
+
+test('P14: Rückfrage mit Antworten zum Antippen (ohne Rückfrage keine Antworten)', async () => {
+  const it = { name: 'Milchkaffee', menge: '1 Tasse', gramm: 250, kcal: 120, eiweiss: 6, kohlenhydrate: 9, fett: 6 };
+  const base = { titel: 'Kaffee', mahlzeit: 'getraenk', lebensmittel: [it], mikro: {}, sicherheit: 'mittel', fazit: '', tipp: '' };
+  const m = Food.mealFromAnalysis({ ...base, rueckfrage: 'Vollmilch oder fettarm?', antworten: ['Vollmilch', ' Fettarm ', 'Vollmilch', '', 'Hafer', 'Soja'] }, { date: '2026-12-03', time: '08:00' });
+  assert.equal(m.ask, 'Vollmilch oder fettarm?');
+  assert.deepEqual(m.askOpts, ['Vollmilch', 'Fettarm', 'Hafer']);
+  const none = Food.mealFromAnalysis({ ...base, rueckfrage: '', antworten: ['Ja'] }, { date: '2026-12-03', time: '08:00' });
+  assert.deepEqual(none.askOpts, []);
+  // ältere Antworten von Claude ohne das Feld: kein Fehler
+  const old = Food.mealFromAnalysis({ ...base, rueckfrage: 'Wie viel?' }, { date: '2026-12-03', time: '08:00' });
+  assert.deepEqual(old.askOpts, []);
+  const Coach = await import('../app/coach.js');
+  assert.ok(Coach.FOOD_SCHEMA.required.includes('antworten'));
+  assert.equal(Coach.FOOD_SCHEMA.properties.antworten.items.type, 'string');
+});
+
+test('P14: Fortschritt bis zum ersten Essens-Vergleich bleibt nicht bei „14/14“ hängen', () => {
+  // unter 14 vollständigen Tagen zählen die Tage
+  assert.deepEqual(Food.effectsProgress({ rows: 5, factors: [{ label: 'A', n: [1, 4] }] }), { n: 5, of: 14, near: null });
+  assert.deepEqual(Food.effectsProgress({ rows: 30, factors: [] }), { n: 14, of: 14, near: null });
+  assert.deepEqual(Food.effectsProgress(null), { n: 0, of: 14, near: null });
+  // danach zählt der Faktor, dessen kleinere Gruppe am vollsten ist
+  const fx = { rows: 20, factors: [{ label: 'Spät', n: [2, 18] }, { label: 'Gemüse', n: [9, 11] }, { label: 'Alkohol', n: [0, 20] }] };
+  const p = Food.effectsProgress(fx);
+  assert.equal(p.n, 9);
+  assert.equal(p.near.label, 'Gemüse');
+});

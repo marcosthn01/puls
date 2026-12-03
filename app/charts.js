@@ -3,6 +3,10 @@
 const W = 340;
 const f1 = (v) => Math.round(v * 10) / 10;
 
+/** Schrift-Skala der App (wie --t-* in styles.css): Nebenzeilen in Ringen rasten auf diese Größen ein. */
+export const TYPE_SCALE = [11, 12, 13, 15, 16, 20, 24, 48];
+export const typeSize = (v) => TYPE_SCALE.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
+
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
@@ -39,14 +43,15 @@ export function ring({ value, max, color, size = 132, stroke = 11, label = '', s
   const ex = extra?.text ? extra : null;
   const lift = ex ? Math.round(labelSize * 0.24) : 0; // mit zweiter Zahl rückt alles etwas nach oben
   const subY = mid - lift + labelSize * 0.18 + Math.max(16, labelSize * 0.5);
-  const exSize = Math.max(12, Math.round(labelSize * 0.36));
+  const exSize = Math.max(12, typeSize(labelSize * 0.36));
+  const subSize = Math.max(11, typeSize(labelSize * 0.33));
   return `<svg class="ring" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="${esc(label)} ${esc(sub)}${ex ? ` ${esc(ex.text)}` : ''}"${style}>
     <circle class="rtrack" cx="${mid}" cy="${mid}" r="${f1(r)}" fill="none" stroke="var(--track)" stroke-width="${stroke}" pathLength="100"/>
     ${valArc}
     ${tip}
     ${bandArc}
     <text x="${mid}" y="${f1(mid - lift + (sub ? labelSize * 0.18 : labelSize * 0.35))}" text-anchor="middle" class="ring-label" style="font-size:${labelSize}px"${countAttr}>${esc(label)}</text>
-    ${sub ? `<text x="${mid}" y="${f1(subY)}" text-anchor="middle" class="ring-sub" style="font-size:${Math.max(11, Math.round(labelSize * 0.33))}px">${esc(sub)}</text>` : ''}
+    ${sub ? `<text x="${mid}" y="${f1(subY)}" text-anchor="middle" class="ring-sub" style="font-size:${subSize}px">${esc(sub)}</text>` : ''}
     ${ex ? `<text x="${mid}" y="${f1(subY + exSize + 6)}" text-anchor="middle" class="ring-extra" style="font-size:${exSize}px${ex.color ? `;fill:${ex.color}` : ''}">${esc(ex.text)}</text>` : ''}
   </svg>`;
 }
@@ -627,7 +632,7 @@ export function bars({ values, labels = [], height = 130, max = null, min = 0, r
     .map((b, i) =>
       b.v == null
         ? ''
-        : `<rect class="bar" style="--i:${i}" x="${f1(x(i) - bw / 2)}" y="${f1(y(b.v))}" width="${f1(bw)}" height="${f1(Math.max(1.5, bottom - y(b.v)))}" rx="${f1(Math.min(3, bw / 2))}" fill="${b.color}"/>`,
+        : `<rect class="bar" style="--i:${i}" x="${f1(x(i) - bw / 2)}" y="${f1(y(b.v))}" width="${f1(bw)}" height="${f1(Math.max(1.5, bottom - y(b.v)))}" rx="${f1(Math.min(3, bw / 2))}" fill="${b.color}"${b.opacity != null ? ` fill-opacity="${b.opacity}"` : ''}/>`,
     )
     .join('');
   const refLines = refs

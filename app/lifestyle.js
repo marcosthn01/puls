@@ -292,7 +292,7 @@ export function adviceFor(id, minute, insights, { bedMin = null } = {}) {
   const it = insights?.items?.find((x) => x.id === id && !x.pending);
   if (it && id !== 'koffein' && id !== 'alkohol') {
     const r = it.effects.recovery;
-    lines.push(`Deine Daten: an solchen Tagen ist deine Recovery am Morgen danach im Schnitt ${r.diff > 0 ? '+' : '−'}${Math.abs(Math.round(r.diff))} % (${it.ny} gegen ${it.nn} Nächte).`);
+    lines.push(`Deine Daten: an solchen Tagen ist deine Recovery am Morgen danach im Schnitt ${r.diff > 0 ? '+' : '−'}${Math.abs(Math.round(r.diff))} % (${it.ny} gegen ${it.nn} ${it.nn === 1 ? 'Nacht' : 'Nächte'}).`);
   }
   return lines;
 }
@@ -321,7 +321,7 @@ export function lifestyleBlock(model, journal = {}, extra = [], days = 14) {
   if (ins.caffeine.cutoff != null) L.push(`Persönliche Koffein-Grenze: nach ${ins.caffeine.cutoff} Uhr → Recovery −${ins.caffeine.drop} %${ins.caffeine.deep ? `, Tiefschlaf −${ins.caffeine.deep} %-Punkte` : ''} (${ins.caffeine.nLate} gegen ${ins.caffeine.nEarly} Nächte).`);
   const a = ins.alcohol.groups.filter((g) => g.recovery != null);
   if (a.length) L.push(`Alkohol nach Menge: ${a.map((g) => `${g.drinks === 2 ? 'ab 2' : '1'} Glas ${g.recovery > 0 ? '+' : ''}${g.recovery} % Recovery${g.hrv != null ? `, HRV ${g.hrv > 0 ? '+' : ''}${g.hrv} ms` : ''} (${g.n} Nächte)`).join('; ')}.`);
-  if (ins.meal) L.push(`Essen < 3 Std. vor dem Schlafen: Recovery ${ins.meal.recovery > 0 ? '+' : ''}${ins.meal.recovery} %, Ruhepuls ${ins.meal.rhr ?? '–'} bpm (${ins.meal.n} gegen ${ins.meal.m} Nächte).`);
+  if (ins.meal) L.push(`Essen < 3 Std. vor dem Schlafen: Recovery ${ins.meal.recovery > 0 ? '+' : ''}${ins.meal.recovery} %, Ruhepuls ${ins.meal.rhr ?? '–'} bpm (${ins.meal.n} gegen ${ins.meal.m} ${ins.meal.m === 1 ? 'Nacht' : 'Nächte'}).`);
   return L.join('\n');
 }
 

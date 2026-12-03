@@ -2352,20 +2352,23 @@ export function daysTable(model, from, to, journal = {}) {
 export function recoveryDrivers(d) {
   const out = [];
   const flat = (c, alt) => (isNum(c.z) ? Math.abs(c.z) < RECOVERY.swc : alt);
+  // dir = Richtung des Messwerts (Pfeil), good/neutral = Bewertung (Farbe)
+  const dirOf = (x, eps) => (!isNum(x) || Math.abs(x) < eps ? 'flat' : x > 0 ? 'up' : 'down');
   for (const c of d.comps || []) {
     const impact = c.pts ?? 0;
     if (c.key === 'hrv') {
       const p = 100 * ((c.level ?? c.value) / c.ref - 1);
-      out.push({ key: 'hrv', label: `HRV ${signed(p)} %`, good: impact >= 0, neutral: flat(c, Math.abs(p) < 3), impact });
+      out.push({ key: 'hrv', label: `HRV ${signed(p)} %`, good: impact >= 0, neutral: flat(c, Math.abs(p) < 3), impact, dir: dirOf(p, 0.5) });
     } else if (c.key === 'rhr') {
       const diff = Math.round(c.value - c.ref);
-      out.push({ key: 'rhr', label: `Ruhepuls ${signed(diff)} bpm`, good: impact >= 0, neutral: flat(c, Math.abs(diff) <= 1), impact });
+      out.push({ key: 'rhr', label: `Ruhepuls ${signed(diff)} bpm`, good: impact >= 0, neutral: flat(c, Math.abs(diff) <= 1), impact, dir: dirOf(diff, 1) });
     } else if (c.key === 'sleep') {
-      out.push({ key: 'sleep', label: `Schlaf ${Math.round(d.perf)} %`, good: impact >= 0, neutral: flat(c, d.perf >= 80 && d.perf < 90), impact });
+      const p = isNum(c.value) && c.ref > 0 ? 100 * (c.value / c.ref - 1) : null;
+      out.push({ key: 'sleep', label: `Schlaf ${Math.round(d.perf)} %`, good: impact >= 0, neutral: flat(c, d.perf >= 80 && d.perf < 90), impact, dir: dirOf(p, 0.5) });
     }
   }
   for (const p of d.penalties || []) {
-    out.push({ key: p.key, label: p.key === 'resp' ? `Atmung ${signed(p.delta, 1)}` : `Temperatur ${signed(p.delta, 1)} °C`, good: false, impact: -p.points });
+    out.push({ key: p.key, label: p.key === 'resp' ? `Atmung ${signed(p.delta, 1)}` : `Temperatur ${signed(p.delta, 1)} °C`, good: false, impact: -p.points, dir: dirOf(p.delta, 0.05) });
   }
   return out.sort((a, b) => Math.abs(b.impact) - Math.abs(a.impact));
 }

@@ -13,6 +13,7 @@ import * as Life from './lifestyle.js';
 const context = (app, model = app.model(), profile = app.profile?.() || {}) =>
   E.coachContext(model, app.journal(), model.days.length - 1, profile, `${T.trainingBlock(model, model.days.length - 1, { journal: app.journal(), ...(app.trainingOpts?.() || {}) })}\n\n${Life.lifestyleBlock(model, app.journal())}\n\n${E.illnessBlock(model)}${app.foodBlock ? `\n\n${app.foodBlock()}` : ''}`);
 import { esc } from './charts.js';
+import { nbspUnits } from './ui.js';
 
 const SDK_URL = './vendor/anthropic-sdk-1.3.0.mjs';
 const LS_KEY = 'puls.coach';
@@ -663,7 +664,7 @@ So gehst du vor:
 - Nährwerte je Lebensmittel für die geschätzte Menge (nicht pro 100 g): kcal, Eiweiß, Kohlenhydrate, davon Zucker, Ballaststoffe, Fett, davon gesättigt, Salz, Alkohol (g reiner Alkohol), Koffein (mg), Obst-&-Gemüse-Anteil in g (Hülsenfrüchte zählen dazu, Kartoffeln nicht), Getränkemenge in ml (nur bei Getränken, inkl. Kaffee/Tee/Wasser, ohne Suppen), Verarbeitungsgrad (frisch / verarbeitet / hochverarbeitet nach NOVA).
 - Mikronährstoffe schätzt du für die ganze Mahlzeit (Vitamin C, D, B12, Folat, Eisen, Zink, Magnesium, Calcium, Kalium, Omega-3 EPA+DHA). Realistische Tabellenwerte, keine Fantasie – im Zweifel eher vorsichtig.
 - Kalorien müssen zu den Makros passen (≈ 4 kcal/g Eiweiß und Kohlenhydrate, 9 kcal/g Fett, 7 kcal/g Alkohol).
-- Bist du unsicher (z. B. Vollmilch oder fettarm, eine oder zwei Scheiben, Soße unter dem Essen), nimm die wahrscheinlichste Variante, setze die Sicherheit herunter und stelle genau EINE kurze Rückfrage. Sonst bleibt die Rückfrage leer.
+- Bist du unsicher (z. B. Vollmilch oder fettarm, eine oder zwei Scheiben, Soße unter dem Essen), nimm die wahrscheinlichste Variante, setze die Sicherheit herunter und stelle genau EINE kurze Rückfrage – dazu 2–3 kurze Antworten zum Antippen (z. B. „Vollmilch“, „Fettarm“). Sonst bleiben Rückfrage und Antworten leer.
 - Ist auf dem Foto nichts Essbares, gib eine leere Liste zurück und erkläre es kurz im Fazit.
 - „zu_mahlzeit“: Nur wenn dir eine Liste bisheriger Mahlzeiten gegeben wird und das Neue offensichtlich dazugehört (Nachschlag, zweite Portion, Dessert oder Getränk zu genau dieser Mahlzeit), trägst du deren id ein und gibst NUR das Nachgeholte zurück. Sonst immer „neu“.
 - Fazit: 1 kurzer Satz, was die Mahlzeit ernährungsphysiologisch bringt (z. B. „Viel Eiweiß, wenig Gemüse“). Tipp: 1 kurzer, konkreter Satz für diese Person – passend zu ihren Zielen, dem, was sie heute schon gegessen hat, und ihrem Training (z. B. „Zum Abendessen noch 30 g Eiweiß und eine Portion Gemüse – dann passt der Tag“). Kein erhobener Zeigefinger, du-Form, Deutsch.
@@ -722,11 +723,12 @@ export const FOOD_SCHEMA = {
     },
     sicherheit: { type: 'string', enum: ['hoch', 'mittel', 'niedrig'] },
     rueckfrage: { type: 'string', description: 'Genau eine kurze Rückfrage oder leer' },
+    antworten: { type: 'array', items: { type: 'string' }, description: '2–3 kurze Antworten zum Antippen auf die Rückfrage (je max. 4 Wörter), leer ohne Rückfrage' },
     fazit: { type: 'string' },
     tipp: { type: 'string' },
     zu_mahlzeit: { type: 'string', description: 'id einer bisherigen Mahlzeit, wenn es ein Nachschlag dazu ist, sonst „neu“' },
   },
-  required: ['titel', 'mahlzeit', 'lebensmittel', 'mikro', 'sicherheit', 'rueckfrage', 'fazit', 'tipp', 'zu_mahlzeit'],
+  required: ['titel', 'mahlzeit', 'lebensmittel', 'mikro', 'sicherheit', 'rueckfrage', 'antworten', 'fazit', 'tipp', 'zu_mahlzeit'],
   additionalProperties: false,
 };
 
@@ -880,7 +882,8 @@ export function visibleMessages(chat) {
 
 /** Sehr kleines Markdown: **fett**, Listen, Absätze. */
 export function md(text) {
-  const lines = esc(text).split('\n');
+  // geschütztes Leerzeichen zwischen Zahl und Einheit: „72 bpm“ bricht nie um
+  const lines = nbspUnits(esc(text)).split('\n');
   let html = '';
   let list = null;
   const inline = (t) => t.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|\s)\*(\S.+?)\*(?=\s|$)/g, '$1<i>$2</i>');

@@ -53,6 +53,8 @@ test('Werkzeug-Definitionen sind gültig', () => {
 test('Markdown-Ausgabe ist sicher', () => {
   const html = Coach.md('**Fett** <script>x</script>\n- eins\n- zwei');
   assert.ok(html.includes('<b>Fett</b>') && html.includes('&lt;script&gt;') && html.includes('<ul><li>eins</li><li>zwei</li></ul>'));
+  // Zahl und Einheit bleiben zusammen (kein Umbruch zwischen „72“ und „bpm“)
+  assert.equal(Coach.md('Ruhepuls 72 bpm, **30 %** mehr'), '<p>Ruhepuls 72\u00a0bpm, <b>30\u00a0%</b> mehr</p>');
 });
 
 
