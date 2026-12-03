@@ -78,7 +78,8 @@ if (summary?.view === 'main') {
     }
   });
   console.log('Open Food Facts: ' + off);
-  await page.click('#tabbar [data-tab=coach]');
+  // Coach ist seit 5.22 kein Tab mehr, sondern der Sprechblasen-Knopf oben rechts (erster Treffer, egal wo er sitzt)
+  await page.click('[data-tab=coach] >> nth=0');
   // Der Coach-Schlüssel liegt nur auf dem iPhone – im Test-Browser gibt es ihn nie
   console.log('Coach: ' + ((await page.$('#askbox')) ? 'Chat bereit' : 'im Test-Browser ohne Schlüssel (auf dem iPhone separat eingerichtet)'));
   await page.click('#tabbar [data-tab=recovery]');
