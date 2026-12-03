@@ -16,7 +16,7 @@ import { cachedStorage } from './lscache.js';
 import * as H from './heute.js';
 import * as U from './ui.js';
 
-const VERSION = '5.22.0';
+const VERSION = '5.23.0';
 const DATA_URL = 'data.enc.json';
 const WORKFLOW = 'sync.yml';
 const LS = {
