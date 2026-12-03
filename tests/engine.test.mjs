@@ -184,7 +184,7 @@ test('Morgen-Check: Alkohol senkt in den Demo-Daten die Recovery', () => {
 
 test('Wochenbericht liefert Urteil und Stichpunkte', () => {
   const w = E.weeklyAssessment(model, last);
-  assert.ok(['Optimal', 'Ausgewogen', 'Überlastet', 'Erholung nötig', 'Erholungswoche'].includes(w.verdict.label));
+  assert.ok(['Optimal', 'Ausgewogen', 'Überlastet', 'Erholung nötig', 'Erholungswoche', 'Schwächere Woche'].includes(w.verdict.label));
   assert.ok(w.bullets.length >= 2);
   assert.equal(w.current.n, 7);
 });
@@ -1264,4 +1264,137 @@ test('P14 Treiber: Pfeil zeigt die Richtung des Werts, die Farbe die Bewertung',
   assert.equal(dr.rhr.good, false);
   assert.equal(dr.hrv.dir, 'down');
   assert.equal(dr.temp.dir, 'up');
+});
+
+// ---------------------------------------------------------------- P15: Wochen-Urteil aus den Tabellen-Deltas, Körperwerte mit Ursachen
+
+/** 14 einfache Tage: Vorwoche ``a``, aktuelle Woche ``b`` (je {recovery, hrv, rhr, sleepMin, strain}). */
+function weekModel(a, b) {
+  const days = [];
+  for (let k = 0; k < 14; k++) {
+    const v = k < 7 ? a : b;
+    const date = E.addDays('2026-11-01', k);
+    days.push({ i: k, date, ...v, zone: E.zoneOf(v.recovery), acts: [], need: { total: 480, debt: 0 }, load: null, stats: {} });
+  }
+  return { days, index: Object.fromEntries(days.map((d, k) => [d.date, k])) };
+}
+
+test('P15 Wochen-Urteil: 4 rote Kernwerte sind nie „Ausgewogen“', () => {
+  const good = { recovery: 72, hrv: 60, rhr: 50, sleepMin: 470, strain: 10 };
+  const worse = { recovery: 56, hrv: 50, rhr: 55, sleepMin: 410, strain: 10 };
+  const w = E.weeklyAssessment(weekModel(good, worse), 13);
+  // dieselben Farben wie die Tabelle in der App (U.changeTone): alle vier Kernwerte rot
+  assert.deepEqual(w.rows.filter((x) => x.core).map((x) => x.tone), ['down', 'down', 'down', 'down']);
+  assert.equal(w.reds, 4);
+  assert.notEqual(w.verdict.label, 'Ausgewogen');
+  assert.notEqual(w.verdict.label, 'Optimal');
+  assert.equal(w.verdict.label, 'Schwächere Woche');
+  assert.match(w.verdict.text, /Recovery, HRV, Ruhepuls und Schlaf waren alle schlechter/);
+  // zwei rote reichen schon
+  const two = E.weeklyAssessment(weekModel(good, { ...good, hrv: 50, rhr: 55 }), 13);
+  assert.equal(two.reds, 2);
+  assert.equal(two.verdict.label, 'Schwächere Woche');
+  // ein roter: „Ausgewogen“, aber ehrlich mit dem einen Wert; Strain zählt nicht (neutral)
+  const one = E.weeklyAssessment(weekModel(good, { ...good, sleepMin: 410, strain: 16 }), 13);
+  assert.equal(one.reds, 1);
+  assert.equal(one.verdict.label, 'Ausgewogen');
+  assert.match(one.verdict.text, /nur Schlaf/);
+  // alles gleich und gut: „Optimal“
+  assert.equal(E.weeklyAssessment(weekModel(good, good), 13).verdict.label, 'Optimal');
+});
+
+test('P15 Woche und Monat laufen auseinander: steht ausdrücklich da', () => {
+  const rows = [{ key: 'recovery', delta: -8 }];
+  const days = [];
+  for (let k = 0; k < 60; k++) days.push({ i: k, date: E.addDays('2026-10-01', k), recovery: k < 30 ? 50 : 62, hrv: k < 30 ? 50 : 55, rhr: 52, sleepMin: 450, strain: 8, zone: 'yellow', acts: [], stats: {} });
+  const m = { days };
+  const n = E.weekMonthNote(m, 59, { label: 'Schwächere Woche', tone: 'warn' }, rows);
+  assert.ok(n, 'schwache Woche im Aufwärtstrend');
+  assert.match(n.text, /^Woche und Monat laufen auseinander: Diese Woche liegt deine Recovery 8 Punkte unter der Vorwoche, über 30 Tage aber 12 Punkte über dem Vormonat/);
+  assert.match(n.text, /Ausrutscher/);
+  // gleiche Richtung: kein Satz
+  assert.equal(E.weekMonthNote(m, 59, { label: 'Optimal', tone: 'good' }, [{ key: 'recovery', delta: 5 }]), null);
+  // ohne Vormonat: kein Satz
+  assert.equal(E.weekMonthNote({ days: days.slice(30) }, 29, { label: 'Schwächere Woche', tone: 'warn' }, rows), null);
+  // Vormonat mit zu wenig Nächten (unter 14): kein Satz – ein einzelner Tag ist kein Monat
+  assert.equal(E.weekMonthNote({ days: days.slice(20) }, 39, { label: 'Schwächere Woche', tone: 'warn' }, rows), null);
+  assert.ok(E.weekMonthNote({ days: days.slice(14) }, 45, { label: 'Schwächere Woche', tone: 'warn' }, rows));
+  // bessere (nicht „gute“) Woche im Abwärtstrend
+  const down = days.map((d, k) => ({ ...d, recovery: k < 30 ? 62 : 50 }));
+  const up = E.weekMonthNote({ days: down }, 59, { label: 'Ausgewogen', tone: 'info' }, [{ key: 'recovery', delta: 6 }]);
+  assert.match(up.text, /eine bessere Woche dreht den Trend noch nicht\.$/);
+});
+
+/** Demo-Modell mit erzwungenem Ruhepuls-Ausreißer heute (und ruhigem Vortag ohne Einträge). */
+function rhrOutlier() {
+  const m = structuredClone(model);
+  const bv = E.bodyValues(m, last);
+  const rhr = bv.items.find((x) => x.key === 'rhr');
+  m.days[last].rhr = Math.round(rhr.hi + 5);
+  m.days[last].ill = { ...(m.days[last].ill || {}), confounders: [] };
+  m.days[last - 1].strain = 5;
+  return m;
+}
+
+test('P15 Körperwerte: 7 Nächte im eigenen Band, Ausreißer markiert', () => {
+  const bv = E.bodyValues(model, last);
+  assert.ok(bv.items.length >= 3);
+  for (const x of bv.items) {
+    assert.equal(x.nights.length, 7);
+    assert.equal(x.nights[6].date, model.days[last].date);
+    if (x.status !== 'na' && x.status !== 'none') assert.ok(x.lo < x.hi, x.key);
+  }
+  // Band und Bewertung von heute wie im Körper-Check
+  const v = E.vitals(model, last);
+  for (const it of v.items) {
+    const b = bv.items.find((x) => x.key === it.key);
+    assert.equal(b.status, it.status, it.key);
+    if (it.lo != null) assert.ok(Math.abs(b.lo - it.lo) < 1e-9);
+  }
+  assert.equal(bv.outside, v.outside);
+});
+
+test('P15 Ursachen: Alkohol am Vortag passt zum hohen Ruhepuls', () => {
+  const m = rhrOutlier();
+  const yesterday = E.addDays(m.days[last].date, -1);
+  // ohne Einträge: auffällig, aber keine Ursache
+  const none = E.bodyValues(m, last, { journal: {} });
+  assert.ok(none.items.find((x) => x.key === 'rhr').bad);
+  assert.deepEqual(none.today.causes, []);
+  assert.equal(E.bodyLine(none), `${none.outside} ${none.outside === 1 ? 'Körperwert' : 'Körperwerte'} auffällig (${none.today.bad.join(', ')}).`);
+  // Alkohol gestern (Morgen-Check): wahrscheinliche Ursache
+  const j = { [yesterday]: { _done: true, alkohol: true } };
+  const bv = E.bodyValues(m, last, { journal: j });
+  const rhr = bv.items.find((x) => x.key === 'rhr');
+  assert.deepEqual(rhr.nights[6].causes.map((c) => c.key), ['alkohol']);
+  assert.deepEqual(bv.today.causes.map((c) => c.key), ['alkohol']);
+  assert.match(E.bodyLine(bv), /Körperwerte? auffällig \(.*Ruhepuls.*\) – passt zu Alkohol gestern\.$/);
+  // zwei Gläser aus dem Schnell-Log: Menge im Satz
+  const j2 = { [yesterday]: { alkohol: true, _t: { alkohol: ['19:30', '21:00'] } } };
+  assert.match(E.bodyLine(E.bodyValues(m, last, { journal: j2 })), /passt zu 2 Gläsern Alkohol gestern/);
+  // Sauna hebt den Ruhepuls, Kälte nicht (keine Ursache)
+  assert.match(E.bodyLine(E.bodyValues(m, last, { journal: { [yesterday]: { _done: true, sauna: true } } })), /passt zu Sauna gestern/);
+  assert.deepEqual(E.bodyValues(m, last, { journal: { [yesterday]: { _done: true, kalt: true } } }).today.causes, []);
+  // harter Vortag (Strain ≥ 14) zählt auch ohne Eintrag
+  m.days[last - 1].strain = 16.2;
+  assert.match(E.bodyLine(E.bodyValues(m, last, { journal: {} })), /passt zu hartem Training gestern/);
+  // Server ohne Tagebuch: Alkohol aus dem Infekt-Modell (Störfaktor der Nacht) reicht
+  m.days[last - 1].strain = 5;
+  m.days[last].ill.confounders = [{ key: 'alkohol', label: 'Alkohol am Abend', text: '' }];
+  assert.match(E.bodyLine(E.bodyValues(m, last)), /passt zu Alkohol gestern/);
+  // ältere Nacht: „am Vortag“
+  assert.equal(E.causeText([{ dat: 'Alkohol' }, { dat: 'Sauna' }], { today: false }), 'passt zu Alkohol und Sauna am Vortag');
+});
+
+test('P15 Ursachen nur in passender Richtung: hohe HRV braucht keine Erklärung', () => {
+  const m = structuredClone(model);
+  const hrv = E.bodyValues(m, last).items.find((x) => x.key === 'hrv');
+  m.days[last].hrv = hrv.hi + 15; // besser als normal
+  const yesterday = E.addDays(m.days[last].date, -1);
+  const bv = E.bodyValues(m, last, { journal: { [yesterday]: { _done: true, alkohol: true } } });
+  const it = bv.items.find((x) => x.key === 'hrv');
+  assert.equal(it.status, 'high');
+  assert.equal(it.bad, false);
+  assert.deepEqual(it.nights[6].causes, []);
+  assert.ok(!bv.today.bad.includes('HRV'));
 });

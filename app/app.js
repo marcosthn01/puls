@@ -1,7 +1,7 @@
 // Puls – Oberfläche. Lädt data.enc.json, entschlüsselt sie auf dem Gerät und zeigt die Auswertung.
 
 import * as E from './engine.js';
-import { arcGauge, bars, esc, hrCurve, hypnogram, innerOrb, lines, rangeBar, ring, sleepWindows, strainGauge, orb, startOrbs, wakeMotion, holdMotion, MOTION_MS } from './charts.js';
+import { arcGauge, armTips, bars, dotStrip, esc, hrCurve, hypnogram, innerOrb, lines, ring, sleepWindows, strainGauge, orb, startOrbs, tipBusy, wakeMotion, wireTips, zonesIn, holdMotion, MOTION_MS } from './charts.js';
 import { isBox, newKey, openBox, sealBox } from './crypto.js';
 import * as Backup from './backup.js';
 import * as Inf from './infekt.js';
@@ -98,6 +98,7 @@ const state = {
   onboarding: null,
   showAllInsights: false,
   showAllMetrics: false,
+  recChart: 'hrv', // Verlauf auf Recovery: HRV, Ruhepuls oder Recovery
   chat: { busy: false, stream: null, status: '', error: '' },
   sync: null, // { t0, stage } während eines Abrufs
 };
@@ -249,7 +250,7 @@ const INFO = {
   sleepscore: ['Schlaf-Score', 'Wie gut deine Nacht war (0–100) – Puls rechnet ihn selbst aus Messwerten, es ist nicht Garmins Bewertung. Punkte gibt es für die Dauer gegen deinen Bedarf (35), Effizienz (15), wenige Unterbrechungen (15), Tief- und REM-Schlaf gegen deinen eigenen Schnitt der letzten 30 Tage (je 10), regelmäßige Schlafzeiten (10) und Timing passend zu deinem Chronotyp (5). Fehlt ein Teil, zählen die anderen mehr. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.'],
   chrono: ['Rhythmus & Chronotyp', 'Der Sleep Regularity Index (SRI) misst Minute für Minute, ob du zur gleichen Uhrzeit wie am Vortag schläfst oder wach bist (100 = jeden Tag gleich). In großen Studien (UK Biobank) sagt er das Sterberisiko stärker voraus als die Schlafdauer – Ziel ab 80. Dein Chronotyp ist deine Schlafmitte an freien Tagen (Wochenende), korrigiert um Nachholschlaf (nach Roenneberg). Sozialer Jetlag ist der Abstand zwischen deiner Schlafmitte an freien und an Arbeitstagen – ab 1 Std. lohnt es sich, ihn zu verkleinern.'],
   hrv: ['HRV', 'Herzfrequenzvariabilität: wie flexibel dein Herzschlag ist, gemessen im Schlaf. Höher als normal = gut erholt. Niedriger = Stress, Infekt, Alkohol oder Ermüdung.'],
-  body: ['Körper-Check', 'Prüft jede Nacht HRV, Ruhepuls, Atemfrequenz und Blutsauerstoff gegen deinen persönlichen Normalbereich. Mehrere auffällige Werte zugleich deuten oft auf einen Infekt hin.'],
+  body: ['Körperwerte', 'Je Wert die letzten 7 Nächte als Punkte, das helle Band ist dein persönlicher Normalbereich. Liegt ein Wert daneben, schaut Puls auf den Vortag: Alkohol, Sauna, spätes Essen, Reisen oder ein harter Trainingstag erklären viele Ausreißer. Mehrere auffällige Werte zugleich ohne solchen Grund deuten eher auf einen Infekt hin. Der Gesundheits-Check darunter vergleicht 7 Tage mit deinen 2 Monaten davor.'],
   stress: ['Stress', 'Die Uhr misst über den Tag deine HRV und leitet daraus einen Stresswert ab (0–100) – das ist ein Messwert. Garmins eigene Bewertungen wie Body Battery nutzt Puls bewusst nicht; Erholung und Belastung rechnet Puls selbst aus.'],
   age: ['Puls-Alter', 'Eine Schätzung, wie alt dein Körper wirkt – aus Ruhepuls, Schlafdauer, Schlafrhythmus (SRI), Zeit in den Pulszonen, Krafttraining und Schritten der letzten 30 Tage. Jeder Faktor zählt nur ein paar Jahre. Kein medizinischer Wert.'],
   load: ['Trainingslast', 'Deine Belastung der letzten 7 Tage im Vergleich zu den letzten 28. Zwischen 0,8 und 1,3 machst du Fortschritte, darüber steigt das Verletzungsrisiko.'],
@@ -1418,6 +1419,50 @@ async function sendDiag() {
   }
 }
 
+// ------------------------------------------------------------------ Diagramme erst beim Einscrollen zeichnen
+
+const lazy = { n: 0, fns: new Map(), io: null };
+/** Platzhalter mit der Höhe des Diagramms; gezeichnet wird, sobald er in die Nähe des sichtbaren Bereichs kommt. */
+function lazyChart(fn, height = 140) {
+  const id = `lz${++lazy.n}`;
+  lazy.fns.set(id, fn);
+  return `<div class="lazyc" data-lazy="${id}" style="aspect-ratio:340/${height}"></div>`;
+}
+function lazyFill(el) {
+  const fn = lazy.fns.get(el.dataset.lazy);
+  lazy.fns.delete(el.dataset.lazy);
+  lazy.io?.unobserve(el);
+  if (!fn || !el.isConnected) return;
+  const parent = el.parentElement;
+  el.outerHTML = U.nbspUnits(safe(fn, ''));
+  if (parent) {
+    fitAxes(parent);
+    armTips(parent);
+    Hud.watchNewCharts(parent);
+  }
+}
+/** Nach dem Zeichnen der Seite: Sichtbares sofort, den Rest beim Einscrollen (IntersectionObserver). */
+function lazyMount(root) {
+  lazy.io?.disconnect();
+  lazy.io = null;
+  const els = [...root.querySelectorAll('[data-lazy]')];
+  if (!els.length) return;
+  const near = (window.innerHeight || 800) * 1.15;
+  const later = [];
+  for (const el of els) (el.getBoundingClientRect().top < near ? lazyFill : (x) => later.push(x))(el);
+  if (!later.length) return;
+  if (typeof IntersectionObserver !== 'function') return later.forEach(lazyFill);
+  lazy.io = new IntersectionObserver((entries) => {
+    for (const en of entries) if (en.isIntersecting) lazyFill(en.target);
+  }, { rootMargin: '300px 0px' });
+  later.forEach((el) => lazy.io.observe(el));
+}
+function lazyReset() {
+  lazy.io?.disconnect();
+  lazy.io = null;
+  lazy.fns.clear();
+}
+
 /**
  * Diagramme sind 340 Einheiten breit und werden auf die Kartenbreite skaliert – die Achsen-Schrift
  * soll trotzdem echt 11 px groß sein (auch auf schmalen iPhones). CSS rechnet mit --axis-k.
@@ -1471,6 +1516,7 @@ function render() {
     return;
   }
   const draft = document.getElementById('askbox')?.value || '';
+  lazyReset(); // Diagramme der vorigen Seite vergessen
   const views = { heute: viewToday, schlaf: viewSleep, recovery: viewRecovery, belastung: viewStrain, essen: viewFood, coach: viewCoach, trends: viewTrends, settings: viewSettings };
   let head;
   if (DAY_TABS.includes(state.tab)) head = safe(dayHeader, '') || simpleHeader('Puls');
@@ -1483,6 +1529,8 @@ function render() {
   const full = anim === 'full' || anim === 'again';
   if (anim === 'full') fullAt = { shown: `${state.view}|${state.tab}`, t: performance.now() };
   paintApp(`${state.view}|${state.tab}`, `${head}<div class="screen${full ? ' anim' : anim ? ' fade' : ''}">${top}${body}</div>`);
+  lazyMount(app);
+  armTips(app); // Diagramme mit Tooltip, die nicht erst beim Einscrollen kommen
   if (draft && document.getElementById('askbox')) document.getElementById('askbox').value = draft;
   if (full) animateCounts();
   // Kugeln und Lichter bewegen sich nach einem Aufbau kurz, dann Standbild (Antippen/Scrollen weckt sie)
@@ -1744,7 +1792,7 @@ function viewToday(anim) {
 function healthRow(m, i) {
   const ht = E.healthTrends(m, i);
   return ht.flags.length
-    ? `<section class="card slim">${rowLink(I.alert, ht.verdict === 'arzt' ? 'var(--red)' : 'var(--yellow)', esc(ht.flags[0].title), ht.flags.length > 1 ? `+ ${ht.flags.length - 1} weitere${ht.flags.length > 2 ? '' : 'r'} Hinweis${ht.flags.length > 2 ? 'e' : ''} · Gesundheits-Check` : 'Gesundheits-Check · 7 Tage vs. deine Basis', 'data-tab="recovery"')}</section>`
+    ? `<section class="card slim">${rowLink(I.alert, ht.verdict === 'arzt' ? 'var(--red)' : 'var(--yellow)', esc(ht.flags[0].title), ht.flags.length > 1 ? `+ ${ht.flags.length - 1} weitere${ht.flags.length > 2 ? '' : 'r'} Hinweis${ht.flags.length > 2 ? 'e' : ''} · Körperwerte` : 'Körperwerte · 7 Tage vs. deine Basis', 'data-tab="recovery"')}</section>`
     : '';
 }
 
@@ -1802,22 +1850,23 @@ function metricsCard(m, i, L) {
   // Gewählte Kennzahl fehlt an diesem Tag (z. B. kein Stress gemessen): mit anderen auffüllen
   for (const [k] of H.METRICS) if (keys.length < H.MIN_METRICS && !keys.includes(k) && has(k)) keys.push(k);
   const arrow = (r) => (r.trend ? `<i class="arr ${r.good == null ? 'muted' : r.good ? 'up' : 'down'}">${r.trend === 'up' ? '▲' : r.trend === 'down' ? '▼' : '•'}</i>` : '');
+  // Stress öffnet direkt sein Blatt, die übrigen Werte ihren Tab
+  const goTo = (k) => (k === 'stress' ? 'data-act="sheet-stress"' : `data-tab="${STAT_UI[k]?.[1] || 'heute'}"`);
   const cell = (k) => {
     if (k === 'body') {
       const measured = v.items.filter((x) => x.status !== 'na').length;
-      return `<button class="kmc" data-tab="recovery"><span class="kmc-k">Körper-Check</span><b class="${v.outside ? 'down' : ''}">${v.outside ? `${v.outside} auffällig` : 'Normal'}</b><span class="kmc-s">${measured - v.outside}/${measured} Werte normal</span></button>`;
+      return `<button class="kmc" data-tab="recovery"><span class="kmc-k">Körperwerte</span><b class="${v.outside ? 'down' : ''}">${v.outside ? `${v.outside} auffällig` : 'Normal'}</b><span class="kmc-s">${measured - v.outside}/${measured} Werte normal</span></button>`;
     }
     const r = by[k];
-    const tab = STAT_UI[k]?.[1] || 'heute';
     const countable = typeof r.digits === 'number' && isNum(r.value);
     const ca = countable ? ` data-count="${r.digits ? r.value.toFixed(r.digits) : Math.round(r.value)}" data-digits="${r.digits}"${!r.digits && r.value >= 1000 ? ' data-sep="1"' : ''}` : '';
-    return `<button class="kmc" data-tab="${tab}"><span class="kmc-k">${r.label}</span><b><span${ca}>${fmtVal(r.value, r.digits)}</span>${r.unit ? `<small>${r.unit}</small>` : ''}${arrow(r)}</b><span class="kmc-s">${r.base == null ? (r.trend ? '&nbsp;' : 'läuft noch') : `Ø ${fmtVal(r.base, r.digits)}`}</span></button>`;
+    return `<button class="kmc" ${goTo(k)}><span class="kmc-k">${r.label}</span><b><span${ca}>${fmtVal(r.value, r.digits)}</span>${r.unit ? `<small>${r.unit}</small>` : ''}${arrow(r)}</b><span class="kmc-s">${r.base == null ? (r.trend ? '&nbsp;' : 'läuft noch') : `Ø ${fmtVal(r.base, r.digits)}`}</span></button>`;
   };
   // „Alle Werte“: die übrigen Kennzahlen als Liste
   const rest = rows.filter((r) => !keys.includes(r.key));
   const all = state.showAllMetrics
     ? `<div class="kall">${rest
-        .map((r) => `<button class="kall-row" data-tab="${STAT_UI[r.key]?.[1] || 'heute'}"><span class="dr-ic">${STAT_UI[r.key]?.[0] || I.act}</span><span>${r.label}</span><b>${fmtVal(r.value, r.digits)}${r.unit ? `<small>${r.unit}</small>` : ''}</b><span class="muted">${r.base == null ? 'läuft' : `Ø ${fmtVal(r.base, r.digits)}`}</span>${arrow(r)}</button>`)
+        .map((r) => `<button class="kall-row" ${goTo(r.key)}><span class="dr-ic">${STAT_UI[r.key]?.[0] || I.act}</span><span>${r.label}</span><b>${fmtVal(r.value, r.digits)}${r.unit ? `<small>${r.unit}</small>` : ''}</b><span class="muted">${r.base == null ? 'läuft' : `Ø ${fmtVal(r.base, r.digits)}`}</span>${arrow(r)}</button>`)
         .join('')}</div>${note('Ø = dein Schnitt der letzten 30 Tage · Pfeil = Richtung, grün = besser als sonst, rot = schlechter, grau = kaum anders (unter 3 %)')}`
     : '';
   return `<section class="card kmetrics" data-card="metrics"><h2>Kennzahlen<button class="infobtn editbtn" data-act="layout" aria-label="Kennzahlen wählen">${I.gear}</button></h2>
@@ -2071,45 +2120,6 @@ function lifeTip(id) {
   openSheet({ type: 'lifetip', id, lines });
 }
 
-function lifeInsightsCard() {
-  const ins = lifeInsights();
-  const done = ins.items.filter((x) => !x.pending);
-  const pend = ins.items.filter((x) => x.pending && x.ny > 0);
-  const max = Math.max(10, ...done.map((x) => Math.abs(x.diff)));
-  const fmt = (v, d = 0) => {
-    const r = d ? Math.round(v * 10) / 10 : Math.round(v);
-    return `${r > 0 ? '+' : r < 0 ? '−' : '±'}${Math.abs(r).toString().replace('.', ',')}`;
-  };
-  const row = (x) => {
-    const w = Math.min(50, (Math.abs(x.diff) / max) * 50);
-    const sub = ['hrv', 'rhr', 'deep']
-      .map((k) => x.effects[k] && `${x.effects[k].label} ${fmt(x.effects[k].diff, x.effects[k].digits)}${x.effects[k].unit === '%-Pkt.' ? ' %-Pkt.' : ` ${x.effects[k].unit}`}`)
-      .filter(Boolean)
-      .join(' · ');
-    return `<div class="li-row"><span class="li-ic ${x.diff >= 0 ? 'good' : 'bad'}">${lifeIcon(x.id)}</span><div class="li-main"><div class="li-top"><b>${esc(x.label)}</b><em class="${impactTone(x.diff)}">${fmt(x.diff)} %</em></div>
-      <div class="li-bar"><i class="${x.diff >= 0 ? 'pos' : 'neg'}" style="width:${w.toFixed(1)}%"></i></div>
-      <span class="li-sub">${sub}${sub ? ' · ' : ''}${x.ny} gegen ${U.plural(x.nn, 'Nacht', 'Nächte')}${x.solid ? '' : ' · Tendenz'}</span></div></div>`;
-  };
-  const c = ins.caffeine;
-  const caf =
-    c.cutoff != null
-      ? `<div class="li-special"><span class="li-ic bad">${I.coffee}</span><div><b>Deine Koffein-Grenze: ${c.cutoff} Uhr</b><span>Kaffee danach kostet dich ${c.drop} % Recovery${c.deep ? ` und ${String(c.deep).replace('.', ',')} %-Punkte Tiefschlaf` : ''}${c.hrv ? `, HRV −${c.hrv} ms` : ''} (${c.nLate} gegen ${c.nEarly} Nächte).</span></div></div>`
-      : `<div class="li-special"><span class="li-ic">${I.coffee}</span><div><b>Koffein-Grenze: wird gelernt</b><span>Tippe deinen Kaffee beim Trinken an – nach ein paar Tagen mit späten und frühen Tassen zeigt Puls deine persönliche Grenze${c.logged ? ` (bisher ${c.logged} ${c.logged === 1 ? 'Tag' : 'Tage'})` : ''}.</span></div></div>`;
-  const alc = ins.alcohol.groups.filter((g) => g.recovery != null);
-  const alcRow = alc.length
-    ? `<div class="li-special"><span class="li-ic bad">${I.wine}</span><div><b>Alkohol nach Menge</b><span>${alc.map((g) => `${g.drinks === 2 ? 'ab 2 Gläsern' : '1 Glas'}: ${fmt(g.recovery)} % Recovery${g.hrv != null ? `, HRV ${fmt(g.hrv)} ms` : ''}`).join(' · ')}</span></div></div>`
-    : '';
-  const meal = ins.meal ? `<div class="li-special"><span class="li-ic ${ins.meal.recovery >= 0 ? '' : 'bad'}">${I.meal}</span><div><b>Essen kurz vor dem Schlafen</b><span>Weniger als 3 Std. davor: Recovery ${fmt(ins.meal.recovery)} %${ins.meal.rhr != null ? `, Ruhepuls ${fmt(ins.meal.rhr, 1)} bpm` : ''} (${ins.meal.n} gegen ${ins.meal.m} Nächte).</span></div></div>` : '';
-  return card(
-    'Lifestyle-Einflüsse',
-    `${done.length ? done.map(row).join('') : '<p class="small muted">Sobald du ein Verhalten mindestens 3× mit und 3× ohne geloggt hast, siehst du hier, wie es deine Recovery verändert.</p>'}
-    ${caf}${alcRow}${meal}
-    ${pend.length ? `<p class="note">Noch zu wenig Daten: ${pend.map((x) => `${esc(x.label)} (noch ${x.need})`).join(' · ')}</p>` : ''}`,
-    'licard',
-    'life',
-  );
-}
-
 const ILL_TONE = ['ok', 'watch', 'warn', 'bad'];
 const pct0 = (p) => `${Math.round(p * 100)} %`;
 const matchText = (mt) => (mt ? `So sah es ${mt.before > 0 ? `${mt.before === 1 ? 'einen Tag' : `${mt.before} Tage`} vor` : mt.before === 0 ? 'zu Beginn' : 'im Verlauf'} deines Infekts am ${shortDate(mt.date)} aus (Ähnlichkeit ${Math.round(mt.sim * 100)} %).` : '');
@@ -2141,14 +2151,21 @@ function illnessCard(m, i) {
     ${r.note ? `<p class="small" style="margin-top:8px">${esc(r.note)}</p>` : ''}
     ${r.modifiers.length ? `<p class="small" style="margin-top:6px"><b>Anfälliger gerade:</b> ${esc(r.modifiers.map((x) => x.text).join(' · '))}</p>` : ''}
     ${r.advice.length ? `<ul class="ntips">${r.advice.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-    ${i === m.days.length - 1 ? `<button class="feelbtn ${sick ? 'on' : ''}" data-act="feel">${I.alert}<span>${sick ? 'Du fühlst dich angeschlagen – tippe, wenn es dir wieder gut geht' : 'Ich fühle mich angeschlagen'}</span></button>` : ''}`,
+    ${i === m.days.length - 1 ? `<button class="feelbtn ${sick ? 'on' : ''}" data-act="feel">${I.alert}<span>${sick ? 'Du fühlst dich angeschlagen – tippe, wenn es dir wieder gut geht' : 'Ich fühle mich angeschlagen'}</span></button>` : ''}
+    ${m.illness ? rowLink(I.trends, 'var(--text)', 'So lernt Puls', illLearnSub(m.illness), 'data-act="ill-model"') : ''}`,
     'illcard',
     'illness',
   );
 }
 
-/** Was Puls über deine Infekte gelernt hat – und wie gut es dich bisher kennt. */
-function illModelCard(m) {
+/** Untertitel des Einstiegs „So lernt Puls“. */
+const illLearnSub = (h) => {
+  const n = h.episodes.length;
+  return n ? `Dein Infekt-Modell · aus ${n === 1 ? '1 Infekt' : `${n} Infekten`} gelernt` : 'Dein Infekt-Modell · Infekte nachtragen';
+};
+
+/** Was Puls über deine Infekte gelernt hat – und wie gut es dich bisher kennt (Blatt hinter „So lernt Puls“). */
+function illModelBody(m) {
   const h = m.illness;
   if (!h) return '';
   const n = h.episodes.length;
@@ -2181,17 +2198,13 @@ function illModelCard(m) {
     .slice(0, 8)
     .map((e) => `<span class="ilm-ep">${shortDate(e.s)}${e.e && e.e !== e.s ? `–${shortDate(e.e)}` : ''}${e.src === 'journal' ? ' · Morgen-Check' : e.src === 'feel' ? ' · angeschlagen' : e.src === 'kalender' ? ' · Kalender' : ''}${e.src !== 'journal' && e.src !== 'kalender' ? `<button data-act="ill-del" data-date="${e.s}" aria-label="Entfernen">×</button>` : ''}</span>`)
     .join('');
-  return card(
-    'Dein Infekt-Modell',
-    `<p class="small">${n ? `Puls hat aus ${n === 1 ? 'deinem Infekt' : `${n} Infekten`} gelernt, wie sich ein Infekt bei <b>dir</b> ankündigt. Jeder weitere macht es genauer.` : 'Noch kein Infekt gelernt – Puls warnt mit Werten aus Studien. Trag frühere Infekte nach, dann lernt es dein Muster.'} Warnschwelle: ${pct0(h.threshold)} (${h.tuned ? 'für dich eingestellt' : 'Standard'}).</p>
+  return `<div class="ilmcard"><p class="small">${n ? `Puls hat aus ${n === 1 ? 'deinem Infekt' : `${n} Infekten`} gelernt, wie sich ein Infekt bei <b>dir</b> ankündigt. Jeder weitere macht es genauer.` : 'Noch kein Infekt gelernt – Puls warnt mit Werten aus Studien. Trag frühere Infekte nach, dann lernt es dein Muster.'} Warnschwelle: ${pct0(h.threshold)} (${h.tuned ? 'für dich eingestellt' : 'Standard'}).</p>
     ${n ? tiles : ''}
     <p class="ilm-h">Gewicht der Signale <small>Strich = Studien · Balken = bei dir</small></p>${weights}
     ${lines.length ? `<ul class="ntips">${lines.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
     ${list ? `<div class="ilm-list">${list}</div>` : ''}
     <button class="rowlink ilm-cal" data-act="ill-cal"><span class="ic">${I.calendar}</span><span class="rl"><b>Google Kalender</b><span>${icsUrl() ? `verbunden – „Krank“-Einträge kommen automatisch${(state.store?.illness?.cal || []).length ? ` (${state.store.illness.cal.length} gefunden)` : ''}` : 'Krank-Einträge automatisch übernehmen'}</span></span><span class="chev">${I.chevron}</span></button>
-    <div class="ilm-btns"><button class="btn ghost" data-act="ill-add">Infekt nachtragen</button><button class="linkbtn" data-act="ill-method">So funktioniert’s</button></div>`,
-    'ilmcard',
-  );
+    <div class="ilm-btns"><button class="btn ghost" data-act="ill-add">Infekt nachtragen</button><button class="linkbtn" data-act="ill-method">So funktioniert’s</button></div></div>`;
 }
 
 /** Puls fragt nach auffälligen Phasen, damit es lernen kann (eine Frage auf einmal). */
@@ -3323,7 +3336,8 @@ function demoFood() {
   ];
 }
 
-function healthTrendsCard(m, i) {
+/** Gesundheits-Check (Blatt aus den Körperwerten): 7 Tage gegen deine 2 Monate davor. */
+function healthTrendsBody(m, i) {
   const h = E.healthTrends(m, i);
   if (!h.items.length) return '';
   const col = { good: 'var(--green)', ok: 'var(--muted)', watch: 'var(--yellow)' };
@@ -3334,7 +3348,7 @@ function healthTrendsCard(m, i) {
   const lv = { arzt: ['var(--red)', 'Arzt'], beobachten: ['var(--yellow)', 'Beobachten'], info: ['var(--muted)', 'Info'] };
   const flags = h.flags.map((f) => `<div class="rp-note"><i style="background:${lv[f.level][0]}"></i><div><b>${f.title}</b> ${esc(f.text)}</div></div>`).join('');
   const head = h.verdict === 'gut' ? `<div class="okline"><span class="dt-ic" style="color:var(--green)">${I.check}</span>Keine auffälligen Trends – deine Werte sind stabil.</div>` : `<div class="rp-notes" style="margin-bottom:10px">${flags}</div>`;
-  return card('Gesundheits-Check', `${head}<div class="trows">${rows}</div><p class="note">Letzte 7 Tage im Vergleich zu deinen eigenen Werten der ${h.ready ? '2 Monate' : 'Tage'} davor. Keine Diagnose.</p>`, '', 'health');
+  return `${head}<div class="trows">${rows}</div><p class="note">Letzte 7 Tage im Vergleich zu deinen eigenen Werten der ${h.ready ? '2 Monate' : 'Tage'} davor. Keine Diagnose.</p>`;
 }
 
 function driversLine(d) {
@@ -3403,58 +3417,90 @@ function viewRecovery(anim) {
   const m = state.model;
   const i = state.sel;
   const d = m.days[i];
-  const { span, labels, every } = trendSpan();
+  const isLatest = i === m.days.length - 1;
   const parts = [];
+  // Rund um den Ring: Woche und Monat (HRV, Ruhepuls & Co. stehen einmal in den Körperwerten)
+  const wk = m.days.slice(Math.max(0, i - 6), i + 1);
+  const wkRec = wk.map((x) => x.recovery).filter(isNum);
+  const best30 = m.days.slice(Math.max(0, i - 29), i + 1).map((x) => x.recovery).filter(isNum);
   parts.push(safe(() => `<section class="hero" style="--glow:${zoneColor(d.zone)}">
     ${orbRing(ring({ value: d.recovery, max: 100, color: zoneColor(d.zone), size: 200, stroke: 19, label: d.recovery == null ? '–' : `${d.recovery}%`, sub: d.recovery == null ? 'keine Daten' : `Recovery · ${zoneName(d.zone)}`, labelSize: 48, count: d.recovery, suffix: '%', anim, glow: true }), zoneHex(d.zone), 156, [
-      { k: 'HRV', v: isNum(d.hrv) ? Math.round(d.hrv) : null, u: 'ms' },
-      { k: 'Ruhepuls', v: d.rhr, u: 'bpm' },
-      { k: 'Atmung', v: isNum(d.resp) ? de1(d.resp) : null, u: '/min' },
-      { k: isNum(d.sleep?.spo2) ? 'SpO₂' : 'Schlaf', v: isNum(d.sleep?.spo2) ? Math.round(d.sleep.spo2) : isNum(d.perf) ? Math.round(d.perf) : null, u: '%' },
+      { k: 'Ø 7 Tage', v: wkRec.length ? Math.round(E.mean(wkRec)) : null, u: '%' },
+      { k: 'Grüne Tage', v: wk.some((x) => x.zone) ? `${wk.filter((x) => x.zone === 'green').length}/${wk.length}` : null },
+      { k: 'Infekt-Risiko', v: isNum(d.ill?.p) ? Math.round(d.ill.p * 100) : null, u: '%' },
+      { k: 'Bester (30 T.)', v: best30.length ? Math.max(...best30) : null, u: '%' },
     ])}
     <p class="hero-text">${d.recovery == null ? 'Für diesen Tag fehlen die Schlafdaten.' : esc(heroText(d))} ${infoBtn('recovery')}</p>
     ${d.recovery != null ? recoveryCompare(m, i) : ''}
     ${driversLine(d)}
-    ${d.recovery != null ? askLink(i !== m.days.length - 1 ? `Warum war meine Recovery am ${shortDate(d.date)} so?` : d.zone === 'red' ? 'Warum ist meine Recovery heute so niedrig?' : d.zone === 'green' ? 'Wie nutze ich meine gute Recovery heute?' : 'Was kann ich heute für meine Recovery tun?') : ''}
+    ${d.recovery != null ? askLink(!isLatest ? `Warum war meine Recovery am ${shortDate(d.date)} so?` : d.zone === 'red' ? 'Warum ist meine Recovery heute so niedrig?' : d.zone === 'green' ? 'Wie nutze ich meine gute Recovery heute?' : 'Was kann ich heute für meine Recovery tun?') : ''}
     ${d.recovery != null && !ls.get(LS.recHint, false) ? `<div class="need-hint"><span>Neu: Puls rechnet Recovery jetzt genauer – deine HRV zählt über mehrere Nächte gefiltert, Krankheitstage verfälschen deinen Normalwert nicht mehr und Schlaf zählt gegen deinen Bedarf. Deine Werte können sich deshalb etwas verschieben.</span><button class="infobtn" data-act="rec-hint" aria-label="Ausblenden">×</button></div>` : ''}
   </section>`));
   parts.push(safe(() => factorsCard(m, i)));
   parts.push(safe(() => illnessCard(m, i)));
-  if (i === m.days.length - 1) parts.push(safe(() => illModelCard(m)));
-  parts.push(safe(() => bodyCheckCard(E.vitals(m, i))));
-  parts.push(safe(() => healthTrendsCard(m, i)));
-  parts.push(safe(() => stressCard(d)));
-  if (i === m.days.length - 1) parts.push(safe(() => ageCard(m)));
+  parts.push(safe(() => bodyValuesCard(m, i)));
+  parts.push(safe(() => recTiles(m, i)));
   parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
-  const recs = span.map((x) => x.recovery).filter(isNum);
-  parts.push(safe(() => card('Recovery', `${bars({ values: span.map((x) => ({ v: x.recovery, color: zoneColor(x.zone) })), labels, every, max: 100, refs: [{ v: 67, color: 'var(--grid)', dash: true }, { v: 34, color: 'var(--grid)', dash: true }] })}
-    ${recs.length ? note(`Ø ${Math.round(E.mean(recs))} % · <span class="up">${span.filter((x) => x.zone === 'green').length} grün</span>, <span style="color:var(--yellow)">${span.filter((x) => x.zone === 'yellow').length} gelb</span>, <span class="down">${span.filter((x) => x.zone === 'red').length} rot</span>`) : ''}`)));
-  const hrvNote = d.hrv7 && d.hrvNormal
-    ? `Heute ${Math.round(d.hrv ?? 0)} ms · 7-Tage-Schnitt ${Math.round(d.hrv7)} ms – ${d.hrvTrend === 'low' ? '<span class="down">unter</span>' : d.hrvTrend === 'high' ? '<span class="up">über</span>' : 'in'} deinem Normalbereich (${Math.round(d.hrvNormal[0])}–${Math.round(d.hrvNormal[1])}). Trend: ${trendWord(E.trend(span.map((x) => x.hrv))) || '–'}. Höher ist besser.`
-    : 'Höher ist besser. Der Normalbereich erscheint nach 3 Wochen Daten.';
-  const rhrs = span.map((x) => x.rhr).filter(isNum);
-  parts.push(
-    safe(() => card(
-      'HRV',
-      `${lines({
-        series: [
-          { values: span.map((x) => x.hrv), color: 'var(--c-hr)', width: 1.2, opacity: 0.5, dots: state.range <= 30 },
-          { values: span.map((x) => x.hrv7), color: 'var(--c-hr)', width: 2.5 },
-        ],
-        band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) },
-        labels,
-        every,
-        unit: 'ms',
-      })}<div class="legend"><span>● Nacht</span><span>— 7-Tage-Schnitt</span><span><i style="background:var(--band)"></i>dein Normalbereich</span></div>${note(hrvNote)}`,
-      '',
-      'hrv',
-    )),
-  );
-  parts.push(safe(() => card('Ruhepuls', `${lines({ series: [{ values: span.map((x) => x.rhr), color: 'var(--c-hr)', width: 1.2, opacity: 0.55, dots: state.range <= 30 }, { values: span.map((x) => x.rhr3), color: 'var(--c-hr)', width: 2.5 }], labels, every, unit: 'bpm' })}
-    ${rhrs.length ? note(`Heute ${d.rhr ?? '–'} bpm · Schnitt ${de1(E.mean(rhrs))} bpm · niedrigster ${Math.min(...rhrs)}, höchster ${Math.max(...rhrs)}. Trend: ${trendWord(E.trend(span.map((x) => x.rhr)), false) || '–'}. Niedriger ist besser – ein Anstieg um 3+ bpm deutet auf Stress, Alkohol oder einen Infekt.`) : ''}`)));
-  parts.push(safe(() => influencesCard(m, 5)));
+  parts.push(safe(() => recTrendCard(m, i)));
+  parts.push(safe(() => influencesCard(m, 3)));
   parts.push(safe(() => `<section class="card slim">${rowLink(I.trends, 'var(--text)', 'Trends & Wochenbericht', 'Kalender, Einflüsse, lange Verläufe', 'data-tab="trends"')}</section>`));
   return parts.join('');
+}
+
+/** Verlauf auf Recovery: eine Karte, umschaltbar zwischen HRV, Ruhepuls und Recovery. */
+function recTrendCard(m, i) {
+  const d = m.days[i];
+  const { span, labels, every } = trendSpan();
+  const k = ['hrv', 'rhr', 'recovery'].includes(state.recChart) ? state.recChart : 'hrv';
+  const chips = [['hrv', 'HRV'], ['rhr', 'Ruhepuls'], ['recovery', 'Recovery']]
+    .map(([key, label]) => `<button class="qchip ${k === key ? 'on' : ''}" data-act="rec-chart" data-k="${key}" aria-pressed="${k === key}">${label}</button>`)
+    .join('');
+  let body = '';
+  if (k === 'hrv') {
+    const hrvNote = d.hrv7 && d.hrvNormal
+      ? `7-Tage-Schnitt ${Math.round(d.hrv7)} ms – ${d.hrvTrend === 'low' ? '<span class="down">unter</span>' : d.hrvTrend === 'high' ? '<span class="up">über</span>' : 'in'} deinem Normalbereich (${Math.round(d.hrvNormal[0])}–${Math.round(d.hrvNormal[1])}). Trend: ${trendWord(E.trend(span.map((x) => x.hrv))) || '–'}. Höher ist besser.`
+      : 'Höher ist besser. Der Normalbereich erscheint nach 3 Wochen Daten.';
+    body = `${lazyChart(() => lines({
+      series: [
+        { values: span.map((x) => x.hrv), color: 'var(--c-hr)', width: 1.2, opacity: 0.5, dots: state.range <= 30 },
+        { values: span.map((x) => x.hrv7), color: 'var(--c-hr)', width: 2.5 },
+      ],
+      band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) },
+      labels,
+      every,
+      unit: 'ms',
+    }))}<div class="legend"><span>● Nacht</span><span>— 7-Tage-Schnitt</span><span><i style="background:var(--band)"></i>dein Normalbereich</span></div>${note(hrvNote)}`;
+  } else if (k === 'rhr') {
+    const rhrs = span.map((x) => x.rhr).filter(isNum);
+    body = `${lazyChart(() => lines({ series: [{ values: span.map((x) => x.rhr), color: 'var(--c-hr)', width: 1.2, opacity: 0.55, dots: state.range <= 30 }, { values: span.map((x) => x.rhr3), color: 'var(--c-hr)', width: 2.5 }], labels, every, unit: 'bpm' }))}
+      <div class="legend"><span>● Nacht</span><span>— 3-Tage-Schnitt</span></div>
+      ${rhrs.length ? note(`Schnitt ${de1(E.mean(rhrs))} bpm · niedrigster ${Math.min(...rhrs)}, höchster ${Math.max(...rhrs)}. Trend: ${trendWord(E.trend(span.map((x) => x.rhr)), false) || '–'}. Niedriger ist besser – ein Anstieg um 3+ bpm deutet auf Stress, Alkohol oder einen Infekt.`) : ''}`;
+  } else {
+    const recs = span.map((x) => x.recovery).filter(isNum);
+    body = `${lazyChart(() => bars({ values: span.map((x) => ({ v: x.recovery, color: zoneColor(x.zone) })), labels, every, max: 100, refs: [{ v: 67, color: 'var(--grid)', dash: true }, { v: 34, color: 'var(--grid)', dash: true }] }), 130)}
+      ${recs.length ? note(`Ø ${Math.round(E.mean(recs))} % · <span class="up">${span.filter((x) => x.zone === 'green').length} grün</span>, <span style="color:var(--yellow)">${span.filter((x) => x.zone === 'yellow').length} gelb</span>, <span class="down">${span.filter((x) => x.zone === 'red').length} rot</span>`) : ''}`;
+  }
+  return `<section class="card rectrend" aria-label="Verlauf ${k === 'hrv' ? 'HRV' : k === 'rhr' ? 'Ruhepuls' : 'Recovery'}"><div class="qchips rt-chips" role="group">${chips}${k === 'hrv' ? infoBtn('hrv') : ''}</div>${body}</section>`;
+}
+
+/** Kacheln als Einstieg in Puls-Alter und Stress (Details im Blatt). */
+function recTiles(m, i) {
+  const d = m.days[i];
+  const out = [];
+  if (i === m.days.length - 1) {
+    const a = safe(() => E.healthAge(m), null);
+    if (a) out.push(`<button class="tile tap" data-act="sheet-age"><div class="k">Puls-Alter</div><div class="v ${a.diff <= 0 ? 'up' : 'down'}">${de1(a.pulsAge)}</div><div class="s">${de1(Math.abs(a.diff))} J. ${a.diff <= 0 ? 'jünger' : 'älter'}</div><span class="chev">${I.chevron}</span></button>`);
+  }
+  const s = E.stressSummary(d);
+  if (s.series?.length || s.minutes || s.avg != null) {
+    // heute der letzte Messwert (wie im Blatt), an älteren Tagen der Tagesschnitt
+    const now = d.date === todayIso() || !isNum(s.avg) ? E.stressNow(d) : null;
+    const v = now?.value ?? (isNum(s.avg) ? Math.round(s.avg) : null);
+    const lvl = isNum(v) ? E.stressLevel(v) : '';
+    const sub = lvl ? `${lvl} · ${now ? 'zuletzt' : 'Ø Tag'}` : 'Tagesverlauf';
+    out.push(`<button class="tile tap" data-act="sheet-stress"><div class="k">Stress</div><div class="v">${v ?? '–'}</div><div class="s">${esc(sub)}</div><span class="chev">${I.chevron}</span></button>`);
+  }
+  return out.length ? `<div class="grid two rec-tiles">${out.join('')}</div>` : '';
 }
 
 /** Satz unter dem Ring – passend zur Coach-Empfehlung (ein Alarmsystem: Infekt-Modell plus Last). */
@@ -3527,23 +3573,43 @@ function factor(name, val, cmp, score, info = '') {
     ${score == null ? '' : `<div class="meter"><i style="width:${Math.round(score)}%;background:${scoreColor(score)}"></i></div>`}</div>`;
 }
 
-function bodyCheckCard(v) {
-  if (!v.items.length) return '';
-  const ok = v.outside === 0;
-  const head = `<div class="bc-head ${ok ? 'ok' : 'bad'}"><span class="ic">${ok ? I.check : I.alert}</span><div><b>${ok ? 'Alles im Normalbereich' : `${v.outside} ${v.outside === 1 ? 'Wert' : 'Werte'} auffällig`}</b></div></div>`;
-  const rows = v.items
+/** Körperwerte (Körper-Check + Gesundheits-Check in einer Karte): je Wert 7 Nächte im eigenen Band, bei Ausreißern die passenden Einträge vom Vortag. */
+function bodyValuesCard(m, i) {
+  const bv = E.bodyValues(m, i, { journal: journal() });
+  if (!bv.items.length) return '';
+  const isLatest = i === m.days.length - 1;
+  const ht = safe(() => E.healthTrends(m, i), null);
+  const flags = ht?.flags || [];
+  const ok = bv.outside === 0;
+  const cause = E.causeText(bv.today.causes, { today: isLatest });
+  // Ohne Messwerte dieser Nacht (Uhr nicht getragen) oder solange Puls noch lernt: kein „Alles normal“
+  const missing = bv.items.every((x) => x.status === 'none');
+  const learning = !missing && !bv.measured;
+  const tone = missing || learning ? 'na' : ok ? 'ok' : 'bad';
+  const title = missing ? 'Für diese Nacht fehlen Messwerte' : learning ? 'Puls lernt noch deine Normalwerte' : ok ? 'Alles im Normalbereich' : `${bv.outside} ${bv.outside === 1 ? 'Wert' : 'Werte'} auffällig`;
+  const head = `<div class="bc-head ${tone}"><span class="ic">${missing ? I.watch : learning ? I.info : ok ? I.check : I.alert}</span><div><b>${title}</b>${cause ? `<span class="bc-cause">${esc(cause[0].toUpperCase() + cause.slice(1))}</span>` : ''}</div></div>`;
+  const lv = { arzt: 'var(--red)', beobachten: 'var(--yellow)', info: 'var(--muted)' };
+  const flagHtml = flags.length ? `<div class="rp-notes bv-flags">${flags.map((f) => `<div class="rp-note"><i style="background:${lv[f.level]}"></i><div><b>${f.title}</b> ${esc(f.text)}</div></div>`).join('')}</div>` : '';
+  const rows = bv.items
     .map((x) => {
-      if (x.status === 'na') return `<div class="vital"><span class="vl">${x.label}</span><span class="vv">${fmtVital(x)}</span><span class="vs muted">lernt noch</span></div>`;
-      const color = x.bad ? 'var(--red)' : x.status === 'ok' ? 'var(--green)' : 'var(--yellow)';
-      return `<div class="vital full"><span class="vl">${x.label}</span><span class="vv" style="color:${x.bad ? 'var(--red)' : 'inherit'}">${fmtVital(x)}</span>${rangeBar(x.value, x.lo, x.hi, color)}<span class="vr muted">normal ${fmtRange(x)}</span></div>`;
+      const val = x.value == null ? '–' : fmtVital(x);
+      const range = x.status === 'na' ? 'lernt noch' : x.lo != null ? `normal ${fmtRange(x)}` : '';
+      // Ursachen älterer Ausreißer (die der gewählten Nacht stehen oben im Kopf)
+      const notes = x.nights.slice(0, -1).filter((n) => n.bad && n.causes.length).map((n) => `${wdShort(n.date)}: ${E.causeText(n.causes, { today: false })}`);
+      const out = x.outliers ? `${x.outliers} von ${x.nights.length} Nächten auffällig` : '';
+      return `<div class="bv-row${x.bad ? ' bad' : ''}"><div class="bv-top"><span class="vl">${x.label}</span><span class="vr">${range}</span><b class="vv${x.bad ? ' down' : ''}">${val}</b></div>
+        ${x.status === 'na' ? '' : dotStrip({ nights: x.nights, lo: x.lo, hi: x.hi })}
+        ${out || notes.length ? `<p class="bv-cause">${[out, ...notes].filter(Boolean).map(esc).join(' · ')}</p>` : ''}</div>`;
     })
     .join('');
-  return `<section class="card bodycheck"><h2>Körper-Check${infoBtn('body')}</h2>${head}<div class="vitals">${rows}</div></section>`;
+  const more = ht?.items?.length ? rowLink(I.trends, flags.length ? (ht.verdict === 'arzt' ? 'var(--red)' : 'var(--yellow)') : 'var(--text)', 'Gesundheits-Check', `7 Tage gegen deine ${ht.ready ? '2 Monate' : 'Tage'} davor${flags.length ? ` · ${flags.length} ${flags.length === 1 ? 'Hinweis' : 'Hinweise'}` : ''}`, 'data-act="sheet-health"') : '';
+  return `<section class="card bodyvals"><h2>Körperwerte${infoBtn('body')}</h2>${head}${flagHtml}<div class="bvals">${rows}</div>${more}</section>`;
 }
 const fmtVital = (x) => (x.delta ? `${sign(x.value, 1)} ${x.unit}` : `${x.digits ? de1(x.value) : Math.round(x.value)} ${x.unit}`);
 const fmtRange = (x) => (x.delta ? `${sign(x.lo, 1)} bis ${sign(x.hi, 1)}` : x.digits ? `${de1(x.lo)}–${de1(x.hi)}` : `${Math.round(x.lo)}–${Math.round(x.hi)}`);
 
-function stressCard(d) {
+/** Stress-Monitor (im Blatt hinter der Stress-Kachel). */
+function stressBody(d) {
   const m = state.model;
   const s = E.stressSummary(d);
   if (!s.series?.length && !s.minutes && s.avg == null) return '';
@@ -3576,15 +3642,11 @@ function stressCard(d) {
     : '';
   const peak = E.stressPeak(s.series);
   const notes = [peak && peak.avg >= 35 ? `Am meisten Stress zwischen ${clockDE(peak.from)} und ${clockDE(peak.to)} Uhr (Ø ${Math.round(peak.avg)}).` : ''].filter(Boolean).join(' ');
-  return card(
-    'Stress-Monitor',
-    `${gauge}${chart}${split}${weekChart}${note(notes)}<button class="btn ghost breathe-btn" data-act="breathe">${I.lungs}Atemübung starten</button>`,
-    'stressmon',
-    'stress',
-  );
+  return `<div class="stressmon">${gauge}${chart}${split}${weekChart}${note(notes)}<button class="btn ghost breathe-btn" data-act="breathe">${I.lungs}Atemübung starten</button></div>`;
 }
 
-function ageCard(m) {
+/** Puls-Alter (im Blatt hinter der Kachel). */
+function ageBody(m) {
   const a = E.healthAge(m);
   if (!a) return '';
   const younger = a.diff <= 0;
@@ -3597,39 +3659,67 @@ function ageCard(m) {
     .join('');
   const worst = a.items.find((x) => x.years > 0.3);
   const pace = E.paceOfAging(m);
-  return card(
-    'Puls-Alter',
-    `<div class="agehero">
+  return `<div class="agecard"><div class="agehero">
       <div class="ah-side"><b class="${younger ? 'up' : 'down'}">${de1(Math.abs(a.diff))}</b><span>Jahre ${younger ? 'jünger' : 'älter'}</span></div>
       ${orb({ size: 156, color, label: de1(a.pulsAge), sub: 'Puls-Alter' })}
       ${pace ? `<div class="ah-side"><b class="${pace.pace <= 1 ? 'up' : 'down'}">${pace.pace > 0 ? '' : '−'}${de1(Math.abs(pace.pace))}x</b><span>Tempo des Alterns</span></div>` : `<div class="ah-side"><b>${a.age}</b><span>Echtes Alter</span></div>`}
     </div>
     ${pace ? `<p class="ah-note">Echtes Alter ${a.age} · Tempo: ${pace.pace <= 1 ? 'du alterst langsamer als die Zeit' : 'du alterst gerade schneller als die Zeit'} (letzte ${pace.days} Tage)</p>` : ''}
     <div class="ar-legend"><span>älter</span><span>jünger</span></div>
-    ${rows}${worst ? `<p class="small" style="margin-top:10px">Größter Hebel: <b>${worst.label}</b> – ${esc(worst.better)}</p>` : ''}`,
-    'agecard',
-    'age',
-  );
+    ${rows}${worst ? `<p class="small" style="margin-top:10px">Größter Hebel: <b>${worst.label}</b> – ${esc(worst.better)}</p>` : ''}</div>`;
 }
 
-function influencesCard(m, limit = Infinity) {
-  const imp = E.journalImpacts(m, journal(), questions());
-  const solid = imp.filter((x) => !x.pending);
-  const pending = imp.filter((x) => x.pending);
+/** Alle Einflüsse auf die Recovery in einer Liste: Lifestyle/Morgen-Check (mit Effekten) und Muster aus deinen Daten. */
+function influenceList(m) {
+  const ins = lifeInsights();
+  const fmt = (v, d = 0) => {
+    const r = d ? Math.round(v * 10) / 10 : Math.round(v);
+    return `${r > 0 ? '+' : r < 0 ? '−' : '±'}${Math.abs(r).toString().replace('.', ',')}`;
+  };
+  const items = ins.items
+    .filter((x) => !x.pending)
+    .map((x) => {
+      const eff = ['hrv', 'rhr', 'deep']
+        .map((k) => x.effects[k] && `${x.effects[k].label} ${fmt(x.effects[k].diff, x.effects[k].digits)}${x.effects[k].unit === '%-Pkt.' ? ' %-Pkt.' : ` ${x.effects[k].unit}`}`)
+        .filter(Boolean)
+        .join(' · ');
+      return { key: `l-${x.id}`, label: x.label, diff: x.diff, icon: lifeIcon(x.id), sub: `${eff}${eff ? ' · ' : ''}${x.ny} gegen ${U.plural(x.nn, 'Nacht', 'Nächte')}${x.solid ? '' : ' · Tendenz'}` };
+    });
   const inf = m.influences;
-  const items = [];
-  for (const x of solid) items.push({ label: x.label, diff: x.diff, sub: `${x.solid ? '' : 'vorläufig · '}${Math.round(x.yes)} % statt ${Math.round(x.no)} %` });
-  for (const x of inf.ready ? inf.items : []) items.push({ label: x.title, diff: x.diff, sub: `${Math.round(x.a)} % statt ${Math.round(x.b)} %` });
+  for (const x of inf.ready ? inf.items : []) items.push({ key: `d-${x.id}`, label: x.title, diff: x.diff, icon: I.trends, sub: `${Math.round(x.a)} % statt ${Math.round(x.b)} % · ${x.na} gegen ${x.nb} Tage` });
   items.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
-  const more = items.length > limit ? `<button class="linkbtn" data-tab="trends">Alle ${items.length} ansehen</button>` : '';
-  const html = items
-    .slice(0, limit)
-    .map((x) => `<div class="impact"><div class="iname">${esc(x.label)}<small>${x.sub}</small></div>${impactBar(x.diff)}<div class="ival ${impactTone(x.diff)}">${sign(x.diff)}</div></div>`)
-    .join('');
-  // Ohne Ergebnisse keine leere Karte – nur eine Zeile
-  if (!items.length) return `<p class="fx-wait">Was deine Recovery beeinflusst: erscheint nach ein paar Wochen Morgen-Check${pending.length ? ` <span>(${pending.length === 1 ? `${U.plural(1, 'Frage', 'Fragen')} sammelt` : `${U.plural(pending.length, 'Frage', 'Fragen')} sammeln`} schon)</span>` : ''}</p>`;
-  const hint = pending.length ? `<p class="muted small" style="margin-top:8px">Sammelt noch Daten: ${pending.map((x) => esc(x.label)).join(', ')}</p>` : '';
-  return card('Was deine Recovery beeinflusst', `${html}${more}${hint}`, '', 'journal');
+  return { items, ins, pending: ins.items.filter((x) => x.pending && x.ny > 0) };
+}
+
+/** Eine Einfluss-Karte: auf Recovery die Top 3, in den Trends alles (mit Koffein-Grenze, Alkohol nach Menge, spätem Essen). */
+function influencesCard(m, limit = Infinity) {
+  const { items, ins, pending } = influenceList(m);
+  const full = limit === Infinity;
+  if (!items.length && !full) return `<p class="fx-wait">Was deine Recovery beeinflusst: erscheint nach ein paar Wochen Morgen-Check oder Lifestyle-Log${pending.length ? ` <span>(${pending.length === 1 ? `${U.plural(1, 'Verhalten', 'Verhalten')} sammelt` : `${U.plural(pending.length, 'Verhalten', 'Verhalten')} sammeln`} schon)</span>` : ''}</p>`;
+  const max = Math.max(10, ...items.map((x) => Math.abs(x.diff)));
+  // auf Recovery nur Name, Balken und Wirkung – die Einzelheiten stehen in den Trends
+  const row = (x) => {
+    const w = Math.min(50, (Math.abs(x.diff) / max) * 50);
+    return `<div class="li-row${full ? '' : ' compact'}"><span class="li-ic ${x.diff >= 0 ? 'good' : 'bad'}">${x.icon}</span><div class="li-main"><div class="li-top"><b>${esc(x.label)}</b><em class="${impactTone(x.diff)}">${sign(x.diff)} %</em></div>
+      <div class="li-bar"><i class="${x.diff >= 0 ? 'pos' : 'neg'}" style="width:${w.toFixed(1)}%"></i></div>
+      ${full ? `<span class="li-sub">${esc(x.sub)}</span>` : ''}</div></div>`;
+  };
+  const list = items.slice(0, limit).map(row).join('');
+  const more = !full && items.length > limit ? `<button class="linkbtn" data-tab="trends">Alle ${items.length} ansehen</button>` : '';
+  let extra = '';
+  if (full) {
+    const fmt = (v) => `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(Math.round(v))}`;
+    const c = ins.caffeine;
+    const caf = c.cutoff != null
+      ? `<div class="li-special"><span class="li-ic bad">${I.coffee}</span><div><b>Deine Koffein-Grenze: ${c.cutoff} Uhr</b><span>Kaffee danach kostet dich ${c.drop} % Recovery${c.deep ? ` und ${String(c.deep).replace('.', ',')} %-Punkte Tiefschlaf` : ''}${c.hrv ? `, HRV −${c.hrv} ms` : ''} (${c.nLate} gegen ${c.nEarly} Nächte).</span></div></div>`
+      : `<div class="li-special"><span class="li-ic">${I.coffee}</span><div><b>Koffein-Grenze: wird gelernt</b><span>Tippe deinen Kaffee beim Trinken an – nach ein paar Tagen mit späten und frühen Tassen zeigt Puls deine persönliche Grenze${c.logged ? ` (bisher ${c.logged} ${c.logged === 1 ? 'Tag' : 'Tage'})` : ''}.</span></div></div>`;
+    const alc = ins.alcohol.groups.filter((g) => g.recovery != null);
+    const alcRow = alc.length ? `<div class="li-special"><span class="li-ic bad">${I.wine}</span><div><b>Alkohol nach Menge</b><span>${alc.map((g) => `${g.drinks === 2 ? 'ab 2 Gläsern' : '1 Glas'}: ${fmt(g.recovery)} % Recovery${g.hrv != null ? `, HRV ${fmt(g.hrv)} ms` : ''}`).join(' · ')}</span></div></div>` : '';
+    const meal = ins.meal ? `<div class="li-special"><span class="li-ic ${ins.meal.recovery >= 0 ? '' : 'bad'}">${I.meal}</span><div><b>Essen kurz vor dem Schlafen</b><span>Weniger als 3 Std. davor: Recovery ${fmt(ins.meal.recovery)} %${ins.meal.rhr != null ? `, Ruhepuls ${String(Math.round(ins.meal.rhr * 10) / 10).replace('.', ',')} bpm` : ''} (${ins.meal.n} gegen ${ins.meal.m} Nächte).</span></div></div>` : '';
+    extra = `${caf}${alcRow}${meal}${pending.length ? `<p class="note">Noch zu wenig Daten: ${pending.map((x) => `${esc(x.label)} (noch ${x.need})`).join(' · ')}</p>` : ''}`;
+  }
+  const empty = !items.length ? '<p class="small muted">Sobald du ein Verhalten mindestens 3× mit und 3× ohne geloggt hast, siehst du hier, wie es deine Recovery verändert.</p>' : '';
+  return card('Was deine Recovery beeinflusst', `${empty}${list}${more}${extra}`, 'licard', 'life');
 }
 
 /** Bewertung eines Einflusses in Recovery-Punkten: unter 3 Punkten grau. */
@@ -3697,7 +3787,7 @@ function viewSleep(anim) {
   parts.push(
     safe(() => card(
       'Schlaf und Bedarf',
-      `${bars({
+      `${lazyChart(() => bars({
         // Serie immer in Schlaf-Farbe; wie gut die Nacht war, zeigt die Deckkraft
         values: span.map((n) => ({ v: n.sleepMin != null ? n.sleepMin / 60 : null, color: n.perf == null ? 'var(--track)' : 'var(--c-sleep)', opacity: n.perf == null || n.perf >= 85 ? null : n.perf >= 70 ? 0.6 : 0.32 })),
         line: span.map((n) => n.need.total / 60),
@@ -3705,16 +3795,17 @@ function viewSleep(anim) {
         every,
         min: 0,
         unit: 'Std.',
-      })}<div class="legend"><span><i style="background:var(--c-sleep)"></i>≥ 85 %</span><span><i style="background:var(--c-sleep);opacity:.6"></i>70–84 %</span><span><i style="background:var(--c-sleep);opacity:.32"></i>&lt; 70 %</span><span>— Bedarf</span></div>${sleepNote(span)}`,
+        fmt: (v) => E.fmtDur(v * 60),
+      }), 130)}<div class="legend"><span><i style="background:var(--c-sleep)"></i>≥ 85 %</span><span><i style="background:var(--c-sleep);opacity:.6"></i>70–84 %</span><span><i style="background:var(--c-sleep);opacity:.32"></i>&lt; 70 %</span><span>— Bedarf</span></div>${sleepNote(span)}`,
     )),
   );
   parts.push(safe(() => sleepScoreTrend(span, labels, every)));
-  const win = span.slice(-14);
-  const beds = win.map((n) => n.sleep?.bed).filter(isNum);
-  const wakes = win.map((n) => n.sleep?.wake).filter(isNum);
+  // Schlafenszeiten im gewählten Zeitraum (1 Woche, 1 Monat, 3 Monate)
+  const beds = span.map((n) => n.sleep?.bed).filter(isNum);
+  const wakes = span.map((n) => n.sleep?.wake).filter(isNum);
   const sri14 = d.sri14 != null ? ` Regelmäßigkeit (SRI, 14 Tage): <span class="${sriClass(d.sri14)}">${d.sri14}</span> – Ziel ab ${E.SRI_GOAL}.` : '';
-  parts.push(safe(() => card('Schlafenszeiten', `${sleepWindows(win.map((n) => ({ bed: n.sleep?.bed ?? null, wake: n.sleep?.wake ?? null, label: state.range === 7 ? wdShort(n.date) : shortDate(n.date) })), clockDE)}
-    ${beds.length >= 3 ? note(`Im Schnitt eingeschlafen um ${clockDE(E.mean(beds))} (±${Math.round(E.sd(beds) || 0)} Min.), aufgewacht um ${clockDE(E.mean(wakes))} (±${Math.round(E.sd(wakes) || 0)} Min.). Je gleichmäßiger, desto besser deine Recovery.${sri14}`) : ''}`)));
+  parts.push(safe(() => card('Schlafenszeiten', `${lazyChart(() => sleepWindows(span.map((n, k) => ({ bed: n.sleep?.bed ?? null, wake: n.sleep?.wake ?? null, label: labels[k] })), clockDE, { every }), 150)}
+    ${beds.length >= 3 ? note(`${state.range === 7 ? 'Diese Woche' : state.range === 30 ? 'Im letzten Monat' : 'In den letzten 3 Monaten'} im Schnitt eingeschlafen um ${clockDE(E.mean(beds))} (±${Math.round(E.sd(beds) || 0)} Min.), aufgewacht um ${clockDE(E.mean(wakes))} (±${Math.round(E.sd(wakes) || 0)} Min.). Je gleichmäßiger, desto besser deine Recovery.${sri14}`) : ''}`)));
   return parts.join('');
 }
 
@@ -3737,7 +3828,7 @@ function sleepScoreTrend(span, labels, every) {
   const nums = vals.filter(isNum);
   if (nums.length < 2) return '';
   const good = nums.filter((v) => v >= 70).length;
-  return card('Schlaf-Score', `${bars({ values: vals.map((v) => ({ v, color: v == null ? 'var(--track)' : sleepScoreColor(v) })), labels, every, max: 100, refs: [{ v: 85, color: 'var(--grid)', dash: true }, { v: 70, color: 'var(--grid)', dash: true }] })}
+  return card('Schlaf-Score', `${lazyChart(() => bars({ values: vals.map((v) => ({ v, color: v == null ? 'var(--track)' : sleepScoreColor(v) })), labels, every, max: 100, refs: [{ v: 85, color: 'var(--grid)', dash: true }, { v: 70, color: 'var(--grid)', dash: true }] }), 130)}
     <div class="legend"><span><i style="background:var(--green)"></i>ab 70 (hoch)</span><span><i style="background:var(--yellow)"></i>55–69</span><span><i style="background:var(--red)"></i>unter 55</span></div>
     ${note(`Ø ${Math.round(E.mean(nums))} · ${good} von ${nums.length} Nächten „hoch“ oder besser.`)}`, '', 'sleepscore');
 }
@@ -3866,8 +3957,18 @@ function viewStrain(anim) {
   const series = d.raw.hr?.series;
   if (series?.length > 5) {
     const top = series.reduce((a, b) => (b[1] > a[1] ? b : a));
-    parts.push(safe(() => card('Puls im Tagesverlauf', `${hrCurve(series, zones, colors)}<div class="legend">${zones.map((z, k) => `<span><i style="background:${colors[k]}"></i>Z${z.zone}</span>`).join('')}</div>
-      ${note(`Höchster Puls ${top[1]} bpm gegen ${clockDE(top[0])} Uhr · Ruhepuls ${d.rhrRef} bpm. Belastung zählt ab Zone 1 (${zones[0].lo} bpm) – je höher die Zone, desto mehr.`)}`)));
+    // Trainings als Bänder hinter der Kurve; Legende nur mit Zonen, die heute vorkommen
+    const acts = d.acts
+      .map((a) => {
+        const from = E.parseClock(a.start);
+        return from == null || !a.dur ? null : { from, to: from + a.dur / 60, label: Sp.activityTitle(a), icon: actIcon(a) };
+      })
+      .filter(Boolean);
+    const seen = zonesIn(series, zones);
+    const below = series.some(([, v]) => v < zones[0].lo);
+    const legend = `${below ? '<span><i style="background:var(--muted);opacity:.5"></i>unter Z1</span>' : ''}${seen.map((k) => `<span><i style="background:${colors[k]}"></i>Z${zones[k].zone}</span>`).join('')}${acts.length ? '<span><i style="background:var(--strain);opacity:.35"></i>Training</span>' : ''}`;
+    parts.push(safe(() => card('Puls im Tagesverlauf', `${lazyChart(() => hrCurve(series, zones, colors, { acts }), 160)}${legend ? `<div class="legend">${legend}</div>` : ''}
+      ${note(`Höchster Puls ${top[1]} bpm gegen ${clockDE(top[0])} Uhr · Ruhepuls ${d.rhrRef} bpm. Belastung zählt ab Zone 1 (${zones[0].lo} bpm) – je höher die Zone, desto mehr. Antippen oder halten und ziehen zeigt die Werte.`)}`)));
   }
   if (d.zoneMin && d.zoneMin.some((v) => v > 0)) {
     const max = Math.max(1, ...d.zoneMin);
@@ -3891,7 +3992,7 @@ function viewStrain(anim) {
   parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
   const strains = span.filter((x) => x.strain != null);
   const peak = strains.length ? strains.reduce((a, b) => (b.strain > a.strain ? b : a)) : null;
-  parts.push(safe(() => card('Strain', `${bars({ values: span.map((x) => ({ v: x.strain, color: 'var(--c-strain)' })), line: avg7, labels, every, max: 21 })}<div class="legend"><span><i style="background:var(--c-strain)"></i>pro Tag</span><span>— 7-Tage-Schnitt</span></div>
+  parts.push(safe(() => card('Strain', `${lazyChart(() => bars({ values: span.map((x) => ({ v: x.strain, color: 'var(--c-strain)' })), line: avg7, labels, every, max: 21 }), 130)}<div class="legend"><span><i style="background:var(--c-strain)"></i>pro Tag</span><span>— 7-Tage-Schnitt</span></div>
     ${peak ? note(`Ø ${de1(E.mean(strains.map((x) => x.strain)))} pro Tag · höchster ${de1(peak.strain)} am ${shortDate(peak.date)} · ${strains.filter((x) => x.strain >= 14).length} harte Tage (ab 14).`) : ''}`)));
   return parts.join('');
 }
@@ -3940,36 +4041,37 @@ function viewTrends() {
   const m = state.model;
   const last = m.days.length - 1;
   const w = safe(() => E.weeklyAssessment(m, last), null); // fehlt er, fehlt nur die Wochenbericht-Karte
-  const c = w?.current;
-  const p = w?.previous;
-  const row = (name, cur, prev, fmt, better, fmtDelta = (v) => sign(v, Math.abs(v) < 10 ? 1 : 0)) => {
-    if (cur == null) return '';
-    const delta = prev == null ? null : cur - prev;
+  // Tabelle aus denselben Deltas wie das Urteil (w.rows)
+  const fmtRow = {
+    recovery: [(v) => `${Math.round(v)} %`],
+    hrv: [(v) => `${Math.round(v)} ms`],
+    rhr: [(v) => `${de1(v)}`],
+    sleep: [(v) => `${E.fmtDur(v)}`, (v) => `${v >= 0 ? '+' : '−'}${E.fmtDur(Math.abs(v))}`],
+    strain: [(v) => de1(v)],
+  };
+  const row = (x) => {
+    if (x.cur == null) return '';
+    const [fmt, fmtDelta = (v) => sign(v, Math.abs(v) < 10 ? 1 : 0)] = fmtRow[x.key];
     // unter 3 % und neutrale Werte (Strain) grau
-    const tone = U.changeTone(cur, prev, better);
-    const good = delta == null || tone === 'flat' ? 'muted' : tone;
-    return `<tr><td>${name}</td><td>${fmt(cur)}</td><td class="muted">${prev == null ? '–' : fmt(prev)}</td><td class="${good}">${delta == null ? '' : fmtDelta(delta)}</td></tr>`;
+    const tone = x.delta == null || x.tone === 'flat' ? 'muted' : x.tone;
+    return `<tr><td>${x.label}</td><td>${fmt(x.cur)}</td><td class="muted">${x.prev == null ? '–' : fmt(x.prev)}</td><td class="${tone}">${x.delta == null ? '' : fmtDelta(x.delta)}</td></tr>`;
   };
   const parts = [];
   parts.push(safe(() => `<section class="card"><h2>Wochenbericht</h2>
     <div class="verdict ${w.verdict.tone}">${esc(w.verdict.label)}</div>
     <p style="margin:10px 0">${esc(w.verdict.text)}</p>
+    ${w.monthNote ? `<p class="wk-month">${I.trends}<span>${esc(w.monthNote.text)}</span></p>` : ''}
     <ul class="bullets">${w.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>
     <table class="cmp-table"><tr><th></th><th>7 Tage</th><th>davor</th><th>Δ</th></tr>
-      ${row('Recovery', c.recovery, p.recovery, (v) => `${Math.round(v)} %`, true)}
-      ${row('HRV', c.hrv, p.hrv, (v) => `${Math.round(v)} ms`, true)}
-      ${row('Ruhepuls', c.rhr, p.rhr, (v) => `${de1(v)}`, false)}
-      ${row('Schlaf', c.sleep, p.sleep, (v) => `${E.fmtDur(v)}`, true, (v) => `${v >= 0 ? '+' : ''}${E.fmtDur(v)}`)}
-      ${row('Strain', c.strain, p.strain, (v) => de1(v), null)}
+      ${w.rows.map(row).join('')}
     </table></section>`));
-  parts.push(safe(() => lifeInsightsCard()));
+  parts.push(safe(() => influencesCard(m)));
   parts.push(safe(() => monthCard(m)));
   parts.push(safe(() => calendarCard(m)));
-  parts.push(safe(() => influencesCard(m)));
   parts.push(safe(() => habitsCard(m)));
   parts.push(safe(() => journalListCard(m)));
   const span = m.days.slice(Math.max(0, last - 89));
-  parts.push(safe(() => card('HRV · 3 Monate', `${lines({ series: [{ values: span.map((x) => x.hrv7), color: 'var(--c-hr)', width: 2.5 }], band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) }, labels: span.map((x) => shortDate(x.date)), every: 21, unit: 'ms' })}`)));
+  parts.push(safe(() => card('HRV · 3 Monate', `${lazyChart(() => lines({ series: [{ values: span.map((x) => x.hrv7), color: 'var(--c-hr)', width: 2.5 }], band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) }, labels: span.map((x) => shortDate(x.date)), every: 21, unit: 'ms' }))}`)));
   const weeks = [];
   for (let k = last; k >= 0 && weeks.length < 13; k -= 7) weeks.unshift(m.days.slice(Math.max(0, k - 6), k + 1));
   const wavg = (f) => weeks.map((wk) => {
@@ -3977,8 +4079,8 @@ function viewTrends() {
     return v.length ? E.mean(v) : null;
   });
   const wl = weeks.map((wk) => shortDate(wk[0].date));
-  parts.push(safe(() => card('Wochenschnitt Recovery', bars({ values: wavg((x) => x.recovery).map((v) => ({ v, color: v == null ? 'var(--track)' : scoreColor(v) })), labels: wl, every: 3, max: 100 }))));
-  parts.push(safe(() => card('Wochenschnitt Schlaf', bars({ values: wavg((x) => (x.sleepMin == null ? null : x.sleepMin / 60)).map((v) => ({ v, color: 'var(--c-sleep)' })), labels: wl, every: 3, min: 0, unit: 'Std.' }))));
+  parts.push(safe(() => card('Wochenschnitt Recovery', lazyChart(() => bars({ values: wavg((x) => x.recovery).map((v) => ({ v, color: v == null ? 'var(--track)' : scoreColor(v) })), labels: wl, every: 3, max: 100 }), 130))));
+  parts.push(safe(() => card('Wochenschnitt Schlaf', lazyChart(() => bars({ values: wavg((x) => (x.sleepMin == null ? null : x.sleepMin / 60)).map((v) => ({ v, color: 'var(--c-sleep)' })), labels: wl, every: 3, min: 0, unit: 'Std.', fmt: (v) => E.fmtDur(v * 60) }), 130))));
   return parts.join('');
 }
 
@@ -4168,6 +4270,22 @@ function closeSheet() {
 /** Welches Blatt offen ist: Typ + Datum + Id (+ Nummer/Thema). */
 const sheetKey = (sh) => (sh ? [sh.type, sh.date, sh.id, sh.idx, sh.key, sh.time].map((x) => x ?? '').join('|') : '');
 let sheetShown = '';
+
+/** Detailblätter hinter Recovery: Infekt-Modell, Puls-Alter, Stress, Gesundheits-Check (Erklärung steht direkt drin). */
+function detailSheet(sh) {
+  const m = state.model;
+  if (!m || m.empty) return '';
+  const close = '<button class="btn ghost" data-act="sheet-close" style="margin-top:14px">Schließen</button>';
+  const why = (k) => `<p class="muted small sh-why">${INFO[k][1]}</p>`;
+  const idx = sh.date != null && m.index[sh.date] != null ? m.index[sh.date] : state.sel;
+  if (sh.type === 'ill-model') return `<h3>Dein Infekt-Modell</h3><p class="cardsub">So lernt Puls, wie sich ein Infekt bei dir ankündigt</p>${illModelBody(m) || '<p class="muted">Noch keine Daten.</p>'}${close}`;
+  if (sh.type === 'age') return `<h3>Puls-Alter</h3><p class="cardsub">aus den letzten 30 Tagen</p>${ageBody(m) || '<p class="muted">Noch zu wenig Daten.</p>'}${why('age')}${close}`;
+  if (sh.type === 'stress') {
+    const d = m.days[idx];
+    return `<h3>Stress-Monitor</h3><p class="cardsub">${esc(dayTitle(d.date))}</p>${stressBody(d) || '<p class="muted">Für diesen Tag hat die Uhr keinen Stress gemessen.</p>'}${why('stress')}${close}`;
+  }
+  return `<h3>Gesundheits-Check</h3><p class="cardsub">7 Tage gegen deine eigenen Werte</p>${healthTrendsBody(m, idx) || '<p class="muted">Noch zu wenig Daten.</p>'}${why('health')}${close}`;
+}
 
 /**
  * Blatt zeichnen. Ohne ``force`` nur, wenn ein anderes Blatt dran ist – so löschen Hintergrund-Neuaufbauten
@@ -4437,6 +4555,8 @@ function renderSheet(force = false) {
       <div class="bk-status">${status}</div>
       <p class="muted small">Einspielen: Einstellungen → Komplett-Backup → Einspielen. Was schon auf dem iPhone ist, bleibt – das Backup ergänzt nur, was fehlt.</p>
       <button class="btn ghost" data-act="sheet-close" style="margin-top:8px">Schließen</button>`;
+  } else if (['ill-model', 'age', 'stress', 'health'].includes(sh.type)) {
+    body = detailSheet(sh);
   } else if (sh.type === 'setup-list') {
     body = setupListBody();
   } else if (sh.type === 'layout') {
@@ -4457,6 +4577,7 @@ function renderSheet(force = false) {
   restoreFields(sheetEl, snap);
   if (snap && sh.type === 'pad-log') document.getElementById('pad-est').innerHTML = padEstimate();
   if (sh.type === 'meal') syncFoodFix(); // Text im Korrektur-Feld blieb erhalten → Knopf wieder zeigen
+  if (sh.type === 'age') startOrbs(sheetEl);
   fitAxes(sheetEl);
 }
 
@@ -4731,6 +4852,15 @@ sheetEl.addEventListener('click', async (e) => {
     render();
   }
   if (act === 'breath-start') startBreath();
+  if (act === 'breathe') return openSheet({ type: 'breathe' });
+  // Infekt-Modell im Blatt: nachtragen, Kalender, Methode, Eintrag entfernen
+  if (['ill-add', 'ill-cal', 'ill-method'].includes(act)) return openSheet({ type: act });
+  if (act === 'ill-del') {
+    const own = illLocal();
+    saveIll({ ...own, pos: (own.pos || []).filter((x) => x.s !== t.dataset.date) });
+    refreshModel();
+    return renderSheet(true);
+  }
   if (act === 'pad-log') openSheet({ type: 'pad-log' });
   if (act === 'ics-save' || act === 'ics-remove') {
     const url = act === 'ics-remove' ? '' : String(document.getElementById('ics-url')?.value || '').trim();
@@ -5531,6 +5661,18 @@ app.addEventListener('click', async (e) => {
     case 'ill-add':
       openSheet({ type: 'ill-add' });
       break;
+    case 'ill-model':
+      openSheet({ type: 'ill-model' });
+      break;
+    case 'sheet-age':
+    case 'sheet-stress':
+    case 'sheet-health':
+      openSheet({ type: t.dataset.act.slice(6), date: state.model.days[state.sel]?.date });
+      break;
+    case 'rec-chart':
+      state.recChart = t.dataset.k;
+      render();
+      break;
     case 'ill-method':
       openSheet({ type: 'ill-method' });
       break;
@@ -5751,7 +5893,7 @@ app.addEventListener(
 app.addEventListener(
   'touchmove',
   (e) => {
-    if (!touch || !touch.top || state.view !== 'main' || state.tab === 'coach') return;
+    if (!touch || !touch.top || state.view !== 'main' || state.tab === 'coach' || tipBusy()) return;
     const dy = e.touches[0].clientY - touch.y;
     const dx = Math.abs(e.touches[0].clientX - touch.x);
     if (dy > 0 && dy > dx) {
@@ -5773,11 +5915,12 @@ app.addEventListener(
     ptrEl.style.opacity = '0';
     ptrEl.style.transform = 'translate(-50%, 0)';
     ptrEl.classList.remove('ready');
-    if (t.pull > 90) {
+    if (t.pull > 90 && !tipBusy()) {
       refresh();
       return;
     }
     if (state.view !== 'main' || !DAY_TABS.includes(state.tab)) return;
+    if (tipBusy()) return; // gerade im Diagramm gezogen (Tooltip) – kein Tag-Wechsel
     const dx = e.changedTouches[0].clientX - t.x;
     const dy = e.changedTouches[0].clientY - t.y;
     if (Math.abs(dx) < 70 || Math.abs(dy) > 45) return;
@@ -5788,6 +5931,9 @@ app.addEventListener(
   },
   { passive: true },
 );
+
+// Tooltips in Diagrammen (Tagespuls): Tippen zeigt den Wert, Halten und Ziehen fährt die Kurve ab
+wireTips(app);
 
 // Beim Öffnen und Zurückkehren: Daten nachladen und ggf. frischen Abruf anstoßen
 // ------------------------------------------------------------------ Aufruf aus dem Widget

@@ -235,6 +235,46 @@ test('Morgenwache: startet nur morgens und nur, wenn die Nacht von heute fehlt',
   assert.equal(needsNightWatch(null, at(8)), true);
 });
 
+test('P15 Morgen-Push: auffällige Körperwerte mit Ursache vom Vortag („passt zu Alkohol gestern“)', () => {
+  // normaler Morgen ohne Ausreißer: keine Zeile
+  const plain = structuredClone(model);
+  const li = plain.days.length - 1;
+  const band = E.bodyValues(plain, li).items.find((x) => x.key === 'rhr');
+  plain.days[li].rhr = Math.round(band.mean);
+  plain.days[li].hrv = E.bodyValues(plain, li).items.find((x) => x.key === 'hrv').mean;
+  assert.doesNotMatch(morningReport(plain).body, /auffällig/);
+  // Ruhepuls weit über dem Band, Alkohol am Vorabend (kommt beim Abruf als Störfaktor ins Infekt-Modell)
+  const m = structuredClone(plain);
+  m.days[li].rhr = Math.round(band.hi + 6);
+  m.days[li].ill = { ...(m.days[li].ill || {}), level: 0, confounders: [{ key: 'alkohol', label: 'Alkohol am Abend', text: '' }] };
+  m.days[li - 1].strain = 4;
+  const body = morningReport(m).body;
+  assert.match(body, /^1 Körperwert auffällig \(Ruhepuls\) – passt zu Alkohol gestern\.$/m, body);
+  // steht direkt nach den Körperwerten (HRV/Ruhepuls gegenüber normal)
+  const lines = body.split('\n');
+  assert.equal(lines.findIndex((l) => /auffällig/.test(l)), lines.findIndex((l) => /^HRV \d+ ms/.test(l)) + 1, body);
+  // ohne Ursache nur die Werte
+  m.days[li].ill.confounders = [];
+  assert.match(morningReport(m).body, /^1 Körperwert auffällig \(Ruhepuls\)\.$/m);
+  // mit Infekt-Warnung übernimmt die Warnung (keine doppelte Zeile)
+  m.days[li].ill = { level: 2, signals: [{ key: 'rhr', pts: 2, text: 'Ruhepuls +6 bpm über deinem Normalwert' }], confounders: [] };
+  assert.doesNotMatch(morningReport(m).body, /Körperwert auffällig/);
+});
+
+test('P15 Morgen-Push: Alkohol aus dem Abruf (illness.conf) erreicht die Ursache auch ohne Tagebuch', () => {
+  const s2 = structuredClone(store);
+  const keys = Object.keys(s2.days).sort();
+  const day = keys[keys.length - 1];
+  const prev = keys[keys.length - 2];
+  s2.illness = { pos: [], neg: [], conf: { [prev]: { a: 2 } } };
+  const m = E.analyze(s2, {});
+  const li = m.days.length - 1;
+  assert.ok(m.days[li].ill.confounders.some((c) => c.key === 'alkohol'));
+  const causes = E.nightCauses(m, li);
+  assert.ok(causes.some((c) => c.key === 'alkohol'));
+  assert.equal(m.days[li].date, day);
+});
+
 test('Morgens mit Infekt-Zeichen: Warnung statt Trainingsplan', () => {
   const last = model.days[model.days.length - 1];
   const ill = { level: 2, score: 4, raw: 4, signals: [{ key: 'rhr', pts: 2, text: 'Ruhepuls +5 bpm über deinem Normalwert' }, { key: 'resp', pts: 2, text: 'Atemfrequenz +1,1 Atemzüge/Min. über normal' }] };

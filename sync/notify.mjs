@@ -314,6 +314,9 @@ export function morningReport(model, i = model.days.length - 1) {
   const ss = sleepScoreLine(d);
   if (ss) lines.push(ss);
   if (body) lines.push(body);
+  // Auffällige Körperwerte mit wahrscheinlicher Ursache vom Vortag (Alkohol/Reisen aus dem Abruf, harter Tag aus dem Strain)
+  const bodyNote = ill < 2 && !d.alarm ? E.bodyLine(E.bodyValues(model, i)) : '';
+  if (bodyNote) lines.push(bodyNote);
   let title;
   if (ill >= 2) {
     const sig = (d.ill.signals || []).filter((x) => ['rhr', 'hrv', 'resp', 'temp', 'spo2'].includes(x.key)).slice(0, 2).map((x) => x.text).join(', ');

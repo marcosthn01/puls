@@ -4,6 +4,7 @@
 
 import * as Infekt from './infekt.js';
 import * as Sp from './sport.js';
+import { changeTone } from './ui.js';
 
 export const HR_BIN_START = 30;
 export const HR_BIN_WIDTH = 5;
@@ -1584,41 +1585,153 @@ export function weeklySummary(model, i) {
 
 // ---------------------------------------------------------------- Körper-Check (Vitalwerte)
 
+/** Körperwerte der Nacht: Messwert, Normalbereich (k × Streuung um den Schnitt der 30 Nächte davor), schlechte Richtung. */
+const VITALS = [
+  { key: 'hrv', label: 'HRV', unit: 'ms', get: (x) => x.hrv, k: 1.5, minSd: 3, badLow: true },
+  { key: 'rhr', label: 'Ruhepuls', unit: 'bpm', get: (x) => x.rhr, k: 1.5, minSd: 2, badHigh: true },
+  { key: 'resp', label: 'Atemfrequenz', unit: '/Min.', get: (x) => x.resp, k: 2, minSd: 0.4, badHigh: true, digits: 1 },
+  { key: 'spo2', label: 'Blutsauerstoff', unit: '%', get: (x) => x.sleep?.spo2, k: 2, minSd: 1, badLow: true },
+  // Hauttemperatur kommt schon als Abweichung von deinem Normal (± 0,5 °C ist normal)
+  { key: 'temp', label: 'Hauttemperatur', unit: '°C', get: (x) => x.skinTemp, fixed: [-0.5, 0.5], badHigh: true, digits: 1, delta: true },
+];
+
+/** Normalbereich eines Werts für Nacht ``i`` (null = lernt noch, unter 5 Nächten). */
+function vitalBand(days, i, v) {
+  if (v.fixed) return { lo: v.fixed[0], hi: v.fixed[1], mean: (v.fixed[0] + v.fixed[1]) / 2 };
+  const values = [];
+  for (let k = Math.max(0, i - 30); k < i; k++) {
+    const x = v.get(days[k]);
+    if (isNum(x)) values.push(x);
+  }
+  if (values.length < 5) return null;
+  const m = mean(values);
+  const s = Math.max(v.minSd, sd(values));
+  return { lo: m - v.k * s, hi: m + v.k * s, mean: m };
+}
+
+const vitalStatus = (value, band, v) => {
+  if (!band) return { status: 'na', bad: false };
+  const status = value > band.hi ? 'high' : value < band.lo ? 'low' : 'ok';
+  return { status, bad: (status === 'high' && !!v.badHigh) || (status === 'low' && !!v.badLow) };
+};
+
 export function vitals(model, i) {
   const d = model.days[i];
-  const days = model.days;
-  const hist = (f) => {
-    const out = [];
-    for (let k = Math.max(0, i - 30); k < i; k++) {
-      const v = f(days[k]);
-      if (isNum(v)) out.push(v);
-    }
-    return out;
-  };
   const items = [];
-  const add = (key, label, unit, value, values, { k, minSd, badHigh = false, badLow = false, digits = 0 }) => {
-    if (value == null) return;
-    if (values.length < 5) {
-      items.push({ key, label, unit, value, digits, status: 'na' });
-      return;
-    }
-    const m = mean(values);
-    const s = Math.max(minSd, sd(values));
-    const lo = m - k * s;
-    const hi = m + k * s;
-    const status = value > hi ? 'high' : value < lo ? 'low' : 'ok';
-    items.push({ key, label, unit, value, digits, lo, hi, mean: m, status, bad: (status === 'high' && badHigh) || (status === 'low' && badLow) });
-  };
-  add('hrv', 'HRV', 'ms', d.hrv, hist((x) => x.hrv), { k: 1.5, minSd: 3, badLow: true });
-  add('rhr', 'Ruhepuls', 'bpm', d.rhr, hist((x) => x.rhr), { k: 1.5, minSd: 2, badHigh: true });
-  add('resp', 'Atemfrequenz', '/Min.', d.resp, hist((x) => x.resp), { k: 2, minSd: 0.4, badHigh: true, digits: 1 });
-  add('spo2', 'Blutsauerstoff', '%', d.sleep?.spo2 ?? null, hist((x) => x.sleep?.spo2), { k: 2, minSd: 1, badLow: true });
-  if (d.skinTemp != null) {
-    const status = d.skinTemp > 0.5 ? 'high' : d.skinTemp < -0.5 ? 'low' : 'ok';
-    items.push({ key: 'temp', label: 'Hauttemperatur', unit: '°C', value: d.skinTemp, digits: 1, lo: -0.5, hi: 0.5, mean: 0, status, bad: status === 'high', delta: true });
+  for (const v of VITALS) {
+    const value = v.get(d);
+    if (!isNum(value)) continue;
+    const band = vitalBand(model.days, i, v);
+    const base = { key: v.key, label: v.label, unit: v.unit, value, digits: v.digits || 0, ...(v.delta ? { delta: true } : {}) };
+    items.push(band ? { ...base, ...band, ...vitalStatus(value, band, v) } : { ...base, status: 'na' });
   }
   const measured = items.filter((x) => x.status !== 'na');
   return { items, outside: items.filter((x) => x.bad).length, measured: measured.length };
+}
+
+// ---------------------------------------------------------------- Körperwerte: 7 Nächte und mögliche Ursachen
+
+/**
+ * Was am Vortag eine Nacht verschieben kann und bei welchem Wert (Richtung). Alkohol, harter Tag und fremdes
+ * Bett wie im Infekt-Modell (Infekt.CONFOUNDERS: welche Signale sie verschieben), dazu Sauna und spätes Essen.
+ * ``dat``: so steht es im Satz „passt zu … gestern“.
+ */
+const DIR = Object.fromEntries(Infekt.FEATURES.map((f) => [f.key, f.dir > 0 ? 'high' : 'low']));
+const confHits = (key) => Object.fromEntries(Object.keys(Infekt.CONFOUNDERS.find((c) => c.key === key)?.prior || {}).map((k) => [k, DIR[k]]));
+export const NIGHT_CAUSES = [
+  { key: 'alkohol', label: 'Alkohol', dat: 'Alkohol', hits: confHits('alkohol') },
+  { key: 'hart', label: 'Harter Tag', dat: 'hartem Training', hits: confHits('hart') },
+  { key: 'unterwegs', label: 'Unterwegs', dat: 'fremdem Bett', hits: confHits('unterwegs') },
+  { key: 'sauna', label: 'Sauna', dat: 'Sauna', hits: { rhr: 'high', temp: 'high' } },
+  { key: 'spaetessen', label: 'Spät gegessen', dat: 'spätem Essen', hits: { rhr: 'high', hrv: 'low' } },
+];
+const HARD_STRAIN = 14; // ab hier ein harter Tag (wie überall in Puls)
+
+/**
+ * Einträge des Vortags von Nacht ``k`` (Morgen-Check/Lifestyle, wenn ``journal`` da ist; sonst nur, was das
+ * Infekt-Modell kennt: Alkohol und Reisen aus dem Abruf, harter Tag aus dem Strain).
+ */
+export function nightCauses(model, k, journal = null) {
+  const d = model.days[k];
+  if (!d) return [];
+  const prevDate = addDays(d.date, -1);
+  const e = journal?.[prevDate] || {};
+  const conf = new Set((d.ill?.confounders || []).map((c) => c.key));
+  const logged = (id) => !!e[id] || (e._t?.[id] || []).length > 0;
+  const prev = model.days[k - 1]?.date === prevDate ? model.days[k - 1] : null;
+  const out = [];
+  for (const c of NIGHT_CAUSES) {
+    let on = conf.has(c.key) || logged(c.key);
+    let label = c.label;
+    let dat = c.dat;
+    if (c.key === 'alkohol' && on) {
+      const n = (e._t?.alkohol || []).length;
+      if (n >= 2) {
+        label = `${n} Gläser Alkohol`;
+        dat = `${n} Gläsern Alkohol`;
+      }
+    }
+    if (c.key === 'hart' && !on && isNum(prev?.strain) && prev.strain >= HARD_STRAIN) on = true;
+    if (c.key === 'hart' && on && isNum(prev?.strain)) label = `Harter Tag (Strain ${de(prev.strain)})`;
+    if (on) out.push({ key: c.key, label, dat, hits: c.hits });
+  }
+  return out;
+}
+
+/**
+ * Körperwerte wie Apple Vitals: je Wert die letzten ``n`` Nächte im eigenen Normalbereich (dem Band von Nacht
+ * ``i``, wie im Körper-Check) – und bei schlechten Ausreißern die Einträge des Vortags, die dazu passen.
+ * ``today``: was in Nacht ``i`` auffällig ist und wozu es passt.
+ */
+export function bodyValues(model, i = model.days.length - 1, { journal = null, n = 7 } = {}) {
+  const days = model.days;
+  const d = days[i];
+  const from = Math.max(0, i - n + 1);
+  const causeMemo = new Map();
+  const causesOf = (k) => {
+    if (!causeMemo.has(k)) causeMemo.set(k, nightCauses(model, k, journal));
+    return causeMemo.get(k);
+  };
+  const items = [];
+  for (const v of VITALS) {
+    const nights = [];
+    for (let k = from; k <= i; k++) nights.push({ i: k, date: days[k].date, value: isNum(v.get(days[k])) ? v.get(days[k]) : null });
+    if (!nights.some((x) => x.value != null)) continue;
+    const band = vitalBand(days, i, v);
+    for (const x of nights) {
+      Object.assign(x, x.value == null ? { status: 'none', bad: false } : vitalStatus(x.value, band, v));
+      x.causes = x.bad ? causesOf(x.i).filter((c) => c.hits[v.key] === x.status) : [];
+    }
+    const value = isNum(v.get(d)) ? v.get(d) : null;
+    const now = nights[nights.length - 1];
+    items.push({ key: v.key, label: v.label, unit: v.unit, digits: v.digits || 0, delta: !!v.delta, value, ...(band || {}), status: value == null ? 'none' : now.status, bad: now.bad, nights, outliers: nights.filter((x) => x.bad).length });
+  }
+  const bad = items.filter((x) => x.bad);
+  const causes = [];
+  for (const x of bad) for (const c of x.nights[x.nights.length - 1].causes) if (!causes.some((y) => y.key === c.key)) causes.push(c);
+  return {
+    items,
+    outside: bad.length,
+    measured: items.filter((x) => x.status !== 'na' && x.status !== 'none').length,
+    today: { date: d.date, bad: bad.map((x) => x.label), causes },
+  };
+}
+
+const joinDe = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} und ${xs[xs.length - 1]}` : xs[0] || '');
+
+/** „passt zu Alkohol gestern“ (bzw. „am Vortag“ für ältere Nächte). Leer ohne Ursache. */
+export function causeText(causes, { today = true } = {}) {
+  if (!causes?.length) return '';
+  return `passt zu ${joinDe(causes.map((c) => c.dat))} ${today ? 'gestern' : 'am Vortag'}`;
+}
+
+/** Ein Satz für Push und Coach: „2 Körperwerte auffällig (HRV, Ruhepuls) – passt zu Alkohol gestern.“ Leer, wenn alles normal ist. */
+export function bodyLine(bv) {
+  const t = bv?.today;
+  if (!t?.bad.length) return '';
+  const n = t.bad.length;
+  const cause = causeText(t.causes);
+  return `${n} ${n === 1 ? 'Körperwert' : 'Körperwerte'} auffällig (${t.bad.join(', ')})${cause ? ` – ${cause}` : ''}.`;
 }
 
 // ---------------------------------------------------------------- Statistiken vs. 30 Tage
@@ -1723,12 +1836,30 @@ export function journalTrends(journal, questions, endDate, days = 30) {
 
 // ---------------------------------------------------------------- Wochenbericht
 
+/** Kernwerte des Wochenberichts: dieselben Zeilen wie die Tabelle in der App (besser = höher, außer Ruhepuls). */
+export const WEEK_ROWS = [
+  { key: 'recovery', label: 'Recovery', better: true, core: true },
+  { key: 'hrv', label: 'HRV', better: true, core: true },
+  { key: 'rhr', label: 'Ruhepuls', better: false, core: true },
+  { key: 'sleep', label: 'Schlaf', better: true, core: true },
+  { key: 'strain', label: 'Strain', better: null, core: false },
+];
+
 export function weeklyAssessment(model, i) {
   const w = weeklySummary(model, i);
   const c = w.current;
   const p = w.previous;
   const d = model.days[i];
   const r = d.load?.ratio ?? null;
+  // Ein Urteil aus denselben Deltas wie die Tabelle: Farbe je Zeile wie in der App (unter 3 % grau)
+  const rows = WEEK_ROWS.map((x) => {
+    const cur = isNum(c[x.key]) ? c[x.key] : null;
+    const prev = isNum(p[x.key]) ? p[x.key] : null;
+    return { ...x, cur, prev, delta: cur != null && prev != null ? cur - prev : null, tone: changeTone(cur, prev, x.better) };
+  });
+  const reds = rows.filter((x) => x.core && x.tone === 'down');
+  const greens = rows.filter((x) => x.core && x.tone === 'up');
+  const redText = joinDe(reds.map((x) => x.label));
   let verdict;
   if (c.recovery == null) {
     verdict = { label: 'Zu wenig Daten', tone: 'info', text: 'Für eine Bewertung braucht es mindestens ein paar Nächte mit Recovery.' };
@@ -1736,12 +1867,14 @@ export function weeklyAssessment(model, i) {
     verdict = { label: 'Überlastet', tone: 'bad', text: 'Deine Belastung steigt, während deine Recovery sinkt. Plane 2–3 lockere Tage und mehr Schlaf ein, bevor du wieder steigerst.' };
   } else if (c.recovery < 45) {
     verdict = { label: 'Erholung nötig', tone: 'warn', text: 'Deine Recovery lag im Schnitt unter 45 %. Am schnellsten hilft mehr und regelmäßigerer Schlaf, dazu weniger Intensität.' };
+  } else if (reds.length >= 2) {
+    verdict = { label: 'Schwächere Woche', tone: 'warn', text: `${redText} ${reds.length === 4 ? 'waren alle' : 'waren'} schlechter als in der Vorwoche. Mehr Schlaf und 1–2 lockere Tage bringen dich zurück.` };
   } else if (r != null && r < 0.8) {
     verdict = { label: 'Erholungswoche', tone: 'info', text: 'Du hast weniger trainiert als üblich. Wenn du dich fit fühlst, kannst du nächste Woche wieder steigern.' };
-  } else if (c.recovery >= 60 && (r == null || r <= 1.3)) {
+  } else if (c.recovery >= 60 && (r == null || r <= 1.3) && !reds.length) {
     verdict = { label: 'Optimal', tone: 'good', text: 'Belastung und Erholung sind im Gleichgewicht – so baust du Fitness auf, ohne dich zu überlasten.' };
   } else {
-    verdict = { label: 'Ausgewogen', tone: 'info', text: 'Solide Woche. Mit etwas mehr Schlaf ist mehr Recovery drin.' };
+    verdict = { label: 'Ausgewogen', tone: 'info', text: reds.length ? `Solide Woche – nur ${redText} war schlechter als in der Vorwoche.` : greens.length >= 2 ? 'Solide Woche – mehrere Werte besser als in der Vorwoche.' : 'Solide Woche. Mit etwas mehr Schlaf ist mehr Recovery drin.' };
   }
   const bullets = [];
   const span = model.days.slice(Math.max(0, i - 6), i + 1);
@@ -1765,7 +1898,7 @@ export function weeklyAssessment(model, i) {
     const trained = span.filter((x) => x.acts.length).length;
     bullets.push(`${trained} Trainingstag${trained === 1 ? '' : 'e'}, Ø Strain ${de(c.strain)}${p.strain != null ? ` (Vorwoche ${de(p.strain)})` : ''}.`);
   }
-  return { ...w, verdict, bullets };
+  return { ...w, verdict, bullets, rows, reds: reds.length, monthNote: weekMonthNote(model, i, verdict, rows) };
 }
 
 // ---------------------------------------------------------------- Puls-Alter (wie Whoops Healthspan)
@@ -1878,6 +2011,35 @@ export function monthlyAssessment(model, i = model.days.length - 1) {
   const best = withRec.reduce((a, b) => (b.recovery > a.recovery ? b : a), withRec[0]);
   const hard = cur.filter((d) => d.strain != null).reduce((a, b) => (!a || b.strain > a.strain ? b : a), null);
   return { current: c, previous: p, verdict, best: best ? { date: best.date, recovery: best.recovery } : null, hardest: hard ? { date: hard.date, strain: hard.strain } : null };
+}
+
+/**
+ * Laufen Woche und Monat auseinander? Dann sagt es Puls ausdrücklich (z. B. schwache Woche im Aufwärtstrend).
+ * Gegenläufig: Urteil der Woche gut/schlecht gegen Monats-Trend – oder Recovery-Deltas mit je ≥ 3 Punkten in
+ * entgegengesetzter Richtung. Ohne Vormonat kein Satz.
+ */
+export function weekMonthNote(model, i, verdict, rows) {
+  const mon = monthlyAssessment(model, i);
+  if (!mon || mon.previous.recovery == null || mon.current.recovery == null) return null;
+  // Vormonat erst mit genug Nächten (sonst vergleicht ein einzelner Tag mit 30)
+  const prevNights = model.days.slice(Math.max(0, i - 59), Math.max(0, i - 29)).filter((d) => isNum(d.recovery)).length;
+  if (prevNights < 14) return null;
+  const wRec = rows.find((x) => x.key === 'recovery')?.delta;
+  const mRec = mon.current.recovery - mon.previous.recovery;
+  const weekBad = ['bad', 'warn'].includes(verdict.tone);
+  const weekGood = verdict.tone === 'good';
+  const monthUp = mon.verdict.label === 'Aufwärtstrend';
+  const monthDown = mon.verdict.label === 'Abwärtstrend';
+  const opposite = isNum(wRec) && Math.abs(wRec) >= 3 && Math.abs(mRec) >= 3 && Math.sign(wRec) !== Math.sign(mRec);
+  if (!(weekBad && monthUp) && !(weekGood && monthDown) && !opposite) return null;
+  // schwache Woche im besseren Monat = Ausrutscher; gute Woche im schwächeren Monat = noch keine Wende
+  const weekDown = opposite ? wRec < 0 : weekBad;
+  const pts = (v) => `${Math.abs(Math.round(v))} ${Math.abs(Math.round(v)) === 1 ? 'Punkt' : 'Punkte'}`;
+  // gegenläufige Recovery: mit Zahlen; sonst die beiden Urteile
+  const wk = opposite ? `Diese Woche liegt deine Recovery ${pts(wRec)} ${wRec < 0 ? 'unter' : 'über'} der Vorwoche` : `Die Woche ist „${verdict.label}“`;
+  const mo = opposite ? `über 30 Tage aber ${pts(mRec)} ${mRec < 0 ? 'unter' : 'über'} dem Vormonat` : `der Monat zeigt aber „${mon.verdict.label}“`;
+  const tail = weekDown ? 'eher ein Ausrutscher als ein Trend.' : weekBad ? 'achte auf die nächsten Tage.' : `eine ${weekGood ? 'gute' : 'bessere'} Woche dreht den Trend noch nicht.`;
+  return { text: `Woche und Monat laufen auseinander: ${wk}, ${mo} – ${tail}`, week: verdict.label, month: mon.verdict.label };
 }
 
 /** Tagesrückblick (abends): Belastung gegen Ziel, Bewegung, Stress und was heute Nacht wichtig ist. ``now`` wie bei bedtimeStatus. */
@@ -2218,6 +2380,8 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
   if (ch.ready) L(`Chronotyp: ${ch.label} (Schlafmitte an freien Tagen ${fmtClock(ch.msfSc)}, korrigiert um Nachholschlaf; an Arbeitstagen ${fmtClock(ch.msw)}), sozialer Jetlag ${fmtDur(ch.jetlag)} Std.${ch.jetlag >= 60 ? ' – ab 1 Std. ein Hinweis.' : ''}`);
   const v = vitals(model, i);
   L(`Körper-Check: ${v.items.map((x) => `${x.label} ${x.digits ? fmtN(x.value, 1) : fmtN(x.value)} ${x.unit} (${x.status})`).join(', ')}.`);
+  const bl = bodyLine(bodyValues(model, i, { journal }));
+  if (bl) L(`Körperwerte: ${bl}`);
   if (d.load) L(`Trainingslast: akut/chronisch ${d.load.ratio.toFixed(2)} (optimal 0,8–1,3).`);
   if (d.hrv7) L(`HRV-Trend: 7-Tage-Schnitt ${fmtN(d.hrv7)} ms${d.hrvNormal ? `, Normalbereich ${fmtN(d.hrvNormal[0])}–${fmtN(d.hrvNormal[1])} ms (${d.hrvTrend})` : ''}.`);
   const ins = buildInsights(model, i, journal);
@@ -2244,7 +2408,7 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
   L();
 
   const w = weeklyAssessment(model, model.days.length - 1);
-  L(`## Woche: ${w.verdict.label}. ${w.bullets.join(' ')}`);
+  L(`## Woche: ${w.verdict.label}. ${w.bullets.join(' ')}${w.monthNote ? ` ${w.monthNote.text}` : ''}`);
   const ha = healthAge(model, model.days.length - 1);
   if (ha) L(`Puls-Alter ${fmtN(ha.pulsAge, 1)} (echtes Alter ${ha.age}): ${ha.items.map((x) => `${x.label} ${x.value} ${signed(x.years, 1)} Jahre`).join(', ')}.`);
   const pace = paceOfAging(model);

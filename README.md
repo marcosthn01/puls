@@ -105,7 +105,8 @@ und so auswertet wie Whoop:
   die Morgenwache darauf und holt sie, sobald sie bei Garmin ist – auch bei geschlossener App.
 - **Benachrichtigungen** (jede einzeln abschaltbar, je höchstens einmal am Tag):
   - **Morgenbericht**, sobald die Nacht da ist (ab 4 Uhr): Recovery, Schlaf mit Schlaf-Score, HRV und Ruhepuls gegenüber
-    deinem Normalbereich, Training für heute, Schlafenszeit (bei Infekt-Zeichen als Frühwarnung).
+    deinem Normalbereich, auffällige Körperwerte mit möglicher Ursache („passt zu Alkohol gestern“), Training
+    für heute, Schlafenszeit (bei Infekt-Zeichen als Frühwarnung).
     Kommt die Nacht erst nach 11 Uhr an, gibt es eine Kurzfassung – meist in der Mittags-Nachricht
   - mittags: „Erst 1.200 Schritte – sonst bist du um diese Zeit bei etwa 2.600“ (gegen den Median
     gleicher Wochentage der letzten 6 Wochen, erst unter 60 %) oder „Stress seit einer Stunde erhöht“
@@ -122,8 +123,11 @@ und so auswertet wie Whoop:
     Fenster sie nach (frisch gerechnet, nie veraltet). Ist mehreres auf einmal fällig, kommt **eine**
     Nachricht. Hast du Puls gerade offen, wird nur still abgehakt; Code-Änderungen schicken nichts.
 - **Morgen-Check** (wie das Whoop-Journal) mit gemessenem Effekt, z. B. „Alkohol: −14 % Recovery“.
-- **Körper-Check** (HRV, Ruhepuls, Atmung, SpO₂), **Stress** (Uhr-Messung aus der HRV) im Tagesverlauf,
-  **Puls-Alter** (wie Whoops Healthspan), **Trainingslast**, **Wochenbericht** und **Kalender**.
+- **Körperwerte** (HRV, Ruhepuls, Atmung, SpO₂, Hauttemperatur): je Wert die letzten 7 Nächte in deinem
+  eigenen Normalbereich; bei Ausreißern nennt Puls, was am Vortag dazu passt (Alkohol, Sauna, spätes Essen,
+  Reisen, harter Trainingstag). **Stress** (Uhr-Messung aus der HRV) im Tagesverlauf, **Puls-Alter** (wie
+  Whoops Healthspan), **Trainingslast**, **Wochenbericht** (Urteil aus denselben Werten wie die Tabelle) und
+  **Kalender**.
 - Einfache Bedienung: kurze Einführung beim ersten Start, (i)-Knöpfe erklären jeden Wert.
 
 Die Berechnungen stehen in der App unter **Einstellungen → So rechnet Puls** und im Code in

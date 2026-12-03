@@ -25,7 +25,7 @@ export const FOLDABLE = ['week', 'goals', 'pad'];
 export const METRICS = [
   ['hrv', 'HRV'],
   ['rhr', 'Ruhepuls'],
-  ['body', 'Körper-Check'],
+  ['body', 'Körperwerte'],
   ['steps', 'Schritte'],
   ['stress', 'Stress'],
   ['sleep', 'Schlafdauer'],

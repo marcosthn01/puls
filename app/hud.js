@@ -424,11 +424,17 @@ function watchCharts(scope) {
   chartIO = null;
   if (typeof IntersectionObserver !== 'function') return;
   const charts = scope.querySelectorAll('svg.chart');
-  if (!charts.length) return;
+  // auch ohne Diagramm anlegen: beim Einscrollen gezeichnete kommen über watchNewCharts dazu
   chartIO = new IntersectionObserver((entries) => {
     for (const en of entries) en.target.classList.toggle('vis', en.isIntersecting);
   });
   charts.forEach((el) => chartIO.observe(el));
+}
+
+/** Später gezeichnete Diagramme (beim Einscrollen) beim selben Beobachter anmelden. */
+export function watchNewCharts(scope) {
+  if (!chartIO || !scope) return;
+  scope.querySelectorAll('svg.chart').forEach((el) => chartIO.observe(el));
 }
 
 /** Nach jedem Neuaufbau der Seite aufrufen. */

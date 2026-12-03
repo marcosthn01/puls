@@ -618,16 +618,67 @@ function hexRgb(hex) {
   return Number.isFinite(n) ? `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}` : '30,224,142';
 }
 
-export function bars({ values, labels = [], height = 130, max = null, min = 0, refs = [], every = 1, unit = '', line = null }) {
-  const top = unit ? 16 : 10;
+// ------------------------------------------------------------------ Achsen: Gitterlinien mit Werten, Wert am letzten Punkt
+
+/** 2–3 runde Gitterwerte zwischen ``lo`` und ``hi`` (Raster 1-2-4-5, ab 10 auch 25). */
+export function niceTicks(lo, hi) {
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) return [];
+  const range = hi - lo;
+  const base = 10 ** Math.floor(Math.log10(range / 10));
+  for (const mag of [base, base * 10, base * 100]) {
+    for (const k of [1, 2, 2.5, 4, 5]) {
+      if (k === 2.5 && mag < 10) continue;
+      const step = k * mag;
+      const out = [];
+      // nicht direkt an den Rand (die Schrift läge sonst auf der Achse oder über dem Diagramm)
+      for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) if (v > lo + range * 0.04 && v < hi - range * 0.02) out.push(Math.round(v * 1000) / 1000);
+      if (out.length >= 2 && out.length <= 3) return out;
+    }
+  }
+  return [lo + range / 3, lo + (2 * range) / 3].map((v) => Math.round(v));
+}
+
+const deNum = (v) => {
+  if (!Number.isFinite(v)) return '';
+  const r = Math.abs(v) >= 10 || Number.isInteger(v) ? Math.round(v) : Math.round(v * 10) / 10;
+  return String(r).replace('.', ',');
+};
+
+/** Gestrichelte Gitterlinien mit Wert links darüber; die Einheit steht nur an der obersten.
+ *  ``lines`` kommt unter die Daten, ``labels`` darüber (mit Rand in Kartenfarbe, damit Säulen sie nicht verdecken). */
+function gridLines(ticks, y, unit, fmt = deNum, x0 = 0) {
+  const top = Math.max(...ticks);
+  return {
+    lines: ticks.map((v) => `<line class="gl" x1="${x0}" x2="${W}" y1="${f1(y(v))}" y2="${f1(y(v))}" stroke="var(--grid)" stroke-dasharray="2 4"/>`).join(''),
+    labels: ticks.map((v) => `<text x="${x0 + 2}" y="${f1(y(v) - 3)}" class="axis gv" text-anchor="start">${esc(fmt(v))}${unit && v === top ? ` ${esc(unit)}` : ''}</text>`).join(''),
+  };
+}
+
+/** Wert am letzten Punkt einer Linie: kleiner Punkt und die Zahl rechts daneben. */
+function endLabel(px, py, text, color) {
+  if (!text) return '';
+  return `<circle class="endpt" cx="${f1(px)}" cy="${f1(py)}" r="3.2" fill="${color}" stroke="var(--card)" stroke-width="1.5"/><text class="endval" x="${f1(px + 6)}" y="${f1(py + 4)}" text-anchor="start">${esc(text)}</text>`;
+}
+
+/** Säulen. values: [{v, color, opacity}], refs: [{v, color, dash, label}], line: Linie darüber (z. B. 7-Tage-Schnitt).
+ *  Gitterlinien mit Werten (bei refs ohne Beschriftung: deren Wert) und der letzte Wert über der letzten Säule.
+ *  Die Werte stehen links in einem eigenen Rand, damit keine Säule sie verdeckt; die Einheit steht oben links. */
+export function bars({ values, labels = [], height = 130, max = null, min = 0, refs = [], every = 1, unit = '', line = null, fmt = null, last = true }) {
+  const top = unit ? 16 : 14;
   const bottom = height - 18;
   const n = values.length || 1;
   const nums = values.map((x) => x.v).filter((v) => v != null);
   const hi = max ?? Math.max(1, ...nums, ...refs.map((r) => r.v), ...(line || []).filter((v) => v != null)) * 1.12;
-  const step = W / n;
-  const bw = Math.max(2, step * 0.62);
+  const show = fmt || ((v) => (hi > 25 ? String(Math.round(v)) : deNum(Math.round(v * 10) / 10)));
   const y = (v) => bottom - ((Math.max(min, v) - min) / (hi - min || 1)) * (bottom - top);
-  const x = (i) => step * i + step / 2;
+  // Bezugslinien (z. B. Recovery 34/67) sind zugleich das Gitter – ohne eigene Beschriftung mit ihrem Wert
+  const ticks = refs.length ? [] : niceTicks(min, hi);
+  const left = [...ticks.map(show), ...refs.filter((r) => !r.label).map((r) => show(r.v))];
+  // Rand links nach der längsten Zahl (ca. 6 Einheiten je Zeichen)
+  const gut = left.length ? Math.min(40, 6 + Math.max(...left.map((t) => String(t).length)) * 6) : 0;
+  const step = (W - gut) / n;
+  const bw = Math.max(2, step * 0.62);
+  const x = (i) => gut + step * i + step / 2;
   const rects = values
     .map((b, i) =>
       b.v == null
@@ -635,25 +686,33 @@ export function bars({ values, labels = [], height = 130, max = null, min = 0, r
         : `<rect class="bar" style="--i:${i}" x="${f1(x(i) - bw / 2)}" y="${f1(y(b.v))}" width="${f1(bw)}" height="${f1(Math.max(1.5, bottom - y(b.v)))}" rx="${f1(Math.min(3, bw / 2))}" fill="${b.color}"${b.opacity != null ? ` fill-opacity="${b.opacity}"` : ''}/>`,
     )
     .join('');
-  const refLines = refs
-    .map(
-      (r) => `<line x1="0" x2="${W}" y1="${f1(y(r.v))}" y2="${f1(y(r.v))}" stroke="${r.color}" stroke-width="1" ${r.dash ? 'stroke-dasharray="4 4"' : ''}/>
-      ${r.label ? `<text x="${W - 2}" y="${f1(y(r.v) - 4)}" text-anchor="end" class="axis" fill="${r.color}">${esc(r.label)}</text>` : ''}`,
-    )
+  const refLines = refs.map((r) => `<line x1="0" x2="${W}" y1="${f1(y(r.v))}" y2="${f1(y(r.v))}" stroke="${r.color}" stroke-width="1" ${r.dash ? 'stroke-dasharray="4 4"' : ''}/>`).join('');
+  const refLabels = refs
+    .map((r) => `<text x="${r.label ? W - 2 : 2}" y="${f1(y(r.v) - 3)}" text-anchor="${r.label ? 'end' : 'start'}" class="axis gv"${r.label ? ` fill="${r.color}"` : ''}>${esc(r.label || show(r.v))}</text>`)
     .join('');
+  const grid = ticks.length ? gridLines(ticks, y, '', show) : { lines: '', labels: '' };
   let path = '';
   if (line) {
     const pts = line.map((v, i) => (v == null ? null : `${f1(x(i))},${f1(y(v))}`));
     path = `<polyline class="draw" pathLength="1" points="${pts.filter(Boolean).join(' ')}" fill="none" stroke="var(--text)" stroke-opacity=".8" stroke-width="1.6" stroke-linejoin="round"/>`;
   }
+  // Wert der letzten Säule (heute bzw. die neueste Woche)
+  let lastVal = '';
+  const li = last ? values.map((b) => b.v).findLastIndex((v) => v != null) : -1;
+  if (li >= 0) {
+    const lx = x(li);
+    const anchor = lx > W - 12 ? 'end' : 'middle';
+    lastVal = `<text class="endval" x="${f1(anchor === 'end' ? W : lx)}" y="${f1(Math.max(10, y(values[li].v) - 4))}" text-anchor="${anchor}">${esc(show(values[li].v))}</text>`;
+  }
   return `<svg class="chart" viewBox="0 0 ${W} ${height}" preserveAspectRatio="xMidYMid meet" role="img">
-    ${refLines}${rects}${path}${axisLabels(labels, x, height - 4, every)}
+    ${grid.lines}${refLines}${rects}${path}${grid.labels}${refLabels}${lastVal}${axisLabels(labels, x, height - 4, every)}
     ${unit ? `<text x="2" y="9" class="axis" text-anchor="start">${esc(unit)}</text>` : ''}
   </svg>`;
 }
 
-/** Linien mit optionalem Normalbereich (band: {lo: [], hi: []}). */
-export function lines({ series, labels = [], height = 140, band = null, every = 1, unit = '', minPad = 0.08, dots = false, fixed = null }) {
+/** Linien mit optionalem Normalbereich (band: {lo: [], hi: []}). Gitterlinien mit Werten, Wert am letzten Punkt
+ *  der Hauptlinie (``endIdx`` wählt eine andere Serie, ``fmt`` formatiert ihn, ``end: false`` schaltet ihn ab). */
+export function lines({ series, labels = [], height = 140, band = null, every = 1, unit = '', minPad = 0.08, dots = false, fixed = null, end = true, endIdx = null, fmt = null }) {
   const top = 10;
   const bottom = height - 18;
   const all = series.flatMap((s) => s.values).concat(band ? [...band.lo, ...band.hi] : []).filter((v) => v != null);
@@ -664,7 +723,8 @@ export function lines({ series, labels = [], height = 140, band = null, every = 
   lo -= pad;
   hi += pad;
   const n = Math.max(...series.map((s) => s.values.length), 1);
-  const x = (i) => (n === 1 ? W / 2 : 6 + (i / (n - 1)) * (W - 12));
+  const right = end ? 30 : 6; // Platz für den Wert am letzten Punkt
+  const x = (i) => (n === 1 ? W / 2 : 6 + (i / (n - 1)) * (W - 6 - right));
   const y = (v) => bottom - ((v - lo) / (hi - lo)) * (bottom - top);
   const pathOf = (vals) => {
     let d = '';
@@ -706,11 +766,16 @@ export function lines({ series, labels = [], height = 140, band = null, every = 
       ${dots || s.dots ? s.values.map((v, i) => (v == null ? '' : `<circle cx="${f1(x(i))}" cy="${f1(y(v))}" r="2.2" fill="${s.color}"/>`)).join('') : ''}`,
     )
     .join('');
-  const ticks = [lo + pad, hi - pad]
-    .map((v) => `<text x="2" y="${f1(y(v) + (v === hi - pad ? 10 : -3))}" class="axis" text-anchor="start">${Math.round(v)}${unit ? ' ' + esc(unit) : ''}</text>`)
-    .join('');
+  const show = fmt || ((v) => (hi - lo > 8 ? String(Math.round(v)) : deNum(Math.round(v * 10) / 10)));
+  const grid = gridLines(niceTicks(lo, hi), y, unit, show);
+  let endMark = '';
+  const es = endIdx != null ? series[endIdx] : main;
+  if (end && es) {
+    const k = es.values.findLastIndex((v) => v != null);
+    if (k >= 0) endMark = endLabel(x(k), y(es.values[k]), show(es.values[k]), es.color);
+  }
   return `<svg class="chart" viewBox="0 0 ${W} ${height}" preserveAspectRatio="xMidYMid meet" role="img">
-    ${bandPath}${area}${paths}${pulse}${ticks}${axisLabels(labels, x, height - 4, every)}
+    ${grid.lines}${bandPath}${area}${paths}${pulse}${grid.labels}${endMark}${axisLabels(labels, x, height - 4, every)}
   </svg>`;
 }
 
@@ -721,34 +786,68 @@ const STAGE = [
   { key: 0, label: 'Tief', color: 'var(--deep)' },
 ];
 
-/** Schlafphasen-Verlauf. levels: [[startMin, endMin, level], …] ab Einschlafen. */
+/** Schlafphasen als Stufenlinie: dünne Linie für die Wechsel, darauf je Phase ein Farbsegment.
+ *  levels: [[startMin, endMin, level], …] ab Einschlafen. */
 export function hypnogram(levels, bedMin, clock) {
   const height = 150;
   const left = 44;
-  const top = 6;
+  const top = 8;
   const rowH = 30;
-  const end = Math.max(...levels.map((l) => l[1]));
+  const valid = levels.filter((l) => Array.isArray(l) && l[1] > l[0] && STAGE.some((s) => s.key === l[2])).sort((a, b) => a[0] - b[0]);
+  if (!valid.length) return '<p class="muted small">Keine Schlafphasen.</p>';
+  const end = Math.max(...valid.map((l) => l[1]));
   const x = (m) => left + (m / end) * (W - left - 4);
-  const rowY = (lvl) => top + STAGE.findIndex((s) => s.key === lvl) * rowH;
-  const rects = levels
+  const rowY = (lvl) => top + STAGE.findIndex((s) => s.key === lvl) * rowH + rowH / 2;
+  // Stufenlinie über alle Phasen (Lücken bleiben offen)
+  let d = '';
+  let prev = null;
+  for (const [s, e, lvl] of valid) {
+    const yy = f1(rowY(lvl));
+    d += prev && Math.abs(prev[1] - s) <= 1 ? `L${f1(x(s))},${yy}` : `M${f1(x(s))},${yy}`;
+    d += `L${f1(x(e))},${yy}`;
+    prev = [s, e];
+  }
+  const step = `<path class="hstep" d="${d}" fill="none" stroke="var(--muted)" stroke-opacity=".55" stroke-width="1.4" stroke-linejoin="round"/>`;
+  const segs = valid
     .map(([s, e, lvl]) => {
       const st = STAGE.find((x2) => x2.key === lvl);
-      return `<rect x="${f1(x(s))}" y="${rowY(lvl) + 4}" width="${f1(Math.max(1, x(e) - x(s)))}" height="${rowH - 8}" rx="2" fill="${st.color}"/>`;
+      const w = Math.max(1.5, x(e) - x(s));
+      return `<rect x="${f1(x(s))}" y="${f1(rowY(lvl) - 4)}" width="${f1(w)}" height="8" rx="${f1(Math.min(4, w / 2))}" fill="${st.color}"/>`;
     })
     .join('');
-  const labels = STAGE.map((s) => `<text x="0" y="${rowY(s.key) + rowH / 2 + 4}" class="axis" text-anchor="start">${s.label}</text>`).join('');
+  const rows = STAGE.map((s) => `<line x1="${left}" x2="${W}" y1="${f1(rowY(s.key))}" y2="${f1(rowY(s.key))}" stroke="var(--grid)" stroke-opacity=".6"/><text x="0" y="${f1(rowY(s.key) + 4)}" class="axis" text-anchor="start">${s.label}</text>`).join('');
   const hours = [];
   const first = Math.ceil(bedMin / 60) * 60;
   for (let t = first; t < bedMin + end; t += 120) {
-    hours.push(`<text x="${f1(x(t - bedMin))}" y="${height - 4}" class="axis" text-anchor="middle">${clock(t)}</text>`);
+    hours.push(`<line x1="${f1(x(t - bedMin))}" x2="${f1(x(t - bedMin))}" y1="${top}" y2="${top + 4 * rowH}" stroke="var(--grid)" stroke-dasharray="2 4"/><text x="${f1(x(t - bedMin))}" y="${height - 4}" class="axis" text-anchor="middle">${clock(t)}</text>`);
   }
-  return `<svg class="chart" viewBox="0 0 ${W} ${height}" role="img" aria-label="Schlafphasen">${labels}${rects}${hours.join('')}</svg>`;
+  return `<svg class="chart hypno" viewBox="0 0 ${W} ${height}" role="img" aria-label="Schlafphasen">${rows}${hours.join('')}${step}${segs}</svg>`;
 }
 
-/** Tagespuls mit Zonenfarben. series: [[minuteOfDay, bpm], …] */
-export function hrCurve(series, zones, colors) {
-  const height = 150;
-  const top = 8;
+/** Zone eines Pulswerts (0–4) oder −1 unter Zone 1. */
+const zoneOfHr = (v, zones) => {
+  for (let z = zones.length - 1; z >= 0; z--) if (v >= zones[z].lo) return z;
+  return -1;
+};
+
+/** Welche Pulszonen in der Kurve vorkommen (für die Legende): Indizes 0–4. */
+export function zonesIn(series, zones) {
+  const seen = new Set();
+  for (const [, v] of series || []) {
+    const z = zoneOfHr(v, zones);
+    if (z >= 0) seen.add(z);
+  }
+  return [...seen].sort((a, b) => a - b);
+}
+
+/**
+ * Tagespuls, abschnittsweise in Zonenfarben. series: [[minuteOfDay, bpm], …].
+ * ``acts``: Trainings als hinterlegte Bänder mit Symbol [{ from, to, label, icon }] (Minuten ab Mitternacht).
+ * Antippen oder (nach kurzem Halten) Ziehen zeigt Uhrzeit, Puls, Zone und Training (siehe wireTips).
+ */
+export function hrCurve(series, zones, colors, { acts = [] } = {}) {
+  const height = 160;
+  const top = 22; // oben Platz für die Trainings-Symbole
   const bottom = height - 18;
   const vals = series.map((p) => p[1]);
   const lo = Math.min(...vals) - 6;
@@ -756,42 +855,256 @@ export function hrCurve(series, zones, colors) {
   const x = (m) => (m / 1440) * W;
   const y = (v) => bottom - ((v - lo) / (hi - lo)) * (bottom - top);
   const color = (v) => {
-    for (let z = 4; z >= 0; z--) if (v >= zones[z].lo) return colors[z];
-    return 'var(--muted)';
+    const z = zoneOfHr(v, zones);
+    return z >= 0 ? colors[z] : 'var(--muted)';
   };
-  const segs = [];
+  // Zusammenhängende Abschnitte gleicher Farbe als eine Linie (weniger Elemente, weichere Kurve)
+  const runs = [];
+  let cur = null;
   for (let k = 1; k < series.length; k++) {
     const [m0, v0] = series[k - 1];
     const [m1, v1] = series[k];
-    if (m1 - m0 > 30) continue;
-    segs.push(`<line x1="${f1(x(m0))}" y1="${f1(y(v0))}" x2="${f1(x(m1))}" y2="${f1(y(v1))}" stroke="${color(Math.max(v0, v1))}" stroke-width="2" stroke-linecap="round"/>`);
+    if (m1 - m0 > 30) {
+      cur = null;
+      continue;
+    }
+    const c = color(Math.max(v0, v1));
+    if (!cur || cur.c !== c) {
+      cur = { c, pts: [[m0, v0]] };
+      runs.push(cur);
+    }
+    cur.pts.push([m1, v1]);
   }
-  const grid = [zones[0].lo, zones[2].lo, zones[4].lo]
-    .filter((v) => v < hi)
-    .map((v) => `<line x1="0" x2="${W}" y1="${f1(y(v))}" y2="${f1(y(v))}" stroke="var(--grid)" stroke-dasharray="2 4"/><text x="${W - 2}" y="${f1(y(v) - 3)}" class="axis" text-anchor="end">${v}</text>`)
+  // unter Zone 1 gedämpft, damit Z1 (ebenfalls grau) sich abhebt
+  const segs = runs.map((r) => `<polyline points="${r.pts.map(([m, v]) => `${f1(x(m))},${f1(y(v))}`).join(' ')}" fill="none" stroke="${r.c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${r.c === 'var(--muted)' ? ' stroke-opacity=".5"' : ''}/>`).join('');
+  const bands = acts
+    .filter((a) => Number.isFinite(a.from) && Number.isFinite(a.to) && a.to > a.from)
+    .map((a) => {
+      const x0 = x(Math.max(0, a.from));
+      const x1 = x(Math.min(1440, a.to));
+      const cx = (x0 + x1) / 2;
+      const icon = a.icon ? String(a.icon).replace('<svg ', `<svg x="${f1(cx - 7)}" y="3" width="14" height="14" class="actic" `) : '';
+      return `<rect class="actband" x="${f1(x0)}" y="${top - 4}" width="${f1(Math.max(2, x1 - x0))}" height="${f1(bottom - top + 4)}" rx="3" fill="var(--strain)" fill-opacity=".14"/>${icon}`;
+    })
+    .join('');
+  // Gitter: 2–3 runde Pulswerte links, Zonen-Grenzen (Z1, Z3, Z5) rechts beschriftet
+  const zl = [zones[0], zones[2], zones[4]].filter((z) => z.lo < hi && z.lo > lo);
+  // runde Werte, die fast auf einer Zonen-Grenze liegen, weglassen (sonst stehen zwei Zahlen übereinander)
+  const ticks = niceTicks(lo, hi).filter((v) => zl.every((z) => Math.abs(y(v) - y(z.lo)) > 12));
+  const grid = ticks.length ? gridLines(ticks, y, 'bpm') : { lines: '', labels: '' };
+  const zoneLines = zl
+    .map((z) => `<line x1="0" x2="${W}" y1="${f1(y(z.lo))}" y2="${f1(y(z.lo))}" stroke="var(--grid)" stroke-opacity=".7"/><text x="${W - 2}" y="${f1(y(z.lo) - 3)}" class="axis gv" text-anchor="end">Z${z.zone} ${z.lo}</text>`)
     .join('');
   const hours = [0, 6, 12, 18, 24].map((h) => `<text x="${f1(Math.min(W - 10, Math.max(10, x(h * 60))))}" y="${height - 4}" class="axis" text-anchor="middle">${h}:00</text>`).join('');
-  return `<svg class="chart" viewBox="0 0 ${W} ${height}" role="img" aria-label="Puls im Tagesverlauf">${grid}${segs.join('')}${hours}</svg>`;
+  // Daten für den Tooltip: höchstens ~300 Punkte (x, y in Diagramm-Einheiten, Minute, Puls)
+  const every = Math.max(1, Math.ceil(series.length / 300));
+  const pts = series.filter((_, k) => k % every === 0 || k === series.length - 1).map(([m, v]) => `${f1(x(m))}:${f1(y(v))}:${Math.round(m)}:${Math.round(v)}:${zoneOfHr(v, zones) + 1}`).join('|');
+  const tipActs = acts.map((a) => ({ f: Math.round(a.from), t: Math.round(a.to), l: String(a.label || '') }));
+  return `<div class="tipwrap"><svg class="chart hrc" viewBox="0 0 ${W} ${height}" role="img" aria-label="Puls im Tagesverlauf" data-tip="hr" data-pts="${pts}" data-acts="${esc(JSON.stringify(tipActs))}">${bands}${grid.lines}${zoneLines}${segs}${grid.labels}${hours}
+    <g class="tipcur" visibility="hidden"><line x1="0" x2="0" y1="${top - 4}" y2="${bottom}" stroke="var(--text)" stroke-opacity=".5" stroke-width="1"/><circle r="3.5" cx="0" cy="0" fill="var(--text)" stroke="var(--card)" stroke-width="1.5"/></g></svg><div class="tip" hidden></div></div>`;
 }
 
-/** Einschlaf-/Aufwachzeiten als Balken je Nacht. nights: [{bed, wake, label}] Minuten relativ zu Mitternacht. */
-export function sleepWindows(nights, clock) {
+// ------------------------------------------------------------------ Tooltip: antippen oder halten und ziehen
+
+const TIP_HOLD = 220; // so lange halten, bis Ziehen den Tooltip bewegt (vorher bleibt es ein Wischen)
+const TIP_MOVE = 8; // mehr Bewegung vor dem Halten = Wischen/Scrollen, kein Tooltip
+const tip = { el: null, timer: 0, start: null, scrub: false, until: 0, wired: false, cache: new WeakMap() };
+
+/** Läuft gerade (oder eben noch) ein Ziehen im Diagramm? Dann kein Tag-Wechsel per Wischen. */
+export const tipBusy = () => tip.scrub || Date.now() < tip.until;
+
+const clockOf = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.round(m) % 60).padStart(2, '0')}`;
+
+function tipData(svg) {
+  let d = tip.cache.get(svg);
+  if (!d) {
+    const pts = String(svg.dataset.pts || '')
+      .split('|')
+      .filter(Boolean)
+      .map((s) => s.split(':').map(Number));
+    let acts = [];
+    try {
+      acts = JSON.parse(svg.dataset.acts || '[]');
+    } catch {
+      acts = [];
+    }
+    d = { pts, acts };
+    tip.cache.set(svg, d);
+  }
+  return d;
+}
+
+function showTip(svg, clientX) {
+  const { pts, acts } = tipData(svg);
+  if (!pts.length) return;
+  const r = svg.getBoundingClientRect();
+  if (!r.width) return;
+  const vx = ((clientX - r.left) / r.width) * W;
+  // nächster Punkt (Punkte sind nach Zeit sortiert)
+  let a = 0;
+  let b = pts.length - 1;
+  while (b - a > 1) {
+    const mid = (a + b) >> 1;
+    if (pts[mid][0] < vx) a = mid;
+    else b = mid;
+  }
+  const p = Math.abs(pts[a][0] - vx) <= Math.abs(pts[b][0] - vx) ? pts[a] : pts[b];
+  const [px, py, min, bpm, zone] = p;
+  const cur = svg.querySelector('.tipcur');
+  if (cur) {
+    cur.setAttribute('visibility', 'visible');
+    cur.querySelector('line')?.setAttribute('x1', px);
+    cur.querySelector('line')?.setAttribute('x2', px);
+    cur.querySelector('circle')?.setAttribute('cx', px);
+    cur.querySelector('circle')?.setAttribute('cy', py);
+  }
+  const box = svg.parentElement?.querySelector('.tip');
+  if (!box) return;
+  const act = acts.find((x) => min >= x.f && min <= x.t);
+  box.innerHTML = `<b>${esc(clockOf(min))}</b> · ${bpm} bpm${zone > 0 ? ` · Zone ${zone}` : ''}${act ? `<span>${esc(act.l)}</span>` : ''}`;
+  box.hidden = false;
+  const w = box.offsetWidth || 120;
+  const left = Math.max(0, Math.min(r.width - w, (px / W) * r.width - w / 2));
+  box.style.left = `${Math.round(left)}px`;
+}
+
+function hideTips(except = null) {
+  document.querySelectorAll('.tipwrap').forEach((w) => {
+    if (w === except) return;
+    const box = w.querySelector('.tip');
+    if (box) box.hidden = true;
+    w.querySelector('.tipcur')?.setAttribute('visibility', 'hidden');
+  });
+}
+
+/**
+ * Tooltip-Gesten einmal am Container anmelden. Tippen zeigt den Wert; erst nach kurzem Halten bewegt Ziehen
+ * den Cursor (und die Seite scrollt nicht) – schnelles Wischen bleibt Tag-Wechsel bzw. Scrollen.
+ */
+export function wireTips(root) {
+  if (tip.wired || !root?.addEventListener) return;
+  tip.wired = true;
+  const svgOf = (e) => e.target?.closest?.('.tipwrap svg[data-tip]');
+  root.addEventListener('pointerdown', (e) => {
+    const svg = svgOf(e);
+    clearTimeout(tip.timer);
+    if (!svg) {
+      hideTips();
+      return;
+    }
+    hideTips(svg.parentElement);
+    tip.start = { x: e.clientX, y: e.clientY, svg, id: e.pointerId, moved: false };
+    if (e.pointerType === 'mouse') return showTip(svg, e.clientX);
+    tip.timer = setTimeout(() => {
+      if (!tip.start || tip.start.moved) return;
+      tip.scrub = true;
+      showTip(svg, tip.start.x);
+      if (navigator.vibrate) navigator.vibrate(6);
+    }, TIP_HOLD);
+  });
+  root.addEventListener('pointermove', (e) => {
+    const svg = svgOf(e);
+    if (e.pointerType === 'mouse' && !tip.start) {
+      if (svg) showTip(svg, e.clientX);
+      return;
+    }
+    if (!tip.start || e.pointerId !== tip.start.id) return;
+    if (tip.scrub) return showTip(tip.start.svg, e.clientX);
+    if (Math.hypot(e.clientX - tip.start.x, e.clientY - tip.start.y) > TIP_MOVE) {
+      tip.start.moved = true;
+      clearTimeout(tip.timer);
+    }
+  });
+  const up = (e) => {
+    clearTimeout(tip.timer);
+    const s = tip.start;
+    tip.start = null;
+    if (!s || e.pointerId !== s.id) return;
+    if (tip.scrub) {
+      tip.scrub = false;
+      tip.until = Date.now() + 400; // das touchend danach ist kein Wischen
+      return;
+    }
+    if (e.type === 'pointerup' && !s.moved) showTip(s.svg, e.clientX); // Tippen
+  };
+  root.addEventListener('pointerup', up);
+  root.addEventListener('pointercancel', up);
+  root.addEventListener('pointerleave', (e) => {
+    if (e.pointerType === 'mouse' && svgOf(e)) hideTips();
+  }, true);
+}
+
+const noScroll = (e) => {
+  if (tip.scrub && e.cancelable) e.preventDefault();
+};
+
+/**
+ * Beim Ziehen im Diagramm scrollt die Seite nicht mit. Der blockierende touchmove-Listener sitzt nur am
+ * Diagramm selbst (nicht an der ganzen Seite), damit normales Scrollen nie auf JavaScript warten muss.
+ * Nach jedem Zeichnen neuer Diagramme aufrufen.
+ */
+export function armTips(scope) {
+  scope?.querySelectorAll?.('.tipwrap svg[data-tip]').forEach((svg) => {
+    if (svg.dataset.armed) return;
+    svg.dataset.armed = '1';
+    svg.addEventListener('touchmove', noScroll, { passive: false });
+  });
+}
+
+/** Einschlaf-/Aufwachzeiten als Balken je Nacht. nights: [{bed, wake, label}] Minuten relativ zu Mitternacht.
+ *  ``every``: jede wievielte Nacht beschriftet ist (bei 1 oder 3 Monaten weniger). */
+export function sleepWindows(nights, clock, { every = 2 } = {}) {
   const height = 150;
   const top = 8;
   const bottom = height - 18;
-  const valid = nights.filter((n) => n.bed != null);
+  const valid = nights.filter((n) => n.bed != null && n.wake != null);
   if (!valid.length) return '<p class="muted small">Noch keine Daten.</p>';
   const lo = Math.floor((Math.min(...valid.map((n) => n.bed)) - 30) / 60) * 60;
   const hi = Math.ceil((Math.max(...valid.map((n) => n.wake)) + 30) / 60) * 60;
   const step = (W - 40) / nights.length;
-  const bw = step * 0.55;
+  const bw = Math.max(1.5, step * 0.55);
   const x = (i) => 40 + step * i + step / 2;
   const y = (m) => top + ((m - lo) / (hi - lo)) * (bottom - top);
   const rects = nights
-    .map((n, i) => (n.bed == null ? '' : `<rect x="${f1(x(i) - bw / 2)}" y="${f1(y(n.bed))}" width="${f1(bw)}" height="${f1(y(n.wake) - y(n.bed))}" rx="3" fill="var(--sleep)" fill-opacity=".85"/>`))
+    .map((n, i) => (n.bed == null || n.wake == null ? '' : `<rect x="${f1(x(i) - bw / 2)}" y="${f1(y(n.bed))}" width="${f1(bw)}" height="${f1(y(n.wake) - y(n.bed))}" rx="${f1(Math.min(3, bw / 2))}" fill="var(--sleep)" fill-opacity=".85"/>`))
     .join('');
+  // 2–3 Uhrzeit-Linien (bei langen Nächten alle 3 bzw. 4 Std.)
+  const span = hi - lo;
+  const tick = span <= 360 ? 120 : span <= 720 ? 180 : 240;
   const ticks = [];
-  for (let t = lo; t <= hi; t += 120) ticks.push(`<text x="0" y="${f1(y(t) + 4)}" class="axis" text-anchor="start">${clock(t)}</text><line x1="36" x2="${W}" y1="${f1(y(t))}" y2="${f1(y(t))}" stroke="var(--grid)" stroke-dasharray="2 4"/>`);
-  const labels = nights.map((n, i) => (i % 2 === 0 ? `<text x="${f1(x(i))}" y="${height - 4}" class="axis" text-anchor="middle">${esc(n.label)}</text>` : '')).join('');
+  for (let t = Math.ceil(lo / tick) * tick; t <= hi; t += tick) ticks.push(`<text x="0" y="${f1(y(t) + 4)}" class="axis" text-anchor="start">${clock(t)}</text><line x1="36" x2="${W}" y1="${f1(y(t))}" y2="${f1(y(t))}" stroke="var(--grid)" stroke-dasharray="2 4"/>`);
+  const labels = nights.map((n, i) => (i % every === 0 ? `<text x="${f1(x(i))}" y="${height - 4}" class="axis" text-anchor="middle">${esc(n.label)}</text>` : '')).join('');
   return `<svg class="chart" viewBox="0 0 ${W} ${height}" role="img" aria-label="Schlafenszeiten">${ticks.join('')}${rects}${labels}</svg>`;
+}
+
+// ------------------------------------------------------------------ Körperwerte: 7 Nächte als Punkte im eigenen Band
+
+/**
+ * Punktreihe wie Apple Vitals: helles Band = dein Normalbereich, je Nacht ein Punkt; Ausreißer farbig
+ * (rot = schlechte Richtung, gelb = außerhalb, aber nicht schlecht), heute etwas größer.
+ * nights: [{ value, status, bad }], lo/hi: Band.
+ */
+export function dotStrip({ nights, lo, hi, height = 34 }) {
+  const vals = nights.map((n) => n.value).filter((v) => v != null);
+  if (!vals.length) return '';
+  const has = Number.isFinite(lo) && Number.isFinite(hi) && hi > lo;
+  const a = Math.min(...vals, ...(has ? [lo] : []));
+  const b = Math.max(...vals, ...(has ? [hi] : []));
+  const pad = Math.max((b - a || 1) * 0.18, has ? (hi - lo) * 0.45 : 0);
+  const y0 = a - pad;
+  const y1 = b + pad;
+  const top = 4;
+  const bottom = height - 4;
+  const y = (v) => bottom - ((v - y0) / (y1 - y0)) * (bottom - top);
+  const n = nights.length;
+  const x = (k) => 12 + (k / Math.max(1, n - 1)) * (W - 24);
+  const band = has ? `<rect x="0" y="${f1(y(hi))}" width="${W}" height="${f1(Math.max(2, y(lo) - y(hi)))}" rx="6" fill="var(--band)"/>` : '';
+  const dots = nights
+    .map((p, k) => {
+      if (p.value == null) return `<circle cx="${f1(x(k))}" cy="${f1(height / 2)}" r="2" fill="var(--track)"/>`;
+      const c = p.bad ? 'var(--bad)' : p.status === 'high' || p.status === 'low' ? 'var(--yellow)' : p.status === 'ok' ? 'var(--text)' : 'var(--muted)';
+      return `<circle cx="${f1(x(k))}" cy="${f1(y(p.value))}" r="${k === n - 1 ? 5.2 : 3.8}" fill="${c}"${k === n - 1 ? ' stroke="var(--card)" stroke-width="2"' : ''}/>`;
+    })
+    .join('');
+  return `<svg class="chart dotstrip" viewBox="0 0 ${W} ${height}" role="img" aria-label="Letzte ${n} Nächte">${band}${dots}</svg>`;
 }
