@@ -424,6 +424,57 @@ export function ridePower(a) {
   const w = isNum(a?.np) && a.np > 0 ? a.np : isNum(a?.pwr) && a.pwr > 0 ? a.pwr : null;
   return w != null && w >= EFF.watts[0] && w <= EFF.watts[1] ? w : null;
 }
+/** Cardio-Fitness: welche Einheiten in die VO₂max-Schätzung eingehen (Auswertung in engine.vo2maxEstimate). */
+export const CARDIO = {
+  minMin: 20, // ab 20 Min. – kürzer hinkt der Puls hinterher
+  steady: 1.1, // gleichmäßig: Normleistung ÷ Ø-Leistung unter 1,1
+  hrr: [0.5, 0.9], // Ø-Puls zwischen 50 und 90 % der Herzfrequenzreserve
+  walk: [50, 110], // Gehen: 3–6,6 km/h (m/min, ohne Pausen)
+  run: [120, 400], // Laufen: ab 7,2 km/h
+  maxGrade: 0.15, // mittlere Steigung höchstens 15 %
+  moving: 0.85, // höchstens 15 % Pausen
+};
+const WALK_T = /^(walking|casual_walking|speed_walking|hiking)$/;
+const NO_GPS = /indoor|treadmill|virtual/;
+
+/** Gleichmäßige Fahrt mit Leistungsmesser für die VO₂max-Schätzung: { w, hr, hrr } oder null. */
+export function steadyRide(a, rhr, hrMax) {
+  if (activityKind(a) !== 'bike' || !isNum(a?.dur) || a.dur < CARDIO.minMin * 60) return null;
+  if (!isNum(a.avgHr) || !isNum(rhr) || !isNum(hrMax) || hrMax - rhr < 40) return null;
+  const w = isNum(a.pwr) && a.pwr >= EFF.watts[0] && a.pwr <= EFF.watts[1] ? a.pwr : null;
+  if (w == null) return null;
+  // Intervalle und Stop-and-go: der Ø-Puls passt dann nicht zur Ø-Leistung
+  if (isNum(a.np) && a.np > 0 && a.np / w >= CARDIO.steady) return null;
+  const hrr = (a.avgHr - rhr) / (hrMax - rhr);
+  if (!(hrr >= CARDIO.hrr[0] && hrr <= CARDIO.hrr[1])) return null;
+  return { w, hr: a.avgHr, hrr };
+}
+
+/**
+ * Sauerstoffbedarf beim Gehen und Laufen nach ACSM (ml/kg/min) aus Tempo und Steigung:
+ * Gehen 0,1 · v + 1,8 · v · Steigung + 3,5, Laufen 0,2 · v + 0,9 · v · Steigung + 3,5 (v in m/min).
+ * Steigung = Anstieg minus halber Abstieg je Meter (bergab spart nur einen Teil). Über die ganze Dauer gemittelt
+ * wie der Ø-Puls. Nur draußen mit GPS (Laufband: Tempo und Steigung unsicher). Liefert { vo2, mode, speed, grade } oder null.
+ */
+export function gaitVo2(a) {
+  const t = lower(a?.type);
+  if (!isNum(a?.dur) || a.dur < CARDIO.minMin * 60 || !isNum(a.dist) || a.dist <= 0 || NO_GPS.test(t)) return null;
+  const kind = activityKind(a);
+  const mode = kind === 'run' ? 'run' : WALK_T.test(t) ? 'walk' : null;
+  if (!mode) return null;
+  const moving = isNum(a.moving) && a.moving > 0 && a.moving <= a.dur ? a.moving : a.dur;
+  if (moving / a.dur < CARDIO.moving) return null;
+  const vMove = (a.dist / moving) * 60;
+  const [lo, hi] = CARDIO[mode];
+  if (vMove < lo || vMove > hi) return null;
+  const v = (a.dist / a.dur) * 60;
+  const up = isNum(a.elev) && a.elev > 0 ? Math.max(0, a.elev - 0.5 * (isNum(a.elevDn) ? a.elevDn : 0)) : 0;
+  const grade = Math.min(CARDIO.maxGrade, up / a.dist);
+  if (isNum(a.elev) && a.elev / a.dist > CARDIO.maxGrade) return null; // Höhen-Sprung oder Klettersteig
+  const vo2 = mode === 'run' ? 0.2 * v + 0.9 * v * grade + 3.5 : 0.1 * v + 1.8 * v * grade + 3.5;
+  return { vo2, mode, speed: vMove, grade };
+}
+
 /** Gym-Volumen: Wiederholungen insgesamt (Garmin misst kein Gewicht) und Sätze. */
 export function gymVolume(a) {
   // dieselben Einträge wie in der Übungsliste (auch nicht erkannte Übungen mit Wdh. – Garmin zählt sie mit)

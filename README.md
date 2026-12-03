@@ -137,6 +137,13 @@ und so auswertet wie Whoop:
   Reisen, harter Trainingstag). **Stress** (Uhr-Messung aus der HRV) im Tagesverlauf, **Puls-Alter** (wie
   Whoops Healthspan), **Trainingslast**, **Wochenbericht** (Urteil aus denselben Werten wie die Tabelle) und
   **Kalender**.
+- **Cardio-Fitness** (VO₂max, von Puls selbst geschätzt): aus gleichmäßigen Fahrten mit Leistungsmesser
+  (Puls gegen Watt, verlängert bis zum Max-Puls, ACSM), aus Läufen und zügigen Touren mit GPS – sonst als
+  grobe Schätzung (Uth bzw. HUNT-Modell mit Taille). Mit Spanne, Stufe für Alter und Geschlecht (FRIEND),
+  Fitness-Alter und Trend über 90 Tage. Braucht dein Gewicht (Einstellungen → Über dich).
+- **Puls-Alter nach Studien-Risiken:** Cardio-Fitness, Ruhepuls, Schritte, Schlafdauer, Schlafrhythmus und
+  Krafttraining zählen so viel, wie sie in großen Studien das Sterberisiko verändern (Gompertz: 11,5 × ln(Risiko),
+  gedämpft, je Faktor höchstens ±5 Jahre). Tempo des Alterns als Theil-Sen-Steigung über 90 Tage (geviertelt).
 - Einfache Bedienung: kurze Einführung beim ersten Start, (i)-Knöpfe erklären jeden Wert.
 
 Die Berechnungen stehen in der App unter **Einstellungen → So rechnet Puls** und im Code in
@@ -271,7 +278,7 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
   Trainingsvorschläge – nutzt Puls bewusst **nicht** und speichert sie auch nicht (ältere Daten räumt der
   nächste Abruf einmalig auf). Bis 5 eigene Nächte da sind, zeigt die HRV „lernt noch“ und die Recovery
   stützt sich bis dahin auf den Schlaf.
-  Recovery, Strain, Schlaf-Score, Schlafbedarf, Trainings-Empfehlung, Infekt-Modell, Puls-Alter und Lifestyle-Einflüsse
+  Recovery, Strain, Schlaf-Score, Schlafbedarf, Trainings-Empfehlung, Infekt-Modell, Cardio-Fitness, Puls-Alter und Lifestyle-Einflüsse
   rechnet Puls selbst; der KI-Coach (Claude) wertet auf dieser Grundlage aus.
 
 - **Dein ganzer Verlauf seit Tag 1:** Der erste Abruf holt 90 Tage. Ältere Tage lädt ein Start von

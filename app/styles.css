@@ -1042,6 +1042,13 @@ details.disclose p { font-size: var(--t-sm); line-height: 1.5; }
 .mgrid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .mgrid.one { grid-template-columns: minmax(0, 1fr); }
 .mcell b small { font-size: var(--t-sm); font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
+/* Cardio-Fitness: Normstufen-Skala mit Marke */
+.vo2scale { position: relative; display: flex; gap: 2px; height: 8px; margin: 14px 0 6px; }
+.vo2scale i { display: block; height: 100%; border-radius: 4px; opacity: 0.3; }
+.vo2scale i.on { opacity: 0.95; }
+.vo2scale b { position: absolute; top: -5px; width: 5px; height: 18px; border-radius: 3px; background: var(--text); transform: translateX(-50%); box-shadow: 0 0 0 2px var(--card); }
+.vo2legend { display: flex; justify-content: space-between; font-size: var(--t-s); color: var(--muted); }
+.age-new { margin-top: 10px; }
 
 /* Einheit: Rückblick (Kopf mit Strain-Ring, Rekorde, Zonen mit bpm, Vergleich, Effizienz, Nacht, Werte) */
 .ax-hero { display: flex; align-items: center; gap: 16px; margin: 4px 0 6px; }

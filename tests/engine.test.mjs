@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { decryptBox, isBox, openBox } from '../app/crypto.js';
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
+import * as Sp from '../app/sport.js';
 import { GARMIN_SCORE_TEXT, garminScoresIn, withLegacyScores } from './garmin_guard.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -304,7 +305,9 @@ test('Neue Funktionen: Tempo des Alterns, Monatsbericht, Rückblick, Ziele, Stre
   const pace = E.paceOfAging(model);
   assert.ok(pace && pace.pace >= -1 && pace.pace <= 3, JSON.stringify(pace));
   const keys = E.healthAge(model).items.map((x) => x.key);
-  for (const k of ['z13', 'z45', 'strength']) assert.ok(keys.includes(k), k);
+  // P20: ohne Gewicht keine Rad-Schätzung → statt Cardio-Fitness zählen die Ausdauer-Minuten
+  for (const k of ['rhr', 'sleep', 'sri', 'strength', 'steps', 'move']) assert.ok(keys.includes(k), k);
+  assert.ok(!keys.includes('vo2') && !keys.includes('z13') && !keys.includes('z45'));
   const mon = E.monthlyAssessment(model);
   assert.ok(['Aufwärtstrend', 'Abwärtstrend', 'Stabil'].includes(mon.verdict.label));
   assert.equal(mon.current.n, 30);
@@ -1869,4 +1872,338 @@ test('P19 Ziel-Strain: Last mit Anstrengung wird für den Ring auf deinen Puls-A
   for (const day of Object.values(s.days)) if (day.acts) day.acts = day.acts.filter((a) => a.type !== 'strength_training');
   const m = E.analyze(s, {});
   assert.ok(m.days.filter((d) => d.target?.trimp != null).every((d) => Math.abs(d.target.share - 1) < 1e-9));
+});
+
+// ---------------------------------------------------------------- P20 Cardio-Fitness und Puls-Alter
+
+/**
+ * Demo mit Fahrten nach bekannter Beziehung Puls/Leistung: Ø-Puls = Ruhepuls + Versatz + (Max − Ruhepuls) · %VO₂R
+ * (Swain: %HFR = %VO₂R), Sauerstoff nach ACSM 10,8 · W/kg + 7. Die Leistungen streuen über 55–82 % der Reserve.
+ */
+function p20Store({ vo2max = 50, maxHr = 190, kg = 75, offset = 0, pwr = true, noise = true } = {}) {
+  const s = structuredClone(DEMO120);
+  const base = E.analyze(s, { maxHr });
+  let n = 0;
+  const rhr = [];
+  for (const d of base.days) {
+    for (const a of d.acts) {
+      if (a.type !== 'cycling') continue;
+      const raw = s.days[d.date].acts.find((x) => x.id === a.id);
+      const hrr = 0.55 + (0.27 * ((n * 7) % 10)) / 9;
+      const w = Math.round(((hrr * (vo2max - 3.5) - 3.5) * kg) / 10.8);
+      const e = noise ? [0, 1.5, -1, -2, 1, 2, -1.5, 0.5][(n * 3) % 8] : 0;
+      const hr = d.rhrRef + offset + ((maxHr - d.rhrRef) * ((10.8 * w) / kg + 3.5)) / (vo2max - 3.5) + e;
+      Object.assign(raw, { dur: Math.max(raw.dur, 1800), pwr: pwr ? w : undefined, np: pwr ? Math.round(w * 1.03) : undefined, avgHr: Math.round(hr), maxHr: Math.min(maxHr - 5, Math.round(hr) + 8) });
+      rhr.push(d.rhrRef);
+      n++;
+    }
+  }
+  return { s, n, rhr: E.mean(rhr) };
+}
+
+test('P20 Rad mit Leistung: VO₂max aus Puls gegen Watt liegt ±1 ml/kg/min am Sollwert', () => {
+  const cases = [
+    { vo2max: 50, kg: 75 },
+    { vo2max: 38, kg: 90 },
+    { vo2max: 58, kg: 68 },
+    { vo2max: 50, kg: 75, maxHr: 200 },
+    // Gerade nicht durch den Ruhepuls (Versatz ±5–6 bpm): Sollwert = Leistung, bei der sie den Max-Puls erreicht
+    { vo2max: 50, kg: 75, offset: 6 },
+    { vo2max: 44, kg: 82, offset: -5 },
+  ];
+  for (const c of cases) {
+    const M = c.maxHr || 190;
+    const { s, n, rhr } = p20Store(c);
+    assert.ok(n >= 20, `${n} Fahrten`);
+    const m = E.analyze(s, { maxHr: M });
+    assert.equal(m.settings.maxHrSrc, 'user');
+    const i = m.days.length - 1;
+    const f = E.vo2maxEstimate(m, i, { weight: c.kg });
+    const target = 3.5 + ((c.vo2max - 3.5) * (M - rhr - (c.offset || 0))) / (M - rhr);
+    assert.ok(Math.abs(f.value - target) <= 1, `${JSON.stringify(c)}: ${f.value} statt ${target.toFixed(1)}`);
+    assert.equal(f.rough, false);
+    assert.equal(f.source, 'bike');
+    assert.deepEqual(f.parts.map((p) => p.key), ['bike']);
+    assert.ok(f.parts[0].n >= 10);
+    // Spanne ehrlich: mindestens ±3, Grenzen passen zur Streuung
+    assert.ok(f.sd >= E.VO2.minSd && f.sd <= 6, `sd ${f.sd}`);
+    assert.ok(Math.abs(f.hi - f.lo - 2 * f.sd) < 0.15);
+    // Normstufe und Fitness-Alter folgen aus dem Wert
+    const lvl = E.vo2Level(f.value, m.settings.age, m.settings.sex);
+    assert.equal(f.level.key, lvl.key);
+    assert.ok(Math.abs(f.fitAge - E.fitnessAge(f.value, m.settings.sex)) <= 1);
+  }
+  // Gewicht aus dem Profil zählt vor Garmins Gewicht (anderes Gewicht → andere Schätzung)
+  const { s } = p20Store({ vo2max: 50, kg: 75 });
+  const m = E.analyze({ ...s, profile: { ...s.profile, weight: 90 } }, { maxHr: 190 });
+  const i = m.days.length - 1;
+  assert.ok(Math.abs(E.vo2maxEstimate(m, i, { weight: 75 }).value - 50) <= 1);
+  assert.ok(E.vo2maxEstimate(m, i, {}).value < 46, 'Garmin-Gewicht 90 kg als Rückfall');
+});
+
+test('P20 Trend über 90 Tage: gleichbleibend ≈ 0, steigende Fitness deutlich positiv', () => {
+  const flat = p20Store({ vo2max: 46 });
+  const mf = E.analyze(flat.s, { maxHr: 190 });
+  const tf = E.vo2maxEstimate(mf, mf.days.length - 1, { weight: 75 }).trend;
+  assert.ok(tf && Math.abs(tf.delta) <= 1, JSON.stringify(tf));
+  assert.equal(tf.days, 90);
+  // VO₂max steigt in 120 Tagen von 46 auf 54
+  const s = structuredClone(DEMO120);
+  const base = E.analyze(s, { maxHr: 190 });
+  let n = 0;
+  base.days.forEach((d, j) => {
+    for (const a of d.acts) {
+      if (a.type !== 'cycling') continue;
+      const v = 46 + (8 * j) / (base.days.length - 1);
+      const raw = s.days[d.date].acts.find((x) => x.id === a.id);
+      const w = Math.round((((0.55 + (0.27 * ((n++ * 7) % 10)) / 9) * (v - 3.5) - 3.5) * 75) / 10.8);
+      Object.assign(raw, { dur: Math.max(raw.dur, 1800), pwr: w, np: w, avgHr: Math.round(d.rhrRef + ((190 - d.rhrRef) * ((10.8 * w) / 75 + 3.5)) / (v - 3.5)), maxHr: 180 });
+    }
+  });
+  const m = E.analyze(s, { maxHr: 190 });
+  const i = m.days.length - 1;
+  const f = E.vo2maxEstimate(m, i, { weight: 75 });
+  assert.ok(f.trend.delta >= 3 && f.trend.delta <= 7, JSON.stringify(f.trend));
+  // fitter → Puls-Alter sinkt, Tempo des Alterns unter 1
+  const p = E.paceOfAging(m, i, { profile: { weight: 75 } });
+  assert.ok(p.pace < 1 && p.pace >= -1, JSON.stringify(p));
+  assert.ok(p.now < p.then);
+  assert.ok(p.days >= 60 && p.n >= 6);
+});
+
+test('P20 Ohne Leistung oder Gewicht: gekennzeichneter Rückfall (Uth, HUNT) oder Aufforderung', () => {
+  // Fahrten ohne Leistungsmesser, Max-Puls von dir: Uth 15,3 · Max ÷ Ruhepuls – grobe Schätzung
+  const { s } = p20Store({ pwr: false });
+  const m = E.analyze(s, { maxHr: 190 });
+  const i = m.days.length - 1;
+  const rhr = E.median(m.days.slice(i - 41, i + 1).map((d) => d.rhrRef).filter(E.isNum));
+  const u = E.vo2maxEstimate(m, i, { weight: 75 });
+  assert.equal(u.rough, true);
+  assert.deepEqual(u.parts.map((p) => p.key), ['uth']);
+  assert.ok(Math.abs(u.value - (15.3 * 190) / rhr) < 0.06, `${u.value}`);
+  assert.ok(u.sd >= 6, 'grobe Schätzung mit breiter Spanne');
+  assert.equal(u.trend, null);
+  assert.equal(u.needWaist, true);
+  assert.match(E.cardioLine(m, i, { weight: 75 }), /grobe Schätzung; aus Max-Puls ÷ Ruhepuls \(Uth\)/);
+  // mit Taille dazu das HUNT-Modell (Nes 2011), Aktivitätsindex aus deinen Einheiten
+  const h = E.vo2maxEstimate(m, i, { weight: 75, waist: 86 });
+  assert.deepEqual(h.parts.map((p) => p.key), ['uth', 'hunt']);
+  const pa = E.paIndex(m, i);
+  const S = m.settings;
+  const hunt = 100.27 - 0.296 * S.age - 0.369 * 86 - 0.155 * rhr + 0.226 * pa.value;
+  assert.ok(Math.abs(h.parts[1].value - hunt) < 0.06, `${h.parts[1].value} gegen ${hunt}`);
+  assert.ok([0, 0.1, 0.38, 0.75, 1].includes(pa.dur) && [1, 5, 10].includes(pa.intensity) && [0, 1, 2.5, 5].includes(pa.freq));
+  assert.equal(h.rough, true);
+  assert.equal(h.needWaist, false);
+  // grobe Schätzung zählt nicht ins Puls-Alter (der Ruhepuls zählt schon) – dafür die Ausdauer-Minuten
+  const ha = E.healthAge(m, i, { weight: 75, waist: 86 });
+  assert.ok(!ha.items.some((x) => x.key === 'vo2'));
+  assert.ok(ha.items.some((x) => x.key === 'move'));
+  // Max-Puls nur nach Formel und keine Taille: keine Zahl
+  const mf = E.analyze(s, {});
+  assert.equal(mf.settings.maxHrSrc, 'formula');
+  const none = E.vo2maxEstimate(mf, i, { weight: 75 });
+  assert.equal(none.value, null);
+  assert.equal(none.rough, true);
+  assert.equal(none.needWaist, true);
+  assert.match(E.cardioLine(mf, i, { weight: 75 }), /noch keine Schätzung/);
+  // HUNT für Frauen mit eigenen Koeffizienten
+  const fem = E.analyze({ ...s, profile: { ...s.profile, sex: 'female' } }, {});
+  const hf = E.vo2maxEstimate(fem, i, { waist: 80 });
+  const pf = E.paIndex(fem, i).value;
+  assert.deepEqual(hf.parts.map((p) => p.key), ['hunt']);
+  assert.ok(Math.abs(hf.value - (74.736 - 0.247 * fem.settings.age - 0.259 * 80 - 0.114 * rhr + 0.226 * 0 + 0.198 * pf)) < 0.06);
+  // Fahrten mit Leistung, aber ohne Gewicht: keine Rad-Schätzung, Aufforderung zum Eintragen
+  const nw = E.vo2maxEstimate(demo120, demo120.days.length - 1, {});
+  assert.equal(nw.needWeight, true);
+  assert.equal(nw.value, null);
+  assert.match(E.cardioLine(demo120, demo120.days.length - 1, {}), /Gewicht fehlt/);
+  assert.ok(!E.healthTrends(demo120, demo120.days.length - 1, {}).items.some((x) => x.key === 'vo2'));
+  // mit Gewicht aus dem Profil: Rad-Schätzung und Gesundheits-Check-Zeile
+  const yes = E.vo2maxEstimate(demo120, demo120.days.length - 1, { weight: 78 });
+  assert.equal(yes.needWeight, false);
+  assert.equal(yes.source, 'bike');
+  const tr = E.healthTrends(demo120, demo120.days.length - 1, { weight: 78 }).items.find((x) => x.key === 'vo2');
+  assert.equal(tr.value, yes.value);
+  assert.equal(tr.base, yes.norm);
+});
+
+test('P20 Gehen und Laufen: ACSM mit Steigung, nur draußen und gleichmäßig', () => {
+  // Laufen 3 m/s flach: 0,2 · 180 + 3,5 = 39,5
+  const run = Sp.gaitVo2({ type: 'running', dur: 1800, moving: 1800, dist: 5400, elev: 0 });
+  assert.equal(run.mode, 'run');
+  assert.ok(Math.abs(run.vo2 - 39.5) < 1e-9);
+  // Gehen 84 m/min mit 5 % Steigung: 0,1 · 84 + 1,8 · 84 · 0,05 + 3,5
+  const walk = Sp.gaitVo2({ type: 'hiking', dur: 3600, moving: 3600, dist: 5040, elev: 252, elevDn: 0 });
+  assert.equal(walk.mode, 'walk');
+  assert.ok(Math.abs(walk.vo2 - (8.4 + 1.8 * 84 * 0.05 + 3.5)) < 1e-9);
+  // bergab spart nur die Hälfte
+  const loop = Sp.gaitVo2({ type: 'hiking', dur: 3600, moving: 3600, dist: 5040, elev: 252, elevDn: 252 });
+  assert.ok(Math.abs(loop.grade - 126 / 5040) < 1e-9);
+  assert.equal(Sp.gaitVo2({ type: 'treadmill_running', dur: 1800, dist: 5400 }), null);
+  assert.equal(Sp.gaitVo2({ type: 'walking', dur: 3600, moving: 2500, dist: 5040 }), null, 'zu viele Pausen');
+  assert.equal(Sp.gaitVo2({ type: 'hiking', dur: 3600, dist: 3000, elev: 600 }), null, 'zu steil');
+  assert.equal(Sp.gaitVo2({ type: 'running', dur: 900, dist: 2700 }), null, 'unter 20 Min.');
+  // Rad: gleichmäßig, ab 20 Min., Ø-Puls 50–90 % der Reserve
+  assert.deepEqual(Sp.steadyRide({ type: 'cycling', dur: 2400, avgHr: 150, pwr: 200, np: 205 }, 55, 190), { w: 200, hr: 150, hrr: 95 / 135 });
+  assert.equal(Sp.steadyRide({ type: 'cycling', dur: 2400, avgHr: 150, pwr: 200, np: 230 }, 55, 190), null, 'Intervalle');
+  assert.equal(Sp.steadyRide({ type: 'cycling', dur: 1000, avgHr: 150, pwr: 200 }, 55, 190), null);
+  assert.equal(Sp.steadyRide({ type: 'cycling', dur: 2400, avgHr: 105, pwr: 120 }, 55, 190), null, 'zu locker');
+  assert.equal(Sp.steadyRide({ type: 'cycling', dur: 2400, avgHr: 150 }, 55, 190), null, 'ohne Leistung');
+  // Läufe mit Tempo fließen in die Schätzung ein (Ø-Puls als Anteil der Reserve)
+  const s = structuredClone(DEMO120);
+  const keys = Object.keys(s.days).sort().slice(-35);
+  keys.forEach((k, j) => {
+    if (j % 5) return;
+    s.days[k].acts = [...(s.days[k].acts || []), { id: 9000 + j, type: 'running', name: 'Lauf', start: '07:00', dur: 2400, moving: 2400, dist: 7200, elev: 0, avgHr: 150, maxHr: 170 }];
+  });
+  const m = E.analyze(s, { maxHr: 190 });
+  const i = m.days.length - 1;
+  const f = E.vo2maxEstimate(m, i, {});
+  assert.deepEqual(f.parts.map((p) => p.key), ['run']);
+  const rhr = m.days[m.index[keys[keys.length - 5]]].rhrRef;
+  assert.ok(Math.abs(f.value - (3.5 + (39.5 - 3.5) / ((150 - rhr) / (190 - rhr)))) < 1.5, `${f.value}`);
+  assert.equal(f.rough, false);
+});
+
+test('P20 Puls-Alter: monoton in Ruhepuls und VO₂max, Kappen ±5 Jahre, Gompertz 11,5 · ln(RR) gedämpft', () => {
+  // Faktoren einzeln
+  let prev = -Infinity;
+  for (const bpm of [40, 50, 60, 70, 80, 90, 100]) {
+    const y = E.ageYears(E.ageRisk.rhr(bpm, 'male'));
+    assert.ok(y > prev, `Ruhepuls ${bpm}`);
+    prev = y;
+  }
+  prev = Infinity;
+  for (const v of [25, 32, 40, 48, 55, 62]) {
+    const y = E.ageYears(E.ageRisk.vo2(v, 40, 'female'));
+    assert.ok(y < prev || y === -5, `VO₂max ${v}`);
+    prev = y;
+  }
+  assert.ok(Math.abs(E.ageYears(1.09) - 11.5 * 0.5 * Math.log(1.09)) < 1e-12);
+  assert.equal(E.ageYears(1e6), 5);
+  assert.equal(E.ageYears(1e-6), -5);
+  assert.equal(E.ageYears(E.ageRisk.rhr(200, 'male')), 5);
+  assert.equal(E.ageRisk.rhr(62, 'male'), 1);
+  assert.equal(E.ageRisk.vo2(E.vo2Norm(45, 'male'), 45, 'male'), 1);
+  // Schlaf U-förmig, Schritte bis zum Plateau, Krafttraining J-förmig
+  assert.equal(E.ageRisk.sleep(8), 1);
+  assert.ok(E.ageRisk.sleep(5.5) > 1 && E.ageRisk.sleep(10.5) > 1 && E.ageRisk.sleep(4) > E.ageRisk.sleep(5.5));
+  assert.ok(E.ageRisk.steps(3000, 40) > E.ageRisk.steps(7000, 40) && E.ageRisk.steps(7000, 40) > E.ageRisk.steps(11000, 40));
+  assert.equal(E.ageRisk.steps(12000, 70), E.ageRisk.steps(9000, 70), 'ab 60 Plateau');
+  assert.ok(E.ageRisk.sri(60) > 1 && E.ageRisk.sri(95) < 1);
+  assert.ok(E.ageRisk.strength(45) < E.ageRisk.strength(0) && E.ageRisk.strength(45) <= E.ageRisk.strength(180));
+  // VO₂max im Modell: fitter = jünger, die Kappe greift bei 85 ml/kg/min
+  let last = Infinity;
+  for (const v of [40, 50, 60, 85]) {
+    const { s } = p20Store({ vo2max: v, kg: 70 });
+    const m = E.analyze(s, { maxHr: 190 });
+    const ha = E.healthAge(m, m.days.length - 1, { weight: 70 });
+    const it = ha.items.find((x) => x.key === 'vo2');
+    assert.ok(it, `vo2 bei ${v}`);
+    assert.ok(ha.pulsAge < last, `${v}: ${ha.pulsAge}`);
+    last = ha.pulsAge;
+    if (v === 85) assert.equal(it.years, -5);
+    assert.ok(ha.items.every((x) => Math.abs(x.years) <= 5));
+    assert.ok(Math.abs(ha.diff - ha.items.reduce((t, x) => t + x.years, 0)) < 0.051);
+  }
+  // Ruhepuls im Modell: höher = älter
+  last = -Infinity;
+  let lastYears = -Infinity;
+  for (const up of [0, 8, 16, 60]) {
+    const s = structuredClone(DEMO120);
+    for (const d of Object.values(s.days)) {
+      if (E.isNum(d.sleep?.rhr)) d.sleep.rhr += up;
+      if (E.isNum(d.stats?.rhr)) d.stats.rhr += up;
+      if (E.isNum(d.hr?.rhr)) d.hr.rhr += up;
+    }
+    const m = E.analyze(s, {});
+    const ha = E.healthAge(m, m.days.length - 1, {});
+    const it = ha.items.find((x) => x.key === 'rhr');
+    assert.ok(it.years > lastYears, `+${up}: ${it.years}`);
+    assert.ok(ha.pulsAge >= last, `+${up}: ${ha.pulsAge}`);
+    lastYears = it.years;
+    last = ha.pulsAge;
+  }
+});
+
+test('P20 Theil-Sen ist robust gegen Ausreißer, Tempo des Alterns bleibt im Rahmen', () => {
+  const xs = Array.from({ length: 20 }, (_, k) => k);
+  const ys = xs.map((x) => 2 * x + 1);
+  assert.deepEqual(E.theilSen(xs, ys), { slope: 2, intercept: 1, n: 20 });
+  // 4 von 20 Werten grob daneben
+  const bad = ys.map((y, k) => (k === 2 ? y - 60 : k === 16 ? y + 90 : k === 18 ? y + 120 : k === 19 ? y + 150 : y));
+  const ts = E.theilSen(xs, bad);
+  const mx = E.mean(xs);
+  const my = E.mean(bad);
+  const ols = xs.reduce((t, x, k) => t + (x - mx) * (bad[k] - my), 0) / xs.reduce((t, x) => t + (x - mx) ** 2, 0);
+  assert.ok(Math.abs(ts.slope - 2) < 0.15, `Theil-Sen ${ts.slope}`);
+  assert.ok(Math.abs(ols - 2) > 1, `kleinste Quadrate ${ols}`);
+  assert.ok(Math.abs(ts.intercept - 1) < 1.5);
+  assert.equal(E.theilSen([1], [2]), null);
+  assert.equal(E.theilSen([1, 1], [2, 3]), null);
+  // Tempo des Alterns in Demo und mit Gewicht
+  for (const prof of [{}, { weight: 78 }]) {
+    const p = E.paceOfAging(demo120, demo120.days.length - 1, { profile: prof });
+    assert.ok(p && p.pace >= -1 && p.pace <= 3, JSON.stringify(p));
+    assert.ok(p.days >= 60 && p.n >= 6);
+  }
+});
+
+test('P20 Normstufe, Fitness-Alter und Coach-Kontext ohne Garmin-Score', () => {
+  // Median der Gruppe = 50. Perzentil, Fitness-Alter = eigenes Alter
+  for (const sex of ['male', 'female']) {
+    for (const age of [25, 35, 45, 55, 65]) {
+      const n = E.vo2Norm(age, sex);
+      const l = E.vo2Level(n, age, sex);
+      assert.equal(l.pct, 50);
+      assert.equal(l.key, 'mid');
+      assert.ok(Math.abs(E.fitnessAge(n, sex) - age) <= 1, `${sex} ${age}: ${E.fitnessAge(n, sex)}`);
+    }
+  }
+  assert.ok(E.vo2Norm(30, 'male') > E.vo2Norm(50, 'male') && E.vo2Norm(30, 'male') > E.vo2Norm(30, 'female'));
+  assert.ok(E.fitnessAge(55, 'male') < E.fitnessAge(40, 'male'));
+  assert.equal(E.vo2Level(70, 30, 'male').key, 'top');
+  assert.equal(E.vo2Level(25, 30, 'male').key, 'vlow');
+  // +1 ml/kg/min ≈ 0,2 Jahre (Kodama: 13 % je MET, gedämpft)
+  const f = E.vo2maxEstimate(demo120, demo120.days.length - 1, { weight: 78 });
+  assert.equal(f.perMl, 0.2);
+  // Coach-Kontext: eigene Schätzung mit Spanne, keine Garmin-Werte
+  const i = demo120.days.length - 1;
+  const ctx = E.coachContext(demo120, {}, i, { weight: 78, waist: 86 });
+  assert.match(ctx, /Cardio-Fitness \(VO₂max, von Puls geschätzt\): \d+,\d ml\/kg\/min \(Spanne \d+,\d–\d+,\d; aus \d+ Fahrten mit Leistungsmesser\)/);
+  assert.match(ctx, /Fitness-Alter \d+/);
+  assert.match(ctx, /Puls-Alter/);
+  assert.doesNotMatch(ctx, GARMIN_SCORE_TEXT);
+  assert.doesNotMatch(E.coachContext(demo120, {}, i, {}), GARMIN_SCORE_TEXT);
+  // Tageswerte und Tabellen enthalten keine VO₂max-Felder (Garmin-Grundsatz)
+  assert.deepEqual(garminScoresIn(E.daysTable(demo120, demo120.days[0].date, demo120.days[i].date)), []);
+  assert.deepEqual(garminScoresIn(E.dayDetails(demo120, demo120.days[i].date, DEMO120.journal)), []);
+});
+
+test('P20 Review: Gewicht fehlt trotz grober Schätzung, Perzentil 1–99, Tempo geviertelt, Bezug „typisch“', () => {
+  // Max-Puls eingetragen, Fahrten mit Leistung, aber kein Gewicht: grobe Schätzung (Uth) – und trotzdem zum Gewicht auffordern
+  const m = E.analyze(DEMO120, { maxHr: 188 });
+  const i = m.days.length - 1;
+  const f = E.vo2maxEstimate(m, i, {});
+  assert.equal(f.rough, true);
+  assert.equal(f.needWeight, true);
+  assert.ok(f.value != null);
+  assert.match(E.cardioLine(m, i, {}), /grobe Schätzung.*Gewicht fehlt/);
+  const ht = E.healthTrends(m, i, {}).items.find((x) => x.key === 'vo2');
+  assert.equal(ht.label, 'Cardio-Fitness (grob)');
+  // grobe Schätzung zählt nicht ins Puls-Alter
+  assert.ok(!E.healthAge(m, i, {}).items.some((x) => x.key === 'vo2'));
+  // Perzentil nie 0 oder 100 („besser als 100 %“)
+  assert.equal(E.vo2Level(95, 30, 'male').pct, 99);
+  assert.equal(E.vo2Level(8, 30, 'male').pct, 1);
+  assert.equal(E.vo2Level(95, 30, 'male').key, 'top');
+  // Tempo des Alterns: Theil-Sen-Steigung, geviertelt
+  const p = E.paceOfAging(demo120, demo120.days.length - 1, { profile: { weight: 78 } });
+  const raw = 1 + ((p.now - p.then) / p.days) * 365;
+  assert.ok(Math.abs(p.pace - E.clamp(1 + (raw - 1) * E.AGE_RISK.paceDamp, -1, 3)) <= 0.15, `${JSON.stringify(p)} roh ${raw}`);
+  // Coach-Kontext: Cardio-Fitness gegen das Typische, nicht gegen die eigene Basis
+  const ctx = E.coachContext(demo120, {}, demo120.days.length - 1, { weight: 78 });
+  assert.match(ctx, /Cardio-Fitness [\d.]+ ml\/kg\/min \(typisch für Alter und Geschlecht [\d.]+, [+−±][\d,]+\)/);
+  assert.doesNotMatch(ctx, GARMIN_SCORE_TEXT);
 });

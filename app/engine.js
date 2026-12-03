@@ -600,6 +600,8 @@ export function resolveSettings(user = {}, profile = {}, rawDays = [], year = ne
     age,
     maxHrAuto,
     maxHr: Number(user.maxHr) || maxHrAuto,
+    // Herkunft des Max-Pulses: von dir eingetragen, in deinen Einheiten gemessen oder nur nach Formel (Tanaka)
+    maxHrSrc: Number(user.maxHr) ? 'user' : observed != null && observed >= tanaka ? 'measured' : 'formula',
     sleepNeedAuto: SLEEP_PRIOR,
     sleepNeed: manualNeed || SLEEP_PRIOR,
     sleepBase: { base: manualNeed || SLEEP_PRIOR, n: 0, median: null, workWake: null, free: [], manual: !!manualNeed },
@@ -2464,11 +2466,358 @@ export function weeklyAssessment(model, i) {
   return { ...w, verdict, bullets, rows, reds: reds.length, monthNote: weekMonthNote(model, i, verdict, rows) };
 }
 
+// ---------------------------------------------------------------- Cardio-Fitness (VO₂max, von Puls geschätzt)
+
+/** FRIEND-Register (Kaminsky 2015, Laufband): Median der VO₂max je Lebensjahrzehnt 20–29 … 70–79 (ml/kg/min). */
+export const VO2_NORM = { male: [48.0, 42.4, 37.8, 32.6, 28.2, 24.4], female: [37.6, 30.9, 27.7, 24.2, 20.9, 18.3] };
+/** Stufen nach Perzentil in deiner Alters- und Geschlechtsgruppe (Einteilung wie ACSM/FRIEND). */
+export const VO2_LEVELS = [
+  { key: 'vlow', label: 'sehr niedrig', from: 0 },
+  { key: 'low', label: 'niedrig', from: 20 },
+  { key: 'mid', label: 'mittel', from: 40 },
+  { key: 'good', label: 'gut', from: 60 },
+  { key: 'vgood', label: 'sehr gut', from: 80 },
+  { key: 'top', label: 'hervorragend', from: 95 },
+];
+export const VO2 = {
+  weeks: 6, // Schätzung = Median der letzten 6 Wochen
+  rideWeeks: 8, // Rad: Regression über die Fahrten der letzten 8 Wochen
+  minRides: 2,
+  priorRel: 0.15, // Vorwissen für die Steigung Puls/Watt: Gerade durch den Ruhepuls (Swain: %HFR ≈ %VO₂R) ±15 %
+  hrSd: 4, // typische Streuung des Ø-Pulses bei gleicher Leistung (bpm)
+  maxHrSd: { user: 4, measured: 4, formula: 10 }, // Unsicherheit des Max-Pulses (Tanaka-Formel ±10 bpm)
+  sys: { bike: 2.5, run: 3.5, walk: 4.5 }, // persönliche Abweichung von den ACSM-Gleichungen (Wirkungsgrad, Laufökonomie)
+  rand: { run: 3, walk: 4 }, // Streuung je Einheit
+  uthSd: 6, // Uth 2004: 15,3 · Max-Puls ÷ Ruhepuls
+  huntSd: { male: 5.7, female: 5.14 }, // Nes 2011 (HUNT): Standardfehler der Schätzung
+  minSd: 3,
+  cv: 0.25, // Streuung der Normwerte (Anteil vom Median) – Perzentil angenähert
+  trendDays: 90,
+  range: [12, 90], // plausible Werte
+};
+const VO2_PART = { bike: 'Rad mit Leistungsmesser', run: 'Läufe', walk: 'Gehen und Wandern', uth: 'Max-Puls ÷ Ruhepuls (Uth)', hunt: 'Alter, Taille, Ruhepuls, Aktivität (HUNT)' };
+
+/** Typische VO₂max (Median) für Alter und Geschlecht – zwischen den Jahrzehnten linear, ab 75 fortgeschrieben. */
+export function vo2Norm(age, sex) {
+  const t = VO2_NORM[sex === 'female' ? 'female' : 'male'];
+  const x = ((isNum(age) ? age : 35) - 25) / 10;
+  if (x <= 0) return t[0];
+  const k = Math.min(t.length - 2, Math.floor(x));
+  return Math.max(10, t[k] + (t[k + 1] - t[k]) * (x - k));
+}
+/** Fitness-Alter: das Alter, für das deine VO₂max typisch wäre (20–90). */
+export function fitnessAge(v, sex) {
+  const t = VO2_NORM[sex === 'female' ? 'female' : 'male'];
+  if (!isNum(v)) return null;
+  if (v >= t[0]) return Math.max(20, Math.round(25 - ((v - t[0]) / (t[0] - t[1])) * 10));
+  let lo = 25;
+  let hi = 90;
+  if (v <= vo2Norm(hi, sex)) return hi;
+  for (let k = 0; k < 40; k++) {
+    const mid = (lo + hi) / 2;
+    if (vo2Norm(mid, sex) > v) lo = mid;
+    else hi = mid;
+  }
+  return Math.round((lo + hi) / 2);
+}
+/** Normstufe: Perzentil gegen den Median deiner Gruppe (Streuung 25 % vom Median angenommen). */
+export function vo2Level(v, age, sex) {
+  const norm = vo2Norm(age, sex);
+  // 1–99: „besser als 0 %“ oder „100 %“ wäre bei einer Schätzung Unsinn
+  const pct = clamp(Math.round(100 * normCdf((v - norm) / (VO2.cv * norm))), 1, 99);
+  const lvl = [...VO2_LEVELS].reverse().find((x) => pct >= x.from) || VO2_LEVELS[0];
+  return { ...lvl, pct, norm: round1(norm) };
+}
+
+/** Theil-Sen-Gerade: Median aller paarweisen Steigungen – robust gegen Ausreißer. */
+export function theilSen(xs, ys) {
+  const pts = xs.map((x, k) => [x, ys[k]]).filter(([x, y]) => isNum(x) && isNum(y));
+  if (pts.length < 2) return null;
+  const slopes = [];
+  for (let a = 0; a < pts.length; a++) for (let b = a + 1; b < pts.length; b++) if (pts[b][0] !== pts[a][0]) slopes.push((pts[b][1] - pts[a][1]) / (pts[b][0] - pts[a][0]));
+  if (!slopes.length) return null;
+  const slope = median(slopes);
+  return { slope, intercept: median(pts.map(([x, y]) => y - slope * x)), n: pts.length };
+}
+
+/** Gewicht für die Schätzung: deins aus dem Profil (bleibt auf dem Gerät), sonst von Garmin. */
+const bodyKg = (model, profile) => {
+  const kg = Number(profile?.weight) || Number(model?.profile?.weight) || null;
+  return kg && kg >= 30 && kg <= 300 ? kg : null;
+};
+const waistCm = (profile) => {
+  const w = Number(profile?.waist);
+  return w >= 50 && w <= 200 ? w : null;
+};
+
+/** Gleichmäßige Fahrten mit Leistung (Puls gegen Watt) – je Modell einmal. */
+const ridePtsCache = new WeakMap();
+function vo2Rides(model) {
+  let p = ridePtsCache.get(model);
+  if (!p) {
+    p = [];
+    model.days.forEach((d, i) => {
+      for (const a of d.acts || []) {
+        const r = Sp.steadyRide(a, d.rhrRef, model.settings.maxHr);
+        if (r) p.push({ i, rhr: d.rhrRef, ...r });
+      }
+    });
+    ridePtsCache.set(model, p);
+  }
+  return p;
+}
+
+/**
+ * Rad: Regression Ø-Puls = a + s · Ø-Leistung über die Fahrten der 8 Wochen bis Tag k, verlängert bis zum Max-Puls
+ * → Leistung bei VO₂max, dann ACSM: VO₂ = 10,8 · W/kg + 7. Die Steigung wird zu einer Geraden durch den Ruhepuls bei
+ * Ruhe-Sauerstoff (3,5) gezogen – das trägt, solange deine Fahrten kaum unterschiedlich hart waren.
+ */
+function rideVo2At(model, k, kg, rides) {
+  const win = rides.filter((r) => r.i <= k && r.i > k - VO2.rideWeeks * 7);
+  const n = win.length;
+  if (n < VO2.minRides) return null;
+  const W = mean(win.map((r) => r.w));
+  const H = mean(win.map((r) => r.hr));
+  const R = mean(win.map((r) => r.rhr));
+  let sxx = 0;
+  let sxy = 0;
+  for (const r of win) {
+    sxx += (r.w - W) ** 2;
+    sxy += (r.w - W) * (r.hr - H);
+  }
+  const w0 = (-3.5 * kg) / 10.8; // Leistung, bei der ACSM Ruhe-Sauerstoff ergibt
+  const s0 = (H - R) / (W - w0);
+  if (!(s0 > 0.05)) return null;
+  // Gewicht des Vorwissens in W²: bei eng beieinander liegenden Fahrten trägt es, bei breiter Streuung die Daten
+  const lam = (VO2.hrSd / (VO2.priorRel * s0)) ** 2;
+  const s = (sxy + lam * s0) / (sxx + lam);
+  if (!(s > 0.05)) return null;
+  const a = H - s * W;
+  const ss = win.reduce((t, r) => t + (r.hr - a - s * r.w) ** 2, 0);
+  const sig2 = (ss + 2 * VO2.hrSd ** 2) / Math.max(1, n); // (n − 2) Freiheitsgrade + 2 aus dem Vorwissen
+  const M = model.settings.maxHr;
+  const wMax = W + (M - H) / s;
+  const varW = sig2 / (n * s * s) + ((M - H) ** 2 / s ** 4) * (sig2 / (sxx + lam));
+  const f = 10.8 / kg;
+  const v = f * wMax + 7;
+  if (!(v >= VO2.range[0] && v <= VO2.range[1])) return null;
+  return { v, sd: Math.sqrt(f * f * varW + VO2.sys.bike ** 2), kHr: f / s, n, w: wMax };
+}
+
+/** HUNT-Aktivitätsindex (Häufigkeit × Intensität × Dauer) aus deinen Einheiten der letzten 6 Wochen. */
+export function paIndex(model, i) {
+  const S = model.settings;
+  const from = Math.max(0, i - VO2.weeks * 7 + 1);
+  const ses = [];
+  for (let k = from; k <= i; k++) {
+    const d = model.days[k];
+    for (const a of d.acts || []) {
+      if (!isNum(a.dur) || a.dur < 600) continue;
+      // Wie hart: deine Anstrengung (1–10), sonst der Puls (Anteil der Herzfrequenzreserve)
+      const rpe = isNum(a.rpe) ? a.rpe : isNum(a.rpeEst) ? a.rpeEst : null;
+      const hrr = isNum(a.avgHr) && isNum(d.rhrRef) ? (a.avgHr - d.rhrRef) / (S.maxHr - d.rhrRef) : null;
+      const score = rpe != null ? (rpe >= 9 ? 10 : rpe >= 4 ? 5 : 1) : hrr != null ? (hrr >= 0.8 ? 10 : hrr >= 0.5 ? 5 : 1) : null;
+      ses.push({ min: a.dur / 60, score });
+    }
+  }
+  const weeks = (i - from + 1) / 7;
+  const perWeek = ses.length / weeks;
+  const freq = perWeek < 0.75 ? 0 : perWeek < 1.75 ? 1 : perWeek < 3.5 ? 2.5 : 5;
+  const mid = median(ses.map((x) => x.score).filter(isNum)) ?? 1;
+  const intensity = [1, 5, 10].reduce((a, b) => (Math.abs(b - mid) < Math.abs(a - mid) ? b : a));
+  const min = median(ses.map((x) => x.min)) ?? 0;
+  const dur = min < 15 ? 0.1 : min < 30 ? 0.38 : min <= 60 ? 0.75 : 1;
+  return { value: round1(freq * intensity * dur), perWeek: round1(perWeek), freq, intensity, dur };
+}
+
+/** Woraus die Schätzung stammt, als kurzer Satzteil („23 Fahrten mit Leistungsmesser und 4 Läufen“). */
+export function vo2SourceText(f) {
+  const one = (p) =>
+    ({
+      bike: `${p.n} ${p.n === 1 ? 'Fahrt' : 'Fahrten'} mit Leistungsmesser`,
+      run: `${p.n} ${p.n === 1 ? 'Lauf' : 'Läufen'}`,
+      walk: `${p.n} ${p.n === 1 ? 'Tour' : 'Touren'} zu Fuß`,
+      uth: 'Max-Puls ÷ Ruhepuls (Uth)',
+      hunt: 'Alter, Taille, Ruhepuls und Aktivität (HUNT-Modell)',
+    })[p.key];
+  return joinDe((f?.parts || []).map(one));
+}
+
+const vo2Cache = new WeakMap();
+
+/**
+ * Cardio-Fitness (VO₂max in ml/kg/min), von Puls geschätzt – Garmins eigene VO₂max zählt nicht.
+ * (a) Rad mit Leistungsmesser, (b) Gehen und Laufen mit GPS-Tempo (ACSM, Ø-Puls als Anteil der Herzfrequenzreserve
+ * = Anteil der Sauerstoffreserve, Swain), (c) Rückfall ohne passende Einheiten: Uth (nur mit gemessenem Max-Puls)
+ * bzw. HUNT-Modell (mit Taille) – als grobe Schätzung gekennzeichnet. Quellen inverse-varianz-gewichtet,
+ * je Quelle Median der letzten 6 Wochen; dazu Normstufe, Fitness-Alter und Trend über 90 Tage.
+ */
+export function vo2maxEstimate(model, i = model.days.length - 1, profile = {}, { trend = true } = {}) {
+  if (!model?.days?.length || i < 0) return null;
+  const kg = bodyKg(model, profile);
+  const waist = waistCm(profile);
+  let cache = vo2Cache.get(model);
+  if (!cache) vo2Cache.set(model, (cache = new Map()));
+  const ck = `${i}|${kg}|${waist}|${trend}`;
+  if (cache.has(ck)) return cache.get(ck);
+  const S = model.settings;
+  const M = S.maxHr;
+  const from = Math.max(0, i - VO2.weeks * 7 + 1);
+  const src = S.maxHrSrc || 'formula';
+  const parts = [];
+  // (a) Rad: je Fahrt-Tag der letzten 6 Wochen eine Regression über 8 Wochen, davon der Median
+  const rides = vo2Rides(model);
+  const recentRides = rides.filter((r) => r.i >= from && r.i <= i);
+  if (kg && recentRides.length) {
+    const pts = [...new Set(recentRides.map((r) => r.i))].map((k) => rideVo2At(model, k, kg, rides)).filter(Boolean);
+    if (pts.length) {
+      const last = pts[pts.length - 1];
+      parts.push({ key: 'bike', v: median(pts.map((p) => p.v)), sd: median(pts.map((p) => p.sd)), kHr: median(pts.map((p) => p.kHr)), n: last.n, w: last.w });
+    }
+  }
+  // (b) Gehen und Laufen: je Einheit eine Schätzung, Median je Art
+  const gait = { run: [], walk: [] };
+  for (let k = from; k <= i; k++) {
+    const d = model.days[k];
+    if (!isNum(d.rhrRef)) continue;
+    for (const a of d.acts || []) {
+      const g = Sp.gaitVo2(a);
+      if (!g || !isNum(a.avgHr)) continue;
+      const hrr = (a.avgHr - d.rhrRef) / (M - d.rhrRef);
+      if (!(hrr >= Sp.CARDIO.hrr[0] && hrr <= Sp.CARDIO.hrr[1])) continue;
+      const v = 3.5 + (g.vo2 - 3.5) / hrr;
+      if (v >= VO2.range[0] && v <= VO2.range[1]) gait[g.mode].push({ v, kHr: (v - 3.5) / (M - d.rhrRef) });
+    }
+  }
+  for (const mode of ['run', 'walk']) {
+    const g = gait[mode];
+    if (g.length) parts.push({ key: mode, v: median(g.map((x) => x.v)), sd: Math.sqrt(VO2.sys[mode] ** 2 + VO2.rand[mode] ** 2 / g.length), kHr: median(g.map((x) => x.kHr)), n: g.length });
+  }
+  // (c) Rückfall ohne passende Einheiten: grobe Schätzung
+  const rough = !parts.length;
+  const rhrs = model.days.slice(from, i + 1).map((d) => d.rhrRef).filter(isNum);
+  const rhr = rhrs.length ? median(rhrs) : null;
+  if (rough && rhr) {
+    if (src !== 'formula') parts.push({ key: 'uth', v: (15.3 * M) / rhr, sd: VO2.uthSd, kHr: 15.3 / rhr, n: 0 });
+    if (waist && S.birthYear) {
+      const pa = paIndex(model, i);
+      const v = S.sex === 'female' ? 74.736 - 0.247 * S.age - 0.259 * waist - 0.114 * rhr + 0.198 * pa.value : 100.27 - 0.296 * S.age - 0.369 * waist - 0.155 * rhr + 0.226 * pa.value;
+      if (v >= VO2.range[0] && v <= VO2.range[1]) parts.push({ key: 'hunt', v, sd: VO2.huntSd[S.sex === 'female' ? 'female' : 'male'], kHr: 0, n: 0, pa });
+    }
+  }
+  const needWeight = !kg && recentRides.length > 0;
+  let out;
+  if (!parts.length) {
+    out = { value: null, rough, needWeight, needWaist: !waist, maxHrSrc: src, parts: [] };
+  } else {
+    const wsum = parts.reduce((t, p) => t + 1 / p.sd ** 2, 0);
+    const v = parts.reduce((t, p) => t + p.v / p.sd ** 2, 0) / wsum;
+    const kHr = parts.reduce((t, p) => t + p.kHr / p.sd ** 2, 0) / wsum;
+    // Der Max-Puls steckt in allen Belastungs-Schätzungen – seine Unsicherheit mittelt sich nicht heraus
+    const sd = Math.max(VO2.minSd, Math.sqrt(1 / wsum + (kHr * VO2.maxHrSd[src]) ** 2));
+    const lvl = vo2Level(v, S.age, S.sex);
+    const main = parts.reduce((a, b) => (1 / b.sd ** 2 > 1 / a.sd ** 2 ? b : a));
+    out = {
+      value: round1(v),
+      sd: round1(sd),
+      lo: round1(v - sd),
+      hi: round1(v + sd),
+      rough,
+      source: main.key,
+      parts: parts.map((p) => ({ key: p.key, label: VO2_PART[p.key], value: round1(p.v), sd: round1(Math.sqrt(p.sd ** 2 + (p.kHr * VO2.maxHrSd[src]) ** 2)), n: p.n, share: Math.round((100 / p.sd ** 2 / wsum)) })),
+      n: parts.reduce((t, p) => t + (p.n || 0), 0),
+      level: { key: lvl.key, label: lvl.label, pct: lvl.pct },
+      norm: lvl.norm,
+      fitAge: fitnessAge(v, S.sex),
+      perMl: round1(Math.abs(ageYears(Math.exp(Math.log(AGE_RISK.vo2.rr) / AGE_RISK.vo2.per)))),
+      needWeight,
+      needWaist: rough && !waist,
+      maxHrSrc: src,
+      kg,
+      trend: null,
+    };
+    if (trend && !rough) {
+      const xs = [];
+      const ys = [];
+      for (let k = i - VO2.trendDays; k <= i; k += 15) {
+        const e = k === i ? out : k >= 0 ? vo2maxEstimate(model, k, profile, { trend: false }) : null;
+        if (e?.value != null && !e.rough) {
+          xs.push(k);
+          ys.push(e.value);
+        }
+      }
+      const ts = xs.length >= 4 && xs[xs.length - 1] - xs[0] >= 60 ? theilSen(xs, ys) : null;
+      if (ts) out.trend = { delta: round1(ts.slope * VO2.trendDays), days: VO2.trendDays, from: round1(ts.intercept + ts.slope * (i - VO2.trendDays)) };
+    }
+  }
+  cache.set(ck, out);
+  return out;
+}
+
 // ---------------------------------------------------------------- Puls-Alter (wie Whoops Healthspan)
 
-/** Schätzt ein „biologisches“ Alter aus Fitness, Schlaf und Aktivität der letzten 30 Tage.
- *  Jede Größe verschiebt das Alter um wenige Jahre (gedeckelt), grob nach Studienlage. */
-export function healthAge(model, i = model.days.length - 1) {
+/**
+ * Puls-Alter aus Risiko-Verhältnissen der Studien: Das Sterberisiko verdoppelt sich etwa alle 8 Jahre (Gompertz),
+ * also entspricht ein Risiko-Verhältnis RR rund 11,5 · ln(RR) Jahren. Gedämpft mit α = 0,5 (die Faktoren hängen
+ * zusammen, Studien messen anders als die Uhr), je Faktor höchstens ±5 Jahre, verglichen mit dem, was für dein Alter
+ * und Geschlecht typisch ist.
+ */
+export const AGE_RISK = {
+  gompertz: 11.5, // Jahre je Einheit ln(Risiko): 1 ÷ 0,087 (Verdopplung alle 8 Jahre)
+  alpha: 0.5,
+  cap: 5,
+  rhr: { rr: 1.09, per: 10, ref: { male: 62, female: 65 } }, // Zhang 2016 (CMAJ): je 10 bpm; Bezug: typischer Ruhepuls am Handgelenk
+  vo2: { rr: 0.87, per: 3.5 }, // Kodama 2009 (JAMA): je MET = 3,5 ml/kg/min; Bezug: FRIEND-Median
+  steps: { knots: [[3553, 1], [5801, 0.6], [7842, 0.55], [10901, 0.47]], old: 7842, ref: { young: 7000, old: 6000 } }, // Paluch 2022 (Lancet Public Health)
+  sleep: { lo: 7, hi: 9, short: 1.12, long: 1.3, per: 1.5 }, // Cappuccio 2010 (Sleep): je 1,5 Std. unter 7 bzw. über 9 Std.
+  sri: { median: 81, sd: 9.3, low: 1.53, high: 0.9, z: 1.645 }, // Windred 2024 (Median, Streuung), Cribb 2023 (5./95. Perzentil)
+  strength: { knots: [[0, 1], [30, 0.86], [60, 0.86], [140, 0.9]], ref: 15 }, // Momma 2022 (BJSM): Minuten pro Woche, J-förmig
+  move: { knots: [[0, 1], [75, 0.8], [225, 0.69], [375, 0.63], [600, 0.61]], ref: 150 }, // Arem 2015 (JAMA IM): Minuten pro Woche (intensiv ×2)
+  paceDamp: 0.25, // Tempo des Alterns: Steigung geviertelt wie bisher – 30-Tage-Schnitte schwanken, sonst klebt der Wert an −1 bzw. 3
+};
+/** Jahre aus einem Risiko-Verhältnis (gedämpft, gedeckelt). */
+export const ageYears = (rr) => clamp(AGE_RISK.gompertz * AGE_RISK.alpha * Math.log(rr), -AGE_RISK.cap, AGE_RISK.cap);
+/** Risiko-Kurve aus Stützstellen [x, RR], dazwischen log-linear, außerhalb flach. */
+function knotRr(knots, x) {
+  if (x <= knots[0][0]) return knots[0][1];
+  for (let k = 1; k < knots.length; k++) {
+    const [x1, r1] = knots[k];
+    if (x <= x1) {
+      const [x0, r0] = knots[k - 1];
+      return Math.exp(Math.log(r0) + ((x - x0) / (x1 - x0)) * (Math.log(r1) - Math.log(r0)));
+    }
+  }
+  return knots[knots.length - 1][1];
+}
+/** Risiko-Verhältnisse je Faktor (gegenüber dem Bezugswert 1). */
+export const ageRisk = {
+  rhr: (bpm, sex) => AGE_RISK.rhr.rr ** ((bpm - AGE_RISK.rhr.ref[sex === 'female' ? 'female' : 'male']) / AGE_RISK.rhr.per),
+  vo2: (v, age, sex) => AGE_RISK.vo2.rr ** ((v - vo2Norm(age, sex)) / AGE_RISK.vo2.per),
+  steps: (n, age) => {
+    const R = AGE_RISK.steps;
+    const old = age >= 60;
+    const at = (x) => knotRr(R.knots, old ? Math.min(x, R.old) : x);
+    return at(n) / at(old ? R.ref.old : R.ref.young);
+  },
+  sleep: (h) => {
+    const R = AGE_RISK.sleep;
+    return h < R.lo ? R.short ** ((R.lo - h) / R.per) : h > R.hi ? R.long ** ((h - R.hi) / R.per) : 1;
+  },
+  sri: (sri) => {
+    const R = AGE_RISK.sri;
+    const z = (sri - R.median) / R.sd;
+    return Math.exp(z < 0 ? (-z / R.z) * Math.log(R.low) : (z / R.z) * Math.log(R.high));
+  },
+  strength: (min) => knotRr(AGE_RISK.strength.knots, min) / knotRr(AGE_RISK.strength.knots, AGE_RISK.strength.ref),
+  move: (min) => knotRr(AGE_RISK.move.knots, min) / knotRr(AGE_RISK.move.knots, AGE_RISK.move.ref),
+};
+
+/**
+ * Schätzt ein „biologisches“ Alter aus Cardio-Fitness, Ruhepuls, Schlaf, Schritten und Krafttraining der letzten
+ * 30 Tage (Cardio-Fitness: 6 Wochen). Ohne Belastungs-Schätzung der Cardio-Fitness zählen stattdessen deine
+ * Ausdauer-Minuten (die grobe Schätzung käme fast nur aus dem Ruhepuls, der schon zählt).
+ */
+export function healthAge(model, i = model.days.length - 1, profile = {}) {
   const S = model.settings;
   if (!S.birthYear) return null;
   const all = model.days.slice(Math.max(0, i - 29), i + 1);
@@ -2479,52 +2828,53 @@ export function healthAge(model, i = model.days.length - 1) {
     return v.length >= 7 ? mean(v) : null;
   };
   const items = [];
-  const add = (key, label, value, years, better) => items.push({ key, label, value, years: Math.round(years * 10) / 10, better });
+  const add = (key, label, value, rr, better) => items.push({ key, label, value, rr: Math.round(rr * 1000) / 1000, years: Math.round(ageYears(rr) * 10) / 10, better });
 
+  const fit = vo2maxEstimate(model, i, profile, { trend: false });
+  if (fit?.value != null && !fit.rough) add('vo2', 'Cardio-Fitness', `${de(fit.value)} ml/kg/min`, ageRisk.vo2(fit.value, S.age, S.sex), 'Ausdauer hebt sie am stärksten: 2–3 Einheiten pro Woche, dazu einmal kurze, harte Intervalle.');
   const rhr = avg(all, (d) => d.rhr);
-  if (rhr != null) add('rhr', 'Ruhepuls', `${Math.round(rhr)} bpm`, clamp((rhr - 60) * 0.15, -2.5, 3), 'Regelmäßiges Ausdauertraining senkt den Ruhepuls.');
+  if (rhr != null) add('rhr', 'Ruhepuls', `${Math.round(rhr)} bpm`, ageRisk.rhr(rhr, S.sex), 'Ausdauertraining, genug Schlaf und wenig Alkohol senken den Ruhepuls.');
   const sleepH = avg(all, (d) => (d.sleepMin != null ? d.sleepMin / 60 : null));
-  if (sleepH != null) {
-    const y = sleepH < 7 ? clamp((7 - sleepH) * 1.2, 0, 3) : sleepH > 9 ? clamp((sleepH - 9) * 1, 0, 2) : -0.5;
-    add('sleep', 'Schlafdauer', `${fmtDur(sleepH * 60)} Std.`, y, '7–9 Stunden pro Nacht sind ideal.');
-  }
+  if (sleepH != null) add('sleep', 'Schlafdauer', `${fmtDur(sleepH * 60)} Std.`, ageRisk.sleep(sleepH), '7–9 Stunden pro Nacht sind ideal.');
   // Schlafrhythmus: SRI über 30 Tage (UK Biobank: unregelmäßiger Schlaf sagt die Sterblichkeit stärker voraus als die Dauer)
   const sri30 = sriWindow(model.days, i, 30, model.days[i], 14);
-  if (sri30 != null) add('sri', 'Schlafrhythmus', `SRI ${sri30}`, clamp((70 - sri30) / 20, -1.5, 1.5), `Jeden Tag ähnliche Einschlaf- und Aufstehzeiten, auch am Wochenende (Ziel: SRI ab ${SRI_GOAL}).`);
-  const z13 = avg(full, (d) => (d.zoneMin ? d.zoneMin[0] + d.zoneMin[1] + d.zoneMin[2] : null));
-  if (z13 != null) add('z13', 'Zonen 1–3 (Woche)', `${fmtDur(z13 * 7)} Std.`, clamp(1.2 - ((z13 * 7) / 150) * 1.4, -1.5, 1.2), 'Mindestens 2,5 Std. pro Woche mit leicht erhöhtem Puls (zügiges Gehen, lockeres Radeln).');
-  const z45 = avg(full, (d) => (d.zoneMin ? d.zoneMin[3] + d.zoneMin[4] : null));
-  if (z45 != null) add('z45', 'Zonen 4–5 (Woche)', `${fmtDur(z45 * 7)} Std.`, clamp(0.6 - (z45 * 7) / 40, -1.2, 0.6), 'Ein bis zwei kurze, harte Einheiten (Intervalle) pro Woche halten das Herz jung.');
+  if (sri30 != null) add('sri', 'Schlafrhythmus', `SRI ${sri30}`, ageRisk.sri(sri30), `Jeden Tag ähnliche Einschlaf- und Aufstehzeiten, auch am Wochenende (Ziel: SRI ab ${SRI_GOAL}).`);
   if (full.length >= 14) {
     const strengthMin = full.reduce((t, d) => t + d.acts.filter((a) => Sp.activityKind(a) === 'gym').reduce((u, a) => u + (a.dur || 0) / 60, 0), 0);
     const week = (strengthMin * 7) / full.length;
-    add('strength', 'Krafttraining (Woche)', `${fmtDur(week)} Std.`, clamp(0.6 - week / 90, -1.2, 0.6), 'Zwei Kraft-Einheiten pro Woche schützen Muskeln, Knochen und Stoffwechsel.');
+    add('strength', 'Krafttraining (Woche)', `${fmtDur(week)} Std.`, ageRisk.strength(week), '30–60 Minuten Krafttraining pro Woche senken das Risiko am meisten.');
+  }
+  if (!items.some((x) => x.key === 'vo2')) {
+    // Moderat = Zone 1 (50–60 % der Herzfrequenzreserve), intensiv = ab Zone 2 und zählt doppelt (WHO)
+    const move = avg(full, (d) => (d.zoneMin ? d.zoneMin[0] + 2 * (d.zoneMin[1] + d.zoneMin[2] + d.zoneMin[3] + d.zoneMin[4]) : null));
+    if (move != null) add('move', 'Ausdauer-Minuten (Woche)', `${fmtDur(move * 7)} Std.`, ageRisk.move(move * 7), 'Mindestens 150 Minuten pro Woche mit erhöhtem Puls – intensive Minuten zählen doppelt.');
   }
   const steps = avg(full, (d) => d.stats?.steps);
-  if (steps != null) add('steps', 'Schritte', `${Math.round(steps / 100) * 100}/Tag`, clamp(((7000 - steps) / 2000) * 0.7, -1.2, 1.5), 'Ab 7.000–8.000 Schritten am Tag sinkt das Risiko deutlich.');
+  if (steps != null) add('steps', 'Schritte', `${Math.round(steps / 100) * 100}/Tag`, ageRisk.steps(steps, S.age), S.age >= 60 ? 'Bis etwa 6.000–8.000 Schritte am Tag sinkt das Risiko deutlich.' : 'Bis etwa 8.000–10.000 Schritte am Tag sinkt das Risiko deutlich.');
 
   if (items.length < 3) return null;
   const diff = items.reduce((t, x) => t + x.years, 0);
-  return { age: S.age, pulsAge: Math.round((S.age + diff) * 10) / 10, diff: Math.round(diff * 10) / 10, items: items.sort((a, b) => b.years - a.years) };
+  return { age: S.age, pulsAge: Math.round((S.age + diff) * 10) / 10, diff: Math.round(diff * 10) / 10, items: items.sort((a, b) => b.years - a.years), vo2: fit?.value != null ? fit : null };
 }
 
 export const isStrength = (type) => /strength|weight|krafttraining|hiit|functional/i.test(type || '');
 
 /**
  * Tempo des Alterns: wie schnell sich dein Puls-Alter verändert – 1,0 = ein Jahr pro Jahr.
- * Geglättet aus 4 Wochenwerten jetzt gegen 4 Wochenwerte 60 Tage früher.
+ * Theil-Sen-Steigung über die Wochenwerte der letzten 90 Tage (robust gegen einzelne Ausreißer-Wochen), geviertelt wie bisher.
  */
-export function paceOfAging(model, i = model.days.length - 1, back = 60) {
-  const at = (k) => {
-    const v = [0, 7, 14, 21].map((o) => healthAge(model, k - o)?.pulsAge).filter(isNum);
-    return v.length >= 3 ? mean(v) : null;
-  };
-  if (i - back < 27) return null;
-  const now = at(i);
-  const then = at(i - back);
-  if (now == null || then == null) return null;
-  const pace = clamp(1 + ((now - then) * 365) / back / 4, -1, 3);
-  return { pace: Math.round(pace * 10) / 10, now: Math.round(now * 10) / 10, then: Math.round(then * 10) / 10, days: back };
+export function paceOfAging(model, i = model.days.length - 1, { back = 90, profile = {} } = {}) {
+  const xs = [];
+  for (let k = i - back; k <= i; k += 7) if (k >= 0) xs.push(k);
+  if (xs[xs.length - 1] !== i) xs.push(i);
+  const pts = xs.map((k) => [k, healthAge(model, k, profile)?.diff]).filter(([, y]) => isNum(y));
+  if (pts.length < 6 || pts[pts.length - 1][0] - pts[0][0] < 60) return null;
+  const ts = theilSen(pts.map((p) => p[0]), pts.map((p) => p[1]));
+  if (!ts) return null;
+  const age = model.settings.age;
+  const pace = clamp(1 + ts.slope * 365 * AGE_RISK.paceDamp, -1, 3);
+  const x0 = pts[0][0];
+  return { pace: Math.round(pace * 10) / 10, now: Math.round((age + ts.intercept + ts.slope * i) * 10) / 10, then: Math.round((age + ts.intercept + ts.slope * x0) * 10) / 10, days: i - x0, n: pts.length };
 }
 
 /** Muskel-Belastung einer Kraft- oder HIIT-Einheit (0–10), aus Dauer und Puls-Belastung (eigener Strain). */
@@ -2800,7 +3150,7 @@ export function nutritionPlan(model, i, profile = {}, journal = {}, { partial = 
  * Letzte 7 Tage gegen deine eigene Basis (die bis zu 60 Tage davor) – plus Hinweise, wann ein Arzt draufschauen sollte.
  * Schwellen orientieren sich an üblichen Faustregeln aus Sportmedizin und Schlafmedizin; keine Diagnose.
  */
-export function healthTrends(model, i = model.days.length - 1) {
+export function healthTrends(model, i = model.days.length - 1, profile = {}) {
   const days = model.days;
   const recent = days.slice(Math.max(0, i - 6), i + 1);
   const two = days.slice(Math.max(0, i - 13), i + 1);
@@ -2883,6 +3233,11 @@ export function healthTrends(model, i = model.days.length - 1) {
   const stepsNow = avg(recent.slice(0, -1), (x) => x.stats?.steps, 3);
   if (stepsNow != null) items.push({ key: 'steps', label: 'Schritte (Ø)', unit: '', value: Math.round(stepsNow / 100) * 100, base: null, delta: null, status: stepsNow >= 8000 ? 'good' : stepsNow < 5000 ? 'watch' : 'ok', text: 'Ab ca. 7.000–8.000 Schritten am Tag sinkt das Sterberisiko deutlich (Meta-Analysen).' });
 
+  // Cardio-Fitness (von Puls geschätzt) gegen den Median für Alter und Geschlecht
+  const fit = vo2maxEstimate(model, i, profile, { trend: false });
+  if (fit?.value != null) {
+    items.push({ key: 'vo2', label: fit.rough ? 'Cardio-Fitness (grob)' : 'Cardio-Fitness', unit: 'ml/kg/min', value: fit.value, base: fit.norm, delta: r1(fit.value - fit.norm), status: fit.level.pct >= 60 ? 'good' : fit.level.pct < 20 ? 'watch' : 'ok', rough: fit.rough, text: `Stärkster einzelner Faktor für ein langes Leben: je 3,5 ml/kg/min mehr etwa 13 % weniger Sterberisiko. Typisch für dein Alter: ${de(fit.norm)}. ${fit.rough ? 'Grobe Schätzung ohne passende Einheiten.' : `Spanne ${de(fit.lo)}–${de(fit.hi)}.`}` });
+  }
 
   const order = { arzt: 0, beobachten: 1, info: 2 };
   flags.sort((a, b) => order[a.level] - order[b.level]);
@@ -2908,6 +3263,22 @@ export function loadLine(d) {
   return `Trainingslast (nur Training): ${parts.join('; ')}.`;
 }
 
+/** Cardio-Fitness in einer Zeile für den Coach (Puls' eigene Schätzung – Garmins VO₂max zählt nicht). */
+export function cardioLine(model, i, profile = {}) {
+  const f = vo2maxEstimate(model, i, profile);
+  if (!f) return '';
+  const head = 'Cardio-Fitness (VO₂max, von Puls geschätzt)';
+  if (f.value == null) {
+    if (f.needWeight) return `${head}: Gewicht fehlt – mit Gewicht (Einstellungen → Über dich) schätzt Puls sie aus den Fahrten mit Leistungsmesser.`;
+    return `${head}: noch keine Schätzung (braucht gleichmäßige Fahrten mit Leistungsmesser, Läufe oder zügige Touren mit GPS ab 20 Min., sonst Taille im Profil oder einen gemessenen Max-Puls).`;
+  }
+  const src = vo2SourceText(f);
+  const tr = f.trend ? `; Trend ${f.trend.days} Tage ${signed(f.trend.delta, 1)}` : '';
+  // Fahrten mit Leistung da, aber kein Gewicht: nur die grobe Schätzung – zum Eintragen auffordern
+  const kg = f.needWeight ? ' Gewicht fehlt – mit Gewicht (Einstellungen → Über dich) schätzt Puls sie genauer aus den Fahrten mit Leistungsmesser.' : '';
+  return `${head}: ${fmtN(f.value, 1)} ml/kg/min (Spanne ${fmtN(f.lo, 1)}–${fmtN(f.hi, 1)}${f.rough ? ', grobe Schätzung' : ''}; aus ${src}), Stufe „${f.level.label}“ (≈ ${f.level.pct}. Perzentil, typisch für Alter und Geschlecht ${fmtN(f.norm, 1)}), Fitness-Alter ${f.fitAge}; +1 ml/kg/min ≈ ${fmtN(f.perMl, 1)} Jahre jünger im Puls-Alter${tr}.${kg}`;
+}
+
 /** Kompakte Text-Zusammenfassung aller Daten für den Coach (ohne Rohdaten). */
 export function coachContext(model, journal = {}, i = model.days.length - 1, profile = {}, training = '', { nowMin = null, split = null } = {}) {
   const S = model.settings;
@@ -2926,6 +3297,7 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
     profile?.goal && GOALS[profile.goal] ? `Ziel: ${GOALS[profile.goal]}` : 'Ziel: nicht angegeben',
     kg ? `Gewicht ${fmtN(kg, 1)} kg` : 'Gewicht unbekannt',
     cm ? `Größe ${cm} cm${kg ? `, BMI ${fmtN(kg / (cm / 100) ** 2, 1)}` : ''}` : null,
+    waistCm(profile) ? `Taille ${waistCm(profile)} cm` : null,
     profile?.diet && DIETS[profile.diet] ? `Ernährung: ${DIETS[profile.diet]}` : null,
   ].filter(Boolean);
   L(`Angaben des Nutzers: ${me.join(', ')}.`);
@@ -3018,10 +3390,10 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
     L();
   }
 
-  const ht = healthTrends(model, i);
+  const ht = healthTrends(model, i, profile || {});
   if (ht.items.length) {
     L(`## Gesundheits-Check (letzte 7 Tage gegen die ${ht.ready ? 'bis zu 60 Tage davor' : 'wenigen Tage davor – Basis noch dünn'})`);
-    L(ht.items.map((x) => `${x.label} ${x.value}${x.unit ? ` ${x.unit}` : ''}${x.base != null ? ` (Basis ${x.base}${x.delta != null ? `, ${signed(x.delta, x.key === 'resp' || x.key === 'sleep' ? 1 : 0)}` : ''})` : ''} [${x.status}]`).join('; ') + '.');
+    L(ht.items.map((x) => `${x.label} ${x.value}${x.unit ? ` ${x.unit}` : ''}${x.base != null ? ` (${x.key === 'vo2' ? 'typisch für Alter und Geschlecht' : 'Basis'} ${x.base}${x.delta != null ? `, ${signed(x.delta, ['resp', 'sleep', 'vo2'].includes(x.key) ? 1 : 0)}` : ''})` : ''} [${x.status}]`).join('; ') + '.');
     for (const f of ht.flags) L(`- ${f.level.toUpperCase()}: ${f.title} – ${f.text}`);
     L();
   }
@@ -3035,10 +3407,12 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
 
   const w = weeklyAssessment(model, model.days.length - 1);
   L(`## Woche: ${w.verdict.label}. ${w.bullets.join(' ')}${w.monthNote ? ` ${w.monthNote.text}` : ''}`);
-  const ha = healthAge(model, model.days.length - 1);
-  if (ha) L(`Puls-Alter ${fmtN(ha.pulsAge, 1)} (echtes Alter ${ha.age}): ${ha.items.map((x) => `${x.label} ${x.value} ${signed(x.years, 1)} Jahre`).join(', ')}.`);
-  const pace = paceOfAging(model);
-  if (pace) L(`Tempo des Alterns ${fmtN(pace.pace, 1)}x (Puls-Alter vor ${pace.days} Tagen ${fmtN(pace.then, 1)}, jetzt ${fmtN(pace.now, 1)}).`);
+  const cl = cardioLine(model, model.days.length - 1, profile || {});
+  if (cl) L(cl);
+  const ha = healthAge(model, model.days.length - 1, profile || {});
+  if (ha) L(`Puls-Alter ${fmtN(ha.pulsAge, 1)} (echtes Alter ${ha.age}; Studien-Risiken über die Gompertz-Kurve, gedämpft, je Faktor höchstens ±5 Jahre): ${ha.items.map((x) => `${x.label} ${x.value} ${signed(x.years, 1)} Jahre (Risiko ×${fmtN(x.rr, 2)})`).join(', ')}.`);
+  const pace = paceOfAging(model, model.days.length - 1, { profile: profile || {} });
+  if (pace) L(`Tempo des Alterns ${fmtN(pace.pace, 1)}x (Theil-Sen über ${pace.days} Tage, Steigung geviertelt: Puls-Alter damals ${fmtN(pace.then, 1)}, jetzt ${fmtN(pace.now, 1)}).`);
   const mon = monthlyAssessment(model);
   if (mon) L(`Monat: ${mon.verdict.label} – Recovery Ø ${fmtN(mon.current.recovery)} % (Vormonat ${fmtN(mon.previous.recovery)} %), HRV Ø ${fmtN(mon.current.hrv)} ms (Vormonat ${fmtN(mon.previous.hrv)}), ${mon.current.training} Trainingstage.`);
   const imp = journalImpacts(model, journal).filter((x) => !x.pending);

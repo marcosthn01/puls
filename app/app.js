@@ -254,7 +254,8 @@ const INFO = {
   hrv: ['HRV', 'Herzfrequenzvariabilität: wie flexibel dein Herzschlag ist, gemessen im Schlaf. Höher als normal = gut erholt. Niedriger = Stress, Infekt, Alkohol oder Ermüdung.'],
   body: ['Körperwerte', 'Je Wert die letzten 7 Nächte als Punkte, das helle Band ist dein persönlicher Normalbereich. Liegt ein Wert daneben, schaut Puls auf den Vortag: Alkohol, Sauna, spätes Essen, Reisen oder ein harter Trainingstag erklären viele Ausreißer. Mehrere auffällige Werte zugleich ohne solchen Grund deuten eher auf einen Infekt hin. Der Gesundheits-Check darunter vergleicht 7 Tage mit deinen 2 Monaten davor.'],
   stress: ['Stress', 'Die Uhr misst über den Tag deine HRV und leitet daraus einen Stresswert ab (0–100) – das ist ein Messwert. Garmins eigene Bewertungen wie Body Battery nutzt Puls bewusst nicht; Erholung und Belastung rechnet Puls selbst aus.'],
-  age: ['Puls-Alter', 'Eine Schätzung, wie alt dein Körper wirkt – aus Ruhepuls, Schlafdauer, Schlafrhythmus (SRI), Zeit in den Pulszonen, Krafttraining und Schritten der letzten 30 Tage. Jeder Faktor zählt nur ein paar Jahre. Kein medizinischer Wert.'],
+  age: ['Puls-Alter', 'Eine Schätzung, wie alt dein Körper wirkt – aus Cardio-Fitness, Ruhepuls, Schlafdauer, Schlafrhythmus (SRI), Krafttraining und Schritten der letzten 30 Tage. Jeder Faktor zählt so viel, wie er in großen Studien das Sterberisiko verändert – verglichen mit Menschen in deinem Alter, gedämpft und höchstens ±5 Jahre. Kein medizinischer Wert.'],
+  cardio: ['Cardio-Fitness', 'Wie viel Sauerstoff dein Körper bei voller Belastung aufnehmen kann (VO₂max, ml pro kg und Minute) – der stärkste einzelne Faktor für ein langes, gesundes Leben. Puls schätzt sie selbst, ohne Labortest: aus gleichmäßigen Fahrten mit Leistungsmesser (Puls gegen Watt, verlängert bis zu deinem Max-Puls), aus Läufen und zügigen Touren mit GPS. Ohne solche Einheiten gibt es nur eine grobe Schätzung. Die Spanne zeigt, wie genau sie ist. Garmins eigene VO₂max nutzt Puls nicht.'],
   load: ['Trainingslast', 'Wie viel du zuletzt trainiert hast im Vergleich zu deinem gewohnten Training. Es zählt nur Training (Garmin-Aktivitäten und Walking-Pad), nicht der Alltag – sonst würde jede Trainingsspitze verwässert. Unter 0,8 erholst du dich, 0,8–1,0 hältst du deine Fitness, 1,0–1,3 baust du auf, darüber steigerst du schnell. Die gestrichelten Linien zeigen die nächsten 4 Tage: mit deinem Plan von heute oder mit Pause. Monotonie: wie gleichförmig deine Woche war (ab 2 sehr gleichförmig); Wochenbelastung = Wochenlast × Monotonie, deine Schwelle ist dein eigener 90-%-Wert. Ein grober Hinweis, keine Vorhersage von Verletzungen.'],
   form: ['Fitness & Form', 'Fitness ist der Schnitt deiner Trainingslast der letzten rund 6 Wochen, Ermüdung der der letzten 7 Tage (Banister-Modell). Form = Fitness − Ermüdung: positiv heißt frisch, negativ heißt, du steckst mitten im Training. Für einen wichtigen Tag lohnt es sich, ein paar Tage vorher weniger zu machen, damit die Form steigt.'],
   hrvstatus: ['HRV-Status', 'Dein HRV-Niveau (über mehrere Nächte gefiltert) gegen deinen Normalbereich aus den letzten 60 Tagen: Schnitt ± eine halbe Streuung – die kleinste Änderung, die etwas bedeutet. Darunter: höchstens moderat trainieren. Darüber ist meist gut – steigt aber gleichzeitig deine Last schnell, kann es auch Ermüdung sein, dann locker. Die Schwankung (CV) zeigt, wie unruhig deine HRV über 7 Nächte war; ist sie deutlich höher als sonst, besser kein Maximaltraining (nach Javaloyes 2019 und Plews 2012).'],
@@ -1821,7 +1822,7 @@ function viewToday(anim) {
 }
 
 function healthRow(m, i) {
-  const ht = E.healthTrends(m, i);
+  const ht = E.healthTrends(m, i, profile());
   return ht.flags.length
     ? `<section class="card slim">${rowLink(I.alert, ht.verdict === 'arzt' ? 'var(--red)' : 'var(--yellow)', esc(ht.flags[0].title), ht.flags.length > 1 ? `+ ${ht.flags.length - 1} weitere${ht.flags.length > 2 ? '' : 'r'} Hinweis${ht.flags.length > 2 ? 'e' : ''} · Körperwerte` : 'Körperwerte · 7 Tage vs. deine Basis', 'data-tab="recovery"')}</section>`
     : '';
@@ -3520,7 +3521,7 @@ function demoFood() {
 
 /** Gesundheits-Check (Blatt aus den Körperwerten): 7 Tage gegen deine 2 Monate davor. */
 function healthTrendsBody(m, i) {
-  const h = E.healthTrends(m, i);
+  const h = E.healthTrends(m, i, profile());
   if (!h.items.length) return '';
   const col = { good: 'var(--green)', ok: 'var(--muted)', watch: 'var(--yellow)' };
   const word = { good: 'gut', ok: 'normal', watch: 'auffällig' };
@@ -3805,7 +3806,7 @@ function recTiles(m, i) {
   const d = m.days[i];
   const out = [];
   if (i === m.days.length - 1) {
-    const a = safe(() => E.healthAge(m), null);
+    const a = safe(() => E.healthAge(m, undefined, profile()), null);
     if (a) out.push(`<button class="tile tap" data-act="sheet-age"><div class="k">Puls-Alter</div><div class="v ${a.diff <= 0 ? 'up' : 'down'}">${de1(a.pulsAge)}</div><div class="s">${de1(Math.abs(a.diff))} J. ${a.diff <= 0 ? 'jünger' : 'älter'}</div><span class="chev">${I.chevron}</span></button>`);
   }
   const s = E.stressSummary(d);
@@ -3895,7 +3896,7 @@ function bodyValuesCard(m, i) {
   const bv = E.bodyValues(m, i, { journal: journal() });
   if (!bv.items.length) return '';
   const isLatest = i === m.days.length - 1;
-  const ht = safe(() => E.healthTrends(m, i), null);
+  const ht = safe(() => E.healthTrends(m, i, profile()), null);
   const flags = ht?.flags || [];
   const ok = bv.outside === 0;
   const cause = E.causeText(bv.today.causes, { today: isLatest });
@@ -3962,28 +3963,89 @@ function stressBody(d) {
   return `<div class="stressmon">${gauge}${chart}${split}${weekChart}${note(notes)}<button class="btn ghost breathe-btn" data-act="breathe">${I.lungs}Atemübung starten</button></div>`;
 }
 
+/** Bis zu diesem Tag erklärt das Blatt, warum sich das Puls-Alter mit P20 verschoben haben kann. */
+const AGE_NEW_UNTIL = '2027-02-01';
+
 /** Puls-Alter (im Blatt hinter der Kachel). */
 function ageBody(m) {
-  const a = E.healthAge(m);
+  const p = profile();
+  const a = E.healthAge(m, undefined, p);
   if (!a) return '';
   const younger = a.diff <= 0;
   const color = younger ? '#1ee08e' : '#ffb13d';
   const rows = a.items
     .map((x) => {
-      const pos = Math.max(4, Math.min(96, 50 - (x.years / 4) * 46));
-      return `<div class="agerow2"><div class="ar-top"><span>${x.label}</span><b>${esc(x.value)}</b><em class="${x.years <= 0 ? 'up' : 'down'}">${sign(x.years, 1)} J.</em></div><div class="ar-track"><i style="left:${pos}%"></i></div></div>`;
+      const pos = Math.max(4, Math.min(96, 50 - (x.years / 5) * 46));
+      return `<div class="agerow2"><div class="ar-top"><span>${x.label}</span><b>${esc(x.value)}</b><em class="${x.years < 0 ? 'up' : x.years > 0 ? 'down' : 'muted'}">${sign(x.years, 1)} J.</em></div><div class="ar-track"><i style="left:${pos}%"></i></div></div>`;
     })
     .join('');
   const worst = a.items.find((x) => x.years > 0.3);
-  const pace = E.paceOfAging(m);
+  const pace = E.paceOfAging(m, undefined, { profile: p });
+  // Cardio-Fitness zählt nur aus Einheiten geschätzt – fehlt das Gewicht, dazu auffordern
+  const fit = a.items.some((x) => x.key === 'vo2') ? null : E.vo2maxEstimate(m, undefined, p, { trend: false });
+  const hint = fit?.needWeight ? rowLink(I.heart, 'var(--c-strain)', 'Cardio-Fitness fehlt noch', 'Trag dein Gewicht ein – dann zählt deine Fitness aus den Fahrten mit', 'data-act="profile"') : '';
+  const isNew = todayIso() < AGE_NEW_UNTIL ? `<p class="small muted age-new">Neu: Puls rechnet das Puls-Alter jetzt mit den Risiken aus großen Studien und mit deiner Cardio-Fitness. Dein Wert kann sich dadurch verschoben haben – das liegt an der Rechnung, nicht an deinem Körper.</p>` : '';
   return `<div class="agecard"><div class="agehero">
       <div class="ah-side"><b class="${younger ? 'up' : 'down'}">${de1(Math.abs(a.diff))}</b><span>Jahre ${younger ? 'jünger' : 'älter'}</span></div>
       ${orb({ size: 156, color, label: de1(a.pulsAge), sub: 'Puls-Alter' })}
-      ${pace ? `<div class="ah-side"><b class="${pace.pace <= 1 ? 'up' : 'down'}">${pace.pace > 0 ? '' : '−'}${de1(Math.abs(pace.pace))}x</b><span>Tempo des Alterns</span></div>` : `<div class="ah-side"><b>${a.age}</b><span>Echtes Alter</span></div>`}
+      ${pace ? `<div class="ah-side"><b class="${pace.pace <= 1 ? 'up' : 'down'}">${pace.pace < 0 ? '−' : ''}${de1(Math.abs(pace.pace))}x</b><span>Tempo des Alterns</span></div>` : `<div class="ah-side"><b>${a.age}</b><span>Echtes Alter</span></div>`}
     </div>
     ${pace ? `<p class="ah-note">Echtes Alter ${a.age} · Tempo: ${pace.pace <= 1 ? 'du alterst langsamer als die Zeit' : 'du alterst gerade schneller als die Zeit'} (letzte ${pace.days} Tage)</p>` : ''}
     <div class="ar-legend"><span>älter</span><span>jünger</span></div>
-    ${rows}${worst ? `<p class="small" style="margin-top:10px">Größter Hebel: <b>${worst.label}</b> – ${esc(worst.better)}</p>` : ''}</div>`;
+    ${rows}${worst ? `<p class="small" style="margin-top:10px">Größter Hebel: <b>${worst.label}</b> – ${esc(worst.better)}</p>` : ''}${hint}${isNew}</div>`;
+}
+
+/** Normstufen-Skala der Cardio-Fitness: Abschnitte nach Perzentil, Marke an deiner Stelle. */
+function vo2Scale(pct) {
+  const cuts = [...E.VO2_LEVELS.map((x) => x.from), 100];
+  const cols = ['var(--red)', 'var(--yellow)', 'var(--muted)', 'var(--green)', 'var(--green)', 'var(--green)'];
+  const segs = E.VO2_LEVELS.map((x, k) => `<i style="width:${cuts[k + 1] - cuts[k]}%;background:${cols[k]}"${pct >= cuts[k] && (pct < cuts[k + 1] || k === E.VO2_LEVELS.length - 1) ? ' class="on"' : ''}></i>`).join('');
+  return `<div class="vo2scale" role="img" aria-label="Perzentil ${pct} von 100">${segs}<b style="left:${Math.max(1, Math.min(99, pct))}%"></b></div><div class="vo2legend"><span>niedrig</span><span>mittel</span><span>sehr gut</span></div>`;
+}
+const VO2_TONE = { vlow: 'var(--red)', low: 'var(--yellow)', mid: 'var(--text)', good: 'var(--green)', vgood: 'var(--green)', top: 'var(--green)' };
+
+/** Cardio-Fitness: Puls' eigene VO₂max-Schätzung mit Spanne, Normstufe, Fitness-Alter und Trend. */
+function cardioCard(m, i) {
+  const f = E.vo2maxEstimate(m, i, profile());
+  if (!f) return '';
+  if (f.value == null) {
+    const sub = f.needWeight
+      ? 'Trag dein Gewicht ein – dann schätzt Puls sie aus deinen Fahrten mit Leistungsmesser'
+      : `Braucht gleichmäßige Fahrten mit Leistungsmesser, Läufe oder zügige Touren mit GPS (ab 20 Min.)${f.needWaist ? ' – oder deine Taille für eine grobe Schätzung' : ''}`;
+    return `<section class="card slim cardio">${rowLink(I.heart, 'var(--c-strain)', 'Cardio-Fitness', sub, 'data-act="profile"')}</section>`;
+  }
+  const S = m.settings;
+  const cell = (k, v, sub, cls = '') => `<div class="mcell"><span>${k}</span><b class="${cls}">${v}</b><em class="muted">${sub}</em></div>`;
+  const tr = f.trend;
+  const cells = [
+    cell('Fitness-Alter', `${f.fitAge}<small> J.</small>`, S.birthYear ? `echt ${S.age}` : 'Alter fehlt', !S.birthYear ? '' : f.fitAge < S.age ? 'up' : f.fitAge > S.age ? 'down' : ''),
+    cell('Typisch', de1(f.norm), S.birthYear ? `für ${S.age} J.` : `für ${S.age} J. (angenommen)`),
+    tr ? cell('Trend', sign(tr.delta, 1), `${tr.days} Tage`, tr.delta > 0.4 ? 'up' : tr.delta < -0.4 ? 'down' : '') : cell('Spanne', `±${de1(f.sd)}`, 'ml/kg/min'),
+  ].join('');
+  const src = E.vo2SourceText(f);
+  const what = f.parts.some((x) => x.key === 'bike') ? (f.parts.some((x) => x.key === 'run' || x.key === 'walk') ? 'Leistung bzw. Tempo' : 'Leistung') : 'Tempo';
+  const hrMax = { user: `deinem Max-Puls (${S.maxHr}, von dir eingetragen)`, measured: `deinem Max-Puls (${S.maxHr}, in deinen Einheiten gemessen)`, formula: `deinem Max-Puls (${S.maxHr}, nur nach Formel – trag ihn unter Einstellungen ein, wenn du ihn kennst, dann wird die Spanne kleiner)` }[f.maxHrSrc];
+  const how = f.rough
+    ? f.needWeight
+      ? `Grobe Schätzung aus ${src}, weil dein Gewicht fehlt – mit Gewicht rechnet Puls sie genauer aus deinen Fahrten mit Leistungsmesser.`
+      : `Grobe Schätzung aus ${src}, weil passende Einheiten fehlen. Genauer wird sie mit gleichmäßigen Fahrten mit Leistungsmesser, Läufen oder zügigen Touren mit GPS (ab 20 Min.).`
+    : `Aus ${src} der letzten Wochen: Puls gegen ${what}, verlängert bis zu ${hrMax}.`;
+  const waist = f.needWeight
+    ? rowLink(I.heart, 'var(--c-strain)', 'Gewicht eintragen', 'Dann schätzt Puls sie aus deinen Fahrten mit Leistungsmesser', 'data-act="profile"')
+    : f.rough && f.needWaist
+      ? rowLink(I.heart, 'var(--c-strain)', 'Taille eintragen', 'Macht die grobe Schätzung genauer', 'data-act="profile"')
+      : '';
+  return card(
+    'Cardio-Fitness',
+    `<div class="row between"><div class="bignum">${de1(f.value)} <small class="muted">ml/kg/min</small></div><div style="color:${VO2_TONE[f.level.key]};font-weight:750">${f.level.label}</div></div>
+    <p class="cardsub">Spanne ${de1(f.lo)}–${de1(f.hi)} · VO₂max, von Puls geschätzt${f.rough ? ' · <b>grobe Schätzung</b>' : ''}</p>
+    ${vo2Scale(f.level.pct)}
+    <div class="mgrid" style="margin-top:12px">${cells}</div>
+    ${note(`Besser als ${f.level.pct} % der ${S.sex === 'female' ? 'Frauen' : 'Männer'} in deinem Alter. +1 ml/kg/min ≈ ${de1(f.perMl)} Jahre jünger im Puls-Alter. ${how}`)}${waist}
+    ${askLink('Wie verbessere ich meine Cardio-Fitness?')}`,
+    'cardio',
+    'cardio',
+  );
 }
 
 /** Alle Einflüsse auf die Recovery in einer Liste: Lifestyle/Morgen-Check (mit Effekten) und Muster aus deinen Daten. */
@@ -4389,6 +4451,7 @@ function viewStrain(anim) {
   }
   parts.push(safe(() => loadCard(m, i, isToday)));
   parts.push(safe(() => formCard(m, i)));
+  parts.push(safe(() => cardioCard(m, i)));
   parts.push(safe(() => effCard(m, i)));
   parts.push(safe(() => recordsCard(m)));
   const { span, labels, every } = trendSpan();
@@ -4841,6 +4904,7 @@ function renderSheet(force = false) {
         <label class="field"><span>Ernährung</span><select data-profile="diet">${Object.entries(E.DIETS).map(([k, v]) => opt(k, v, p.diet || 'alles')).join('')}</select></label>
         <label class="field"><span>Gewicht (kg)</span><input data-profile="weight" type="number" inputmode="decimal" step="0.1" min="30" max="300" placeholder="${gp.weight ? `Garmin: ${String(gp.weight).replace('.', ',')}` : 'z. B. 78'}" value="${p.weight || ''}"></label>
         <label class="field"><span>Größe (cm)</span><input data-profile="height" type="number" inputmode="numeric" min="120" max="230" placeholder="${gp.height ? `Garmin: ${gp.height}` : 'z. B. 180'}" value="${p.height || ''}"></label>
+        <label class="field"><span>Taille (cm, optional)</span><input data-profile="waist" type="number" inputmode="numeric" min="50" max="200" placeholder="auf Höhe Bauchnabel" value="${p.waist || ''}"></label>
       </div>
       <label class="field"><span>Training & Wünsche</span><textarea data-profile="training" rows="2" placeholder="z. B. 3× Kraft, 2× Laufen · Halbmarathon im April · Rücken stärken">${esc(p.training || '')}</textarea></label>
       <label class="field"><span>Essen</span><textarea data-profile="food" rows="2" placeholder="z. B. kein Fisch, Laktoseintoleranz, esse gern Pasta, wenig Zeit mittags">${esc(p.food || '')}</textarea></label>
@@ -5054,6 +5118,11 @@ function saveProfileFields() {
       const n = Number(v);
       if (v && n >= 120 && n <= 230) p.height = Math.round(n);
       else if (!v) delete p.height;
+    } else if (k === 'waist') {
+      // Taille: nur für die grobe Schätzung der Cardio-Fitness (HUNT-Modell), bleibt auf dem Gerät
+      const n = Number(v.replace(',', '.'));
+      if (v && n >= 50 && n <= 200) p.waist = Math.round(n);
+      else if (!v) delete p.waist;
     } else if (v) p[k] = v.slice(0, 600);
     else delete p[k];
   });
@@ -5818,9 +5887,10 @@ function viewSettings() {
     <details><summary>Schlaf-Score</summary><p>Puls rechnet ihn selbst aus Messwerten – Garmins Schlaf-Bewertung zählt nicht. 0–100 Punkte aus 7 Beiträgern: <b>Dauer</b> gegen deinen Bedarf (35; je 10 % zu wenig kosten 25 % der Punkte), <b>Effizienz</b> (15; voll ab 95 % Schlaf zwischen Einschlafen und Aufwachen, null bei 75 %), <b>Unterbrechungen</b> (15; aus Wachphasen ab der zweiten und Wachminuten über 15), <b>Tief</b>- und <b>REM-Schlaf</b> (je 10; z-Wert gegen deinen eigenen Schnitt der letzten 30 Tage statt fester Grenzen – am Handgelenk wären feste Grenzen Dauerwarnungen; Startwerte von 16 % Tief und 21 % REM zählen wie 5 Nächte mit, damit die Basis anfangs nicht springt), <b>Regelmäßigkeit</b> (10; SRI der letzten 7 Tage, voll ab 80) und <b>Timing</b> (5; Schlafmitte bis 1 Std. neben deinem Chronotyp voll, ab 3 Std. null). Fehlt ein Teil – etwa eine Nacht ohne Schlafphasen –, zählen die anderen anteilig mehr. Die Punkte der Beiträger ergeben zusammen genau den Score; der größte Abzug steht als Satz dabei. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.</p></details>
     <details><summary>Regelmäßigkeit & Chronotyp</summary><p><b>Sleep Regularity Index (SRI, Phillips 2017):</b> Puls legt jede Nacht als Minutenraster von 12 bis 12 Uhr an (Schlaf von Einschlafen bis Aufwachen, an den letzten 14 Tagen ohne die Wachphasen der Nacht) und zählt, in wie vielen Minuten du im selben Zustand warst wie 24 Std. davor: SRI = −100 + 200 × Anteil gleicher Minuten. 100 = jeden Tag gleich, 0 = Zufall. Über 7 und 14 Tage, Ziel ab 80. Nickerchen fehlen, weil Garmin für sie keine Uhrzeit liefert. <b>Chronotyp</b> (nach Roenneberg): deine Schlafmitte an freien Tagen (Nächte auf Samstag und Sonntag, Median der letzten 6 Wochen), korrigiert um Nachholschlaf – in 5 Stufen von „ausgeprägter Frühtyp“ (vor 2:30) bis „ausgeprägter Spättyp“ (ab 5:30). <b>Sozialer Jetlag</b> = Abstand der Schlafmitte an freien und an Arbeitstagen; ab 1 Std. gibt Puls einen Hinweis.</p></details>
     <details><summary>Tagesbericht</summary><p>Jeden Morgen bekommt der KI-Coach (Claude) alle deine Werte: Recovery mit Bestandteilen, Schlaf, die letzten 14 Tage, den Gesundheits-Check, deinen Morgen-Check, die berechneten Ernährungsziele und deine Angaben (Ziel, Training, Essen, Gesundheit). Er schreibt daraus eine persönliche Einschätzung wie ein Sportarzt, Trainer und Ernährungscoach. Die Zahlen rechnet Puls selbst – der Coach erklärt und verknüpft sie.</p></details>
-    <details><summary>Gesundheits-Check</summary><p>Schnitt der letzten 7 Tage (Schlaf: 14 Tage) gegen deine eigenen Werte der bis zu 60 Tage davor: Ruhepuls (auffällig ab +4 bpm, Arzt ab +8 bpm über eine Woche oder dauerhaft über 90), HRV (auffällig ab −12 %), Atemfrequenz (Infekt-Frühzeichen), Schlaf (Hinweis unter 6 Std.). Dazu feste Richtwerte: Schlafrhythmus (SRI der letzten 14 Tage unter 60, Ziel ab 80), Blutsauerstoff (mehrere Nächte unter 92 % → Schlafapnoe abklären), Hauttemperatur (mehrere Nächte über +0,5 °C), Bewegung (WHO: 150 Min./Woche) und Schritte (ab 8.000 am Tag gut).</p></details>
+    <details><summary>Gesundheits-Check</summary><p>Schnitt der letzten 7 Tage (Schlaf: 14 Tage) gegen deine eigenen Werte der bis zu 60 Tage davor: Ruhepuls (auffällig ab +4 bpm, Arzt ab +8 bpm über eine Woche oder dauerhaft über 90), HRV (auffällig ab −12 %), Atemfrequenz (Infekt-Frühzeichen), Schlaf (Hinweis unter 6 Std.). Dazu feste Richtwerte: Schlafrhythmus (SRI der letzten 14 Tage unter 60, Ziel ab 80), Blutsauerstoff (mehrere Nächte unter 92 % → Schlafapnoe abklären), Hauttemperatur (mehrere Nächte über +0,5 °C), Bewegung (WHO: 150 Min./Woche), Schritte (ab 8.000 am Tag gut) und Cardio-Fitness (gegen den Median für dein Alter und Geschlecht).</p></details>
     <details><summary>Ernährung</summary><p>Verbrauch = Alltagsbasis + Training. Alltagsbasis = dein Garmin-Gesamtverbrauch ohne Training (Median der letzten 14 Tage; an vergangenen Tagen der gemessene Tag selbst). Training = Minuten ab Zone 1 × kcal/min nach Keytel 2005 (Puls, Gewicht, Alter, Geschlecht), netto über dem Ruheumsatz; heute plus die noch geplante Einheit bis zum Ziel-Strain als Zone-2-Training (ab 20 Uhr nicht mehr). Ziel: Abnehmen −18 % (an roten Tagen −10 %), Muskelaufbau +8 %. Eiweiß 1,4–2,0 g/kg (ISSN), Kohlenhydrate 3–7 g/kg je nach Belastung (ACSM), Fett mindestens 0,8 g/kg, Ballaststoffe 30 g, Trinken 35 ml/kg − Wasser im Essen (0,33 L je 1.000 kcal gegessen, ohne Einträge 0,9 L) − Oxidationswasser (0,13 L je 1.000 kcal) + Schweiß 0,5–1,0 L je Trainingsstunde nach Zone, Lücken der Woche unter 70 % des Bedarfs, Koffein bis 8 Std. vor dem Schlafen. Bei BMI über 27 wird mit dem Normalgewicht gerechnet.</p></details>
-    <details><summary>Puls-Alter</summary><p>Ruhepuls, Schlafdauer, Schlafrhythmus (SRI über 30 Tage: 70 zählt neutral, je 20 Punkte mehr oder weniger 1 Jahr, höchstens ±1,5 Jahre), Minuten in den Pulszonen 1–3 und 4–5, Krafttraining und Schritte der letzten 30 Tage – jeder Faktor verschiebt das Alter um wenige Jahre. Eine Schätzung, kein medizinischer Wert.</p></details>
+    <details><summary>Cardio-Fitness</summary><p>${cardioMethod()}</p></details>
+    <details><summary>Puls-Alter</summary><p>${ageMethod()}</p></details>
     <p class="muted small" style="margin-top:10px">Puls ist kein Medizinprodukt. Bei Beschwerden zum Arzt.</p>
   </section>
 
@@ -5832,6 +5902,21 @@ function viewSettings() {
     <button class="btn danger" data-act="logout">Abmelden</button>
     <p class="muted small" style="margin-top:10px">Puls ${VERSION}${cardErrors.n ? ` · ${cardErrors.n === 1 ? 'eine Karte' : `${cardErrors.n} Karten`} wegen eines Fehlers ausgeblendet – <button class="linkbtn inline" data-act="diag">Diagnose senden</button>` : ''}</p>
   </section>`;
+}
+
+/** „So rechnet Puls“ – Cardio-Fitness, direkt aus den Konstanten der Engine. */
+function cardioMethod() {
+  const V = E.VO2;
+  const C = Sp.CARDIO;
+  const pc = (x) => `${Math.round(x * 100)} %`;
+  return `Puls schätzt deine VO₂max selbst – Garmins eigene VO₂max zählt nicht. <b>Rad:</b> gleichmäßige Fahrten mit Leistungsmesser ab ${C.minMin} Min. (Normleistung ÷ Ø-Leistung unter ${de1(C.steady)}, Ø-Puls ${pc(C.hrr[0])}–${pc(C.hrr[1])} der Herzfrequenzreserve) der letzten ${V.rideWeeks} Wochen. Puls legt eine Gerade durch Ø-Puls gegen Ø-Leistung, verlängert sie bis zu deinem Max-Puls und rechnet die Leistung dort nach ACSM um: VO₂ = 10,8 × Watt ÷ kg + 7. Liegen deine Fahrten eng beieinander, stützt sich die Steigung auf eine Gerade durch deinen Ruhepuls (Swain: Anteil der Herzfrequenzreserve ≈ Anteil der Sauerstoffreserve, ±${pc(V.priorRel)}). Ohne Gewicht im Profil keine Rad-Schätzung. <b>Gehen und Laufen:</b> Tempo und Steigung mit GPS (Anstieg minus halber Abstieg) über die ACSM-Gleichungen – Gehen 0,1 × m/min + 1,8 × m/min × Steigung + 3,5, Laufen 0,2 × m/min + 0,9 × m/min × Steigung + 3,5 – und dann über deinen Puls auf die volle Belastung hochgerechnet. Laufband und Halle zählen nicht (Tempo und Steigung unsicher). <b>Ohne solche Einheiten</b> nur eine grobe Schätzung: 15,3 × Max-Puls ÷ Ruhepuls (Uth 2004, nur mit gemessenem Max-Puls) bzw. das HUNT-Modell (Nes 2011) aus Alter, Taille, Ruhepuls und deiner Aktivität (Häufigkeit × Anstrengung × Dauer der letzten 6 Wochen). <b>Zusammen:</b> je Quelle der Median der letzten ${V.weeks} Wochen, gewichtet nach Genauigkeit (inverse Varianz). Die Spanne enthält die Unsicherheit des Max-Pulses (nach Formel ±${V.maxHrSd.formula} bpm, gemessen ±${V.maxHrSd.measured} bpm) – mindestens ±${V.minSd}. Trend: Theil-Sen-Steigung über ${V.trendDays} Tage. <b>Einordnung:</b> gegen den Median deiner Alters- und Geschlechtsgruppe im FRIEND-Register (Laufband; auf dem Rad liegen Werte meist etwas niedriger), Stufen nach Perzentil wie bei ACSM (unter 20 sehr niedrig, ab 40 mittel, ab 60 gut, ab 80 sehr gut, ab 95 hervorragend; Streuung angenähert). Fitness-Alter = das Alter, für das dein Wert der Median wäre. Eine Schätzung (typisch ±3–6 ml/kg/min), kein Labortest.`;
+}
+
+/** „So rechnet Puls“ – Puls-Alter, direkt aus den Konstanten der Engine. */
+function ageMethod() {
+  const R = E.AGE_RISK;
+  const n2 = (v) => String(v).replace('.', ',');
+  return `Jeder Faktor zählt so viel, wie er in großen Studien das Sterberisiko verändert – verglichen mit dem, was für dein Alter und Geschlecht typisch ist. Umrechnung über die Gompertz-Kurve (das Sterberisiko verdoppelt sich etwa alle 8 Jahre): Jahre = ${n2(R.gompertz)} × ln(Risiko), gedämpft mit ${n2(R.alpha)} (die Faktoren hängen zusammen), je Faktor höchstens ±${R.cap} Jahre. <b>Cardio-Fitness</b> (6 Wochen): Risiko ×${n2(R.vo2.rr)} je 3,5 ml/kg/min über dem Median (Kodama 2009) – zählt nur, wenn sie aus deinen Einheiten geschätzt ist; sonst zählen deine Ausdauer-Minuten (Zone 1 einfach, ab Zone 2 doppelt; Arem 2015, Bezug ${R.move.ref} Min./Woche). <b>Ruhepuls</b>: ×${n2(R.rhr.rr)} je ${R.rhr.per} bpm (Zhang 2016), Bezug ${R.rhr.ref.male} bpm (Männer) bzw. ${R.rhr.ref.female} bpm (Frauen) nachts am Handgelenk. <b>Schritte</b>: Kurve nach Paluch 2022 (3.500 → ×1, 5.800 → ×0,60, 7.800 → ×0,55, 10.900 → ×0,47; ab 60 Jahren flach ab 7.800), Bezug ${int(R.steps.ref.young)} bzw. ab 60 Jahren ${int(R.steps.ref.old)} am Tag. <b>Schlafdauer</b>: U-förmig nach Cappuccio 2010 – unter ${R.sleep.lo} Std. ×${n2(R.sleep.short)}, über ${R.sleep.hi} Std. ×${n2(R.sleep.long)} je ${n2(R.sleep.per)} Std. <b>Schlafrhythmus</b> (SRI, 30 Tage): Median ${R.sri.median} (Windred 2024), 5. Perzentil ×${n2(R.sri.low)}, 95. Perzentil ×${n2(R.sri.high)} (Cribb 2023). <b>Krafttraining</b>: 30–60 Min. pro Woche ×${n2(R.strength.knots[1][1])}, darüber flacher (Momma 2022), Bezug ${R.strength.ref} Min. <b>Tempo des Alterns</b>: Theil-Sen-Steigung deines Puls-Alters über die letzten 90 Tage (wöchentliche Werte), geviertelt (×${n2(R.paceDamp)}), weil die 30-Tage-Werte schwanken; 1,0 = ein Jahr pro Jahr, begrenzt auf −1 bis 3. Eine Schätzung, kein medizinischer Wert.`;
 }
 
 /** „So rechnet Puls“ – Trainingslast, direkt aus den Konstanten der Engine. */
@@ -6593,7 +6678,7 @@ window.__puls = {
       acts: m.days.reduce((s, d) => s + d.acts.length, 0),
       recovery: count((d) => d.recovery != null),
       zones: { green: count((d) => d.zone === 'green'), yellow: count((d) => d.zone === 'yellow'), red: count((d) => d.zone === 'red') },
-      healthAge: !!E.healthAge(m),
+      healthAge: !!E.healthAge(m, undefined, profile()),
       training: (() => {
         // Nur Anzahlen und Garmin-Typen (keine Werte): greift die Erkennung Gym/Rad?
         const acts = m.days.slice(-42).flatMap((d) => d.acts);

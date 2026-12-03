@@ -31,5 +31,6 @@ export function withLegacyScores(store) {
   return s;
 }
 
-/** Text, der nach einer Garmin-Bewertung klingt (für den Coach-Kontext). Puls' eigener „Schlaf-Score (von Puls berechnet)“ ist erlaubt. */
-export const GARMIN_SCORE_TEXT = /Garmin-Score|VO₂|VO2|Body Battery|Battery|Readiness|Trainingseffekt|BALANCED|Garmin-Schlaf-Score|Garmins Schlaf-Score|Schlaf-Score(?! \(von Puls berechnet)/i;
+/** Text, der nach einer Garmin-Bewertung klingt (für den Coach-Kontext). Puls' eigener „Schlaf-Score (von Puls berechnet)“
+ *  und die eigene „Cardio-Fitness (VO₂max, von Puls geschätzt)“ sind erlaubt. */
+export const GARMIN_SCORE_TEXT = /Garmin-Score|VO₂(?!max, von Puls geschätzt)|VO2(?!max, von Puls geschätzt)|Body Battery|Battery|Readiness|Trainingseffekt|BALANCED|Garmin-Schlaf-Score|Garmins Schlaf-Score|Schlaf-Score(?! \(von Puls berechnet)/i;

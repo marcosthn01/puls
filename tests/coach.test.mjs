@@ -80,6 +80,9 @@ test('Tagesbericht: Schema und Schlüssel', () => {
   const k1 = Coach.reportKey(model, {});
   assert.equal(k1, Coach.reportKey(model, {}));
   assert.notEqual(k1, Coach.reportKey(model, { weight: 80 }));
+  // P20: Taille ändert den Bericht-Schlüssel, ohne Taille bleibt er wie bisher
+  assert.notEqual(Coach.reportKey(model, { weight: 80 }), Coach.reportKey(model, { weight: 80, waist: 90 }));
+  assert.equal(Coach.reportKey(model, { weight: 80 }), Coach.reportKey(model, { weight: 80, waist: undefined }));
   assert.ok(k1.includes(model.days[model.days.length - 1].date));
   assert.equal(Coach.cachedReport(), null);
 });
