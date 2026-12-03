@@ -1,7 +1,7 @@
 // Schneller Start: App-Dateien sofort aus dem Speicher (im Hintergrund aufgefrischt),
 // Daten zuerst aus dem Netz – aber höchstens 2,5 s warten, sonst erst der letzte Stand.
 // Neue Versionen kommen über eine neue VERSION: Installieren lädt alles frisch, die App lädt sich neu, sobald du nicht tippst.
-const VERSION = 'puls-v5.18.0';
+const VERSION = 'puls-v5.19.0';
 // Der letzte gute Datenstand liegt getrennt und überlebt Versionswechsel (sonst startet Puls nach einem Update offline leer)
 const DATA_CACHE = 'puls-data';
 const SHELL = [
