@@ -5,7 +5,8 @@
 import * as Infekt from './infekt.js';
 import * as Sp from './sport.js';
 import { changeTone } from './ui.js';
-import { drinkTarget } from './food.js';
+import { drinkTarget, mealTotals } from './food.js';
+import { CAF, CONTROLS, INFL, caffeineDoses, caffeineLead, caffeineUntil, clockMin, controlValues, describe, fitDesign, mainEffect, medianBed, restCaffeine, windowFrom } from './einfluss.js';
 
 export const HR_BIN_START = 30;
 export const HR_BIN_WIDTH = 5;
@@ -1808,12 +1809,18 @@ export function analyze(store, userSettings = {}) {
   const fit = Infekt.fitIllness(days, store.illness || {});
   const mask = Infekt.baseMask(days, store.illness || {}, { levels: fit.days.map((x) => x.level) });
   const ctx = { mask, kf: {}, corr: (i) => zCorr(days, i, mask) };
+  INF_MASK.set(days, mask);
   days.forEach((d, i) => {
     d.ill = fit.days[i];
     scoreDay(i, days, S, ctx);
   });
   const illness = fit.model;
+  let infl = null;
   return {
+    // Muster aus deinen Daten ohne Tagebuch (die App rechnet mit Tagebuch: computeInfluences(days, journal)) – erst bei Bedarf
+    get influences() {
+      return (infl ??= computeInfluences(days));
+    },
     empty: false,
     settings: S,
     days,
@@ -1822,7 +1829,6 @@ export function analyze(store, userSettings = {}) {
     generated: store.generated || null,
     status: store.status || null,
     profile: store.profile || {},
-    influences: computeInfluences(days),
     rpe: { cal, n: Object.keys(rpe).length },
   };
 }
@@ -2012,9 +2018,16 @@ export function buildInsights(model, i, journal = null) {
   // Verhalten von gestern (Morgen-Check) mit gemessenem Effekt verknüpfen
   const yAnswers = journal?.[addDays(d.date, -1)];
   if (yAnswers?._done && d.recovery != null) {
-    const impacts = journalImpacts(model, journal).filter((x) => !x.pending && yAnswers[x.id] && Math.abs(x.diff) >= 3);
+    // nur belastbare Einflüsse (5/5 Tage, Intervall ohne 0, q < 0,1) – Tendenzen wären oft Zufall
+    const big = (x) => Math.abs(x.diff) >= 3 || (x.main?.key === 'hrv' && Math.abs(x.main.value) >= 3);
+    const impacts = journalImpacts(model, journal).filter((x) => !x.pending && x.solid && yAnswers[x.id] && big(x));
     for (const x of impacts.slice(0, 2)) {
-      add(x.diff < 0 ? 'warn' : 'good', `${x.label} gestern`, `Kostet dich im Schnitt ${Math.abs(Math.round(x.diff))} % Recovery.`.replace('Kostet', x.diff < 0 ? 'Kostet' : 'Bringt'), x.diff < 0 ? 2 : 6, 'life');
+      const h = x.main?.key === 'hrv' ? x.main : null;
+      const down = (h ? h.value : x.diff) < 0;
+      const text = h
+        ? `${down ? 'Senkt' : 'Hebt'} deine HRV in der Nacht danach im Schnitt um ${Math.abs(Math.round(h.value))} %, Recovery ${signed(x.diff)} % (${ADJUSTED}).`
+        : `${down ? 'Kostet' : 'Bringt'} dich im Schnitt ${Math.abs(Math.round(x.diff))} % Recovery (${ADJUSTED}).`;
+      add(down ? 'warn' : 'good', `${x.label} gestern`, text, down ? 2 : 6, 'life');
     }
   }
 
@@ -2119,88 +2132,49 @@ export function buildInsights(model, i, journal = null) {
 
 // ---------------------------------------------------------------- Einflüsse auf die Recovery
 
-export function computeInfluences(days) {
+/** Muster aus deinen Daten: die Störfaktoren des gemeinsamen Modells, je sinnvoller Einheit. */
+const PATTERNS = {
+  strain: { per: 5, title: 'Harter Vortag (+5 Strain)', lead: 'Je 5 Strain-Punkte mehr am Vortag' },
+  len: { per: 1, title: 'Eine Stunde mehr Schlaf', lead: 'Je Stunde mehr Schlaf' },
+  weekend: { per: 1, title: 'Wochenend-Nächte', lead: 'Nach Freitag- und Samstagnacht' },
+  bed: { per: -1, title: 'Eine Stunde früher eingeschlafen', lead: 'Je Stunde früher eingeschlafen (bei gleicher Schlafdauer)' },
+};
+
+/**
+ * Was deine Recovery beeinflusst – aus demselben Modell wie Morgen-Check und Lifestyle (influenceFit): Strain am
+ * Vortag, Schlafdauer, Wochenende und Bettzeit, jeweils bereinigt um die anderen Faktoren und deine Verhalten.
+ * Ohne ``journal`` nur die Störfaktoren (so rechnet analyze); die App gibt das Tagebuch mit.
+ */
+export function computeInfluences(days, journal = null) {
   const withRec = days.filter((d) => d.recovery != null);
   if (withRec.length < 14) return { ready: false, n: withRec.length };
+  const fit = influenceFit({ days }, journal);
   const items = [];
-  const test = (id, cond, phrase) => {
-    const yes = [];
-    const no = [];
-    for (const d of days) {
-      if (d.recovery == null) continue;
-      const c = cond(d);
-      if (c === true) yes.push(d.recovery);
-      else if (c === false) no.push(d.recovery);
-    }
-    if (yes.length >= 5 && no.length >= 5) {
-      const a = mean(yes);
-      const b = mean(no);
-      if (Math.abs(a - b) >= 4) items.push({ id, diff: a - b, a, b, na: yes.length, nb: no.length, ...phrase(a, b) });
-    }
-  };
-  const prev = (d) => days[d.i - 1];
-
-  const beds = withRec.map((d) => d.sleep?.bed).filter(isNum);
-  if (beds.length >= 10) {
-    const m = median(beds);
-    test('bed', (d) => (isNum(d.sleep?.bed) ? d.sleep.bed < m : null), (a, b) => ({
-      title: `Einschlafen vor ${fmtClock(m)}`,
-      text: `Wenn du vor ${fmtClock(m)} einschläfst, liegt deine Recovery im Schnitt bei ${pct(a)} – sonst bei ${pct(b)}.`,
-    }));
-  }
-  const lens = withRec.map((d) => d.sleepMin).filter(isNum);
-  if (lens.length >= 10) {
-    const m = median(lens);
-    test('len', (d) => (d.sleepMin != null ? d.sleepMin >= m : null), (a, b) => ({
-      title: `Mehr als ${fmtDur(m)} Std. Schlaf`,
-      text: `Mit mindestens ${fmtDur(m)} Std. Schlaf liegt deine Recovery bei ${pct(a)}, mit weniger bei ${pct(b)}.`,
-    }));
-  }
-  test('strain', (d) => {
-    const s = prev(d)?.strain;
-    if (s == null) return null;
-    return s >= 14 ? true : s <= 10 ? false : null;
-  }, (a, b) => ({
-    title: 'Harter Vortag (Strain ≥ 14)',
-    text: `Nach harten Tagen liegt deine Recovery bei ${pct(a)}, nach lockeren Tagen (Strain ≤ 10) bei ${pct(b)}.`,
-  }));
-  test('late', (d) => {
-    const p = prev(d);
-    if (!p?.acts?.length || !isNum(d.sleep?.bed)) return null;
-    return p.acts.some((a) => {
-      const st = parseClock(a.start);
-      return st != null && st + a.dur / 60 - 1440 > d.sleep.bed - 180;
+  for (const id of Object.keys(PATTERNS)) {
+    const it = fit.byId[id];
+    const r = it?.effects.recovery;
+    if (!it || !r) continue;
+    const P = PATTERNS[id];
+    const [lo, hi] = [r.lo * P.per, r.hi * P.per].sort((a, b) => a - b);
+    const diff = r.diff * P.per;
+    const main = mainEffect(it.effects, fit.primary, P.per);
+    items.push({
+      id,
+      title: P.title,
+      text: `${P.lead}: ${main && main.key === 'hrv' ? `HRV im Schnitt ${signed(main.value)} % (90 %: ${signed(main.lo)} bis ${signed(main.hi)}), ` : ''}Recovery ${signed(diff)} % (90 %: ${signed(lo)} bis ${signed(hi)}) – bereinigt um die anderen Faktoren.`,
+      diff,
+      lo,
+      hi,
+      main,
+      na: it.ny,
+      nb: it.nn,
+      n: fit.n,
+      status: it.status,
+      solid: it.solid,
     });
-  }, (a, b) => ({
-    title: 'Training weniger als 3 Std. vor dem Schlafen',
-    text: `Nach späten Einheiten liegt deine Recovery bei ${pct(a)}, nach früheren Einheiten bei ${pct(b)}.`,
-  }));
-  test('weekend', (d) => isWeekend(d.date), (a, b) => ({
-    title: 'Wochenend-Nächte',
-    text: `Nach Freitag- und Samstagnacht liegt deine Recovery bei ${pct(a)}, unter der Woche bei ${pct(b)}.`,
-  }));
-  const stresses = days.map((d) => d.stats?.stress).filter(isNum);
-  if (stresses.length >= 10) {
-    const m = median(stresses);
-    test('stress', (d) => (isNum(prev(d)?.stats?.stress) ? prev(d).stats.stress > m : null), (a, b) => ({
-      title: `Stressiger Vortag (Stress > ${Math.round(m)})`,
-      text: `Nach stressigen Tagen liegt deine Recovery bei ${pct(a)}, nach ruhigeren bei ${pct(b)}.`,
-    }));
   }
-  const steps = days.map((d) => d.stats?.steps).filter(isNum);
-  if (steps.length >= 10) {
-    const m = median(steps);
-    test('steps', (d) => (isNum(prev(d)?.stats?.steps) ? prev(d).stats.steps >= m : null), (a, b) => ({
-      title: `Mehr als ${Math.round(m / 100) * 100} Schritte am Vortag`,
-      text: `Nach aktiven Tagen liegt deine Recovery bei ${pct(a)}, nach weniger Bewegung bei ${pct(b)}.`,
-    }));
-  }
-  test('sri', (d) => (d.sri == null ? null : d.sri >= SRI_GOAL ? true : d.sri < 65 ? false : null), (a, b) => ({
-    title: 'Regelmäßige Schlafzeiten',
-    text: `In Wochen mit festem Rhythmus (SRI ab ${SRI_GOAL}) liegt deine Recovery bei ${pct(a)}, bei unregelmäßigem Schlaf (SRI unter 65) bei ${pct(b)}.`,
-  }));
-
-  return { ready: true, n: withRec.length, items: items.sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff)) };
+  items.sort((x, y) => Number(y.solid) - Number(x.solid) || Math.abs(y.diff) - Math.abs(x.diff));
+  return { ready: true, n: withRec.length, items };
 }
 
 // ---------------------------------------------------------------- Wochenvergleich
@@ -2438,26 +2412,205 @@ export const JOURNAL_QUESTIONS = [
   { id: 'sex', label: 'Sex' },
 ];
 
-/** Verhalten an Tag D wirkt auf die Recovery am Morgen von D+1. */
+/**
+ * Verhalten an Tag D wirkt auf die Recovery am Morgen von D+1 – aus dem gemeinsamen Modell (influenceFit): bereinigt um
+ * Training, Schlafdauer, Wochenende und die anderen Verhalten. ``solid`` = belastbar (5/5 Tage, 90-%-Intervall ohne 0,
+ * q < 0,1), sonst Tendenz; ``pending`` = noch keine 3 Tage mit und ohne.
+ */
 export function journalImpacts(model, journal, questions = JOURNAL_QUESTIONS) {
+  const fit = influenceFit(model, journal);
   const out = [];
   for (const q of questions) {
-    const yes = [];
-    const no = [];
-    for (const [date, answers] of Object.entries(journal || {})) {
-      if (!answers?._done) continue;
-      const idx = model.index?.[addDays(date, 1)];
-      const rec = idx != null ? model.days[idx].recovery : null;
-      if (rec == null) continue;
-      (answers[q.id] ? yes : no).push(rec);
-    }
-    if (yes.length >= 3 && no.length >= 3) {
-      out.push({ ...q, diff: mean(yes) - mean(no), yes: mean(yes), no: mean(no), ny: yes.length, nn: no.length, solid: yes.length >= 5 && no.length >= 5 });
-    } else if (yes.length) {
-      out.push({ ...q, pending: true, ny: yes.length, nn: no.length });
-    }
+    const it = fit.byId[q.id];
+    if (!it?.ny) continue;
+    const r = it.effects.recovery;
+    if (it.status === 'pending' || !r) out.push({ ...q, pending: true, ny: it.ny, nn: it.nn, need: it.need });
+    else out.push({ ...q, diff: r.diff, lo: r.lo, hi: r.hi, ny: it.ny, nn: it.nn, solid: it.solid, status: it.status, need: it.need, effects: it.effects, main: it.main });
   }
-  return out.sort((a, b) => (a.pending ? 1 : 0) - (b.pending ? 1 : 0) || Math.abs(b.diff || 0) - Math.abs(a.diff || 0));
+  return out.sort((a, b) => (a.pending ? 1 : 0) - (b.pending ? 1 : 0) || Number(!!b.solid) - Number(!!a.solid) || Math.abs(b.diff || 0) - Math.abs(a.diff || 0));
+}
+
+// ---------------------------------------------------------------- Persönliche Einflüsse: ein Modell für alles
+
+/** Text zu allen Einflüssen: worum Puls bereinigt. */
+export const ADJUSTED = 'bereinigt um Training, Schlafdauer und Wochenende';
+/** Konstanten des Einfluss-Modells (für „So rechnet Puls“). */
+export { INFL, CAF };
+
+/** Zielgrößen der Nacht danach: HRV (primär, als ln), Recovery, Ruhepuls, Tiefschlaf-%, Puls-Tief (mit Nachtkurve). */
+export const INFLUENCE_TARGETS = [
+  { key: 'hrv', label: 'HRV', unit: 'ms', get: (x) => x.hrv, log: true, good: 1, digits: 0 },
+  { key: 'recovery', label: 'Recovery', unit: '%', get: (x) => x.recovery, good: 1, digits: 0 },
+  { key: 'rhr', label: 'Ruhepuls', unit: 'bpm', get: (x) => x.rhr, good: -1, digits: 1 },
+  { key: 'deep', label: 'Tiefschlaf', unit: '%-Pkt.', get: (x) => x.stages?.deep, good: 1, digits: 1 },
+  { key: 'calm', label: 'Puls-Tief', unit: 'Min.', get: (x) => x.nightHr?.lowMin, good: -1, digits: 0 },
+];
+
+let influenceFood = null;
+/** Essen fürs Restkoffein (die App setzt es einmal je Darstellung; ohne Essen zählt nur das Lifestyle-Log). */
+export function setInfluenceFood(food) {
+  influenceFood = Array.isArray(food) && food.length ? food : null;
+}
+
+const NO_JOURNAL = Object.freeze({});
+const INF_MEMO = new WeakMap();
+const INF_MASK = new WeakMap(); // Infekt-Maske je Tagesliste (aus analyze): diese Tage zählen in keinem Einfluss
+
+/** Koffein-Dosen aus dem Essen je Tag: [{ mg, min }]. */
+function foodCaffeine(food) {
+  const out = new Map();
+  for (const meal of food || []) {
+    if (!meal?.date) continue;
+    let mg = 0;
+    try {
+      mg = mealTotals(meal).caf;
+    } catch {
+      mg = 0;
+    }
+    const min = clockMin(meal.time);
+    if (!(mg > 0) || min == null) continue;
+    if (!out.has(meal.date)) out.set(meal.date, []);
+    out.get(meal.date).push({ mg, min });
+  }
+  return out;
+}
+
+/**
+ * Das gemeinsame Einfluss-Modell (einfluss.js): ein Modell je Zielgröße mit allen Tags aus Morgen-Check und
+ * Lifestyle-Log (eigene Fragen inklusive), Restkoffein zur Schlafenszeit, Strain am Vortag, Schlafdauer, Wochenende und
+ * Abweichung der Bettzeit. Gemerkt je Tagesliste, Tagebuch und Essen – alle Karten lesen dasselbe Ergebnis.
+ * Ergebnis: { n, primary, items, byId, caffeine, partial(target, id) }.
+ */
+export function influenceFit(model, journal = null, { food } = {}) {
+  const days = model?.days;
+  if (!Array.isArray(days) || !days.length) return { n: 0, primary: null, items: [], byId: {}, caffeine: null, partial: () => [] };
+  const j = journal && Object.keys(journal).length ? journal : NO_JOURNAL;
+  const fd = food === undefined ? influenceFood : food;
+  const jn = Object.keys(j).length;
+  const fn = fd?.length ?? 0;
+  let cache = INF_MEMO.get(days);
+  if (!cache) INF_MEMO.set(days, (cache = []));
+  const hit = cache.find((c) => c.j === j && c.jn === jn && c.fd === fd && c.fn === fn);
+  if (hit) return hit.res;
+  const res = computeInfluenceFit(days, model.index, j, fd);
+  cache.unshift({ j, jn, fd, fn, res });
+  cache.length = Math.min(cache.length, 4);
+  return res;
+}
+
+const PREV_DATES = new WeakMap();
+/** Verhaltenstag je Morgen (Datum − 1), gemerkt je Tagesliste. */
+function prevDates(days) {
+  let r = PREV_DATES.get(days);
+  if (!r || r.length !== days.length) PREV_DATES.set(days, (r = days.map((d) => addDays(d.date, -1))));
+  return r;
+}
+
+function computeInfluenceFit(days, index, journal, food) {
+  const n = days.length;
+  const prev = prevDates(days);
+  const idx = index || Object.fromEntries(days.map((d, i) => [d.date, i]));
+  const from = windowFrom(days);
+  const beds = medianBed(days, from);
+  const typBed = 1440 + (beds.all ?? -60); // übliche Schlafenszeit auf der Uhr des Verhaltenstags
+  // Tags: feste Fragen (Kaffee zählt als Restkoffein) und eigene Fragen, die im Tagebuch vorkommen
+  const custom = new Set();
+  for (let m = from; m < n; m++) {
+    const e = journal[prev[m]];
+    if (e && typeof e === 'object') for (const k in e) if (k.charCodeAt(0) === 99 && k.startsWith('c_')) custom.add(k);
+  }
+  const tagIds = [...JOURNAL_QUESTIONS.map((q) => q.id).filter((id) => id !== 'koffein'), ...[...custom].sort()];
+  const ci = tagIds.length;
+  const regs = [...tagIds.map((id) => ({ id, kind: 'beh' })), { id: 'koffein', kind: 'beh' }, ...CONTROLS.map((c) => ({ ...c }))];
+  const cafFood = foodCaffeine(food);
+  const rows = [];
+  const cafDays = { logged: 0, doses: [] };
+  for (let m = from; m < n; m++) {
+    const d = days[m];
+    const date = prev[m];
+    if (idx[date] == null) continue;
+    const e = journal[date] && typeof journal[date] === 'object' ? journal[date] : null;
+    const x = new Array(regs.length).fill(null);
+    const f = new Array(regs.length).fill(undefined);
+    tagIds.forEach((id, k) => {
+      const logged = Array.isArray(e?._t?.[id]) && e._t[id].length > 0;
+      x[k] = e?.[id] || logged ? 1 : e?._done ? 0 : null;
+    });
+    // Restkoffein beim Einschlafen (mg; Regressor in 100 mg) – gezählt als „Kaffee nach 14 Uhr“ ja/nein
+    const bed = isNum(d.sleep?.bed) ? 1440 + d.sleep.bed : typBed;
+    const cups = (Array.isArray(e?._t?.koffein) ? e._t.koffein : []).map(clockMin).filter(isNum);
+    const doses = caffeineDoses(cups, cafFood.get(date) || []);
+    let C = null;
+    let late = null;
+    if (doses.length) {
+      C = restCaffeine(doses, bed);
+      late = !!e?.koffein || doses.some((z) => z.min >= 14 * 60 && z.mg >= CAF.limit);
+      cafDays.logged++;
+      for (const z of doses) if (z.src === 'food' && z.mg >= 20) cafDays.doses.push(z.mg);
+    } else if (e?.koffein) {
+      C = restCaffeine([{ mg: CAF.cup, min: CAF.noTime }], bed);
+      late = true;
+    } else if (e?._done) {
+      C = 0;
+      late = false;
+    }
+    x[ci] = C != null ? C / 100 : null;
+    f[ci] = late == null ? null : late ? 1 : 0;
+    controlValues(days, m, beds).forEach((v, k) => (x[ci + 1 + k] = v));
+    rows.push({ m, x, f });
+  }
+  // Rohzählung für Verhalten ohne Modell (z. B. erst 1 Tag mit)
+  regs.forEach((reg, k) => {
+    if (reg.kind !== 'beh') return;
+    const vals = rows.map((r) => (r.f[k] !== undefined ? r.f[k] : r.x[k])).filter((v) => v === 0 || v === 1);
+    reg.ny = vals.filter((v) => v === 1).length;
+    reg.nn = vals.length - reg.ny;
+  });
+  // Kaffee als Verhalten: Effekt eines typischen Tags mit Kaffee nach 14 Uhr gegen einen ohne (Restkoffein-Unterschied)
+  const cm = (flag) => {
+    const v = rows.filter((r) => r.f[ci] === flag && isNum(r.x[ci])).map((r) => r.x[ci]);
+    return v.length ? mean(v) : null;
+  };
+  const lateMean = cm(1) ?? restCaffeine([{ mg: CAF.cup, min: CAF.noTime }], typBed) / 100;
+  regs[ci].k = Math.max(0.05, lateMean - (cm(0) ?? 0));
+  const fit = fitDesign({ days, rows, regs, targets: INFLUENCE_TARGETS, primary: ['hrv', 'recovery'], mask: INF_MASK.get(days) });
+  const items = describe(fit, INFLUENCE_TARGETS);
+  const byId = Object.fromEntries(items.map((x) => [x.id, x]));
+  const dose = cafDays.doses.length >= 3 ? median(cafDays.doses) : CAF.cup;
+  const cafItem = byId.koffein;
+  const harm = cafItem?.solid && ((fit.primary === 'hrv' ? cafItem.effects.hrv?.diff : cafItem.effects.recovery?.diff) ?? 0) < 0;
+  const caffeine = {
+    logged: cafDays.logged,
+    bed: typBed,
+    dose: Math.round(dose),
+    lead: caffeineLead(dose),
+    until: Math.floor(caffeineUntil(typBed, dose) / 15) * 15, // auf die Viertelstunde abgerundet
+    k: regs[ci].k * 100, // mg Restkoffein-Unterschied zwischen Tagen mit und ohne Kaffee nach 14 Uhr
+    item: cafItem,
+    // persönliche Grenze nur, wenn dein Restkoffein belastbar schadet – sonst die allgemeine Regel
+    cutoff: harm ? Math.floor(caffeineUntil(typBed, dose) / 15) * 15 : null,
+  };
+  const partial = (key, id) => {
+    const F = fit.fits[key];
+    const k = regs.findIndex((r) => r.id === id);
+    if (!F || k < 0) return [];
+    return F.partial(k).map((p) => ({ date: addDays(days[p.m].date, -1), v: p.v, w: p.w }));
+  };
+  return { n: fit.n, primary: fit.primary, items, byId, caffeine, partial, fits: fit.fits, typHrv: fit.fits.hrv?.typ ?? null };
+}
+
+const NO_LEVER = new Set(['krank', 'unterwegs']);
+/**
+ * Stärkster belastbarer Hebel (größter Effekt auf die entscheidende Größe – HRV der Nacht danach, sonst Recovery):
+ * für Wochenplan, Highlights und die Lifestyle-Karte. Mit ``label`` aus den Fragen.
+ */
+export function strongestLever(model, journal = null, questions = JOURNAL_QUESTIONS) {
+  const fit = influenceFit(model, journal);
+  const size = (x) => Math.abs(x.main?.value ?? x.diff ?? 0);
+  // „Krank“ und „Unterwegs“ sind keine Hebel, an denen man drehen kann
+  const best = fit.items.filter((x) => x.kind === 'beh' && x.solid && x.main && !NO_LEVER.has(x.id)).sort((a, b) => size(b) - size(a))[0];
+  if (!best) return null;
+  return { ...best, label: questions.find((q) => q.id === best.id)?.label || best.id };
 }
 
 /** Eigene Fragen des Nutzers ergänzen die festen (ids beginnen mit „c_“). */
@@ -3128,7 +3281,8 @@ export const DIETS = { alles: 'Alles', vegetarisch: 'Vegetarisch', vegan: 'Vegan
  * Tagesziele für Energie, Makros und Getränke – aus Alltagsbasis (Garmin-Messung ohne Training), Trainings-kcal
  * (Puls, Keytel 2005 aus den Pulszonen bzw. der geplanten Einheit) und Ziel.
  * Grundlagen: Mifflin-St-Jeor (Grundumsatz), ISSN/ACSM (Eiweiß 1,4–2,2 g/kg, Kohlenhydrate 3–8 g/kg je
- * nach Belastung), DGE (Ballaststoffe, Wasser ~35 ml/kg), Koffein ≥ 8 Std. vor dem Schlafen.
+ * nach Belastung), DGE (Ballaststoffe, Wasser ~35 ml/kg), letzter Kaffee so, dass beim Einschlafen höchstens 30 mg
+ * Restkoffein übrig sind (Halbwertszeit 5 Std., einfluss.js).
  */
 export function nutritionPlan(model, i, profile = {}, journal = {}, { partial = i === model.days.length - 1, nowMin = null } = {}) {
   const d = model.days[i];
@@ -3197,7 +3351,9 @@ export function nutritionPlan(model, i, profile = {}, journal = {}, { partial = 
 
   const plan = i === model.days.length - 1 ? bedtimePlan(model, i) : null;
   const bed = plan?.options[1].bed ?? null; // „Gut“-Zeit: realistisch spätestes Zubettgehen
-  const caffeineCut = bed != null ? fmtClock(bed - 8 * 60) : null;
+  // Letzter Kaffee: höchstens 30 mg Restkoffein beim Einschlafen (Halbwertszeit 5 Std., deine übliche Dosis)
+  const cafDose = bed != null ? (influenceFit(model, journal).caffeine?.dose ?? CAF.cup) : CAF.cup;
+  const caffeineCut = bed != null ? fmtClock(Math.floor(caffeineUntil(bed, cafDose) / 15) * 15) : null;
   const lastMeal = bed != null ? fmtClock(bed - 3 * 60) : null;
   const perMeal = Math.round((0.4 * refKg) / 5) * 5;
 
@@ -3222,7 +3378,7 @@ export function nutritionPlan(model, i, profile = {}, journal = {}, { partial = 
   const more = burn > alltag + trainKcal + 5 ? ' – Garmin misst heute schon mehr' : '';
   const basis = `Verbrauch ca. ${r10(burn)} kcal = Alltagsbasis ${r10(alltag)} kcal (${alltagMeasured ? 'Garmin-Messung ohne Training' : 'geschätzt, noch zu wenig Garmin-Tage'})${trainText}${more}; ${strainWord}. Ziel „${GOALS[goal]}“: ${adjust ? `${adjust > 0 ? '+' : '−'}${Math.round(Math.abs(adjust) * 100)} %` : 'ausgeglichen'}. Eiweiß ${(protein / refKg).toFixed(1).replace('.', ',')} g/kg, Kohlenhydrate ${(carbs / refKg).toFixed(1).replace('.', ',')} g/kg${refKg !== kg ? ` (bezogen auf ${refKg} kg Normalgewicht)` : ''}.`;
 
-  return { kcal, protein, carbs, fat, water, drink, sweat, fiber: 30, burn: Math.round(burn), base: Math.round(base), alltag: Math.round(alltag), trainKcal, trainDoneKcal: done.kcal, trainPlanKcal: planned.kcal, bmr: Math.round(bmr), goal, goalLabel: GOALS[goal], strainBasis, strainWord, trainMin, perMeal, caffeineCut, lastMeal, tips, basis, kg, refKg };
+  return { kcal, protein, carbs, fat, water, drink, sweat, fiber: 30, burn: Math.round(burn), base: Math.round(base), alltag: Math.round(alltag), trainKcal, trainDoneKcal: done.kcal, trainPlanKcal: planned.kcal, bmr: Math.round(bmr), goal, goalLabel: GOALS[goal], strainBasis, strainWord, trainMin, perMeal, caffeineCut, cafDose, bedMin: bed != null ? 1440 + bed : null, lastMeal, tips, basis, kg, refKg };
 }
 
 // ---------------------------------------------------------------- Gesundheits-Check (Trends wie beim Arzt)
@@ -3505,9 +3661,12 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
   const mon = monthlyAssessment(model);
   if (mon) L(`Monat: ${mon.verdict.label} – Recovery Ø ${fmtN(mon.current.recovery)} % (Vormonat ${fmtN(mon.previous.recovery)} %), HRV Ø ${fmtN(mon.current.hrv)} ms (Vormonat ${fmtN(mon.previous.hrv)}), ${mon.current.training} Trainingstage.`);
   const imp = journalImpacts(model, journal).filter((x) => !x.pending);
-  const inf = model.influences.ready ? model.influences.items : [];
+  const infl = computeInfluences(model.days, journal);
+  const inf = infl.ready ? infl.items : [];
   if (imp.length || inf.length) {
-    L(`Einflüsse auf die Recovery (Prozentpunkte, Tage mit vs. ohne): ${[...imp.map((x) => `${x.label} ${signed(x.diff)} (${x.ny}/${x.nn})`), ...inf.map((x) => `${x.title} ${signed(x.diff)} (${x.na}/${x.nb})`)].join(', ')}.`);
+    const tag = (x) => (x.solid ? 'belastbar' : `Tendenz, ${x.ny ?? x.na}/${x.nn ?? x.nb} Tage`);
+    const hrvTxt = (x) => (x.main?.key === 'hrv' ? `, HRV ${signed(x.main.value)} % (${signed(x.main.lo)} bis ${signed(x.main.hi)})` : '');
+    L(`Einflüsse auf die Nacht danach (Recovery in Prozentpunkten am nächsten Morgen, dazu HRV in % – die HRV entscheidet über „belastbar“; ein gemeinsames Modell, ${ADJUSTED} und gegeneinander; 90-%-Intervall; nur „belastbar“ als Tatsache nennen): ${[...imp.map((x) => `${x.label} ${signed(x.diff)} (${signed(x.lo)} bis ${signed(x.hi)}${hrvTxt(x)}; ${tag(x)})`), ...inf.map((x) => `${x.title} ${signed(x.diff)} (${signed(x.lo)} bis ${signed(x.hi)}${hrvTxt(x)}; ${x.solid ? 'belastbar' : 'Tendenz'})`)].join(', ')}.`);
   }
   L();
 

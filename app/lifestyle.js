@@ -12,10 +12,15 @@
 // Verhalten an Tag D wirkt auf die Nacht D→D+1, also auf die Recovery am Morgen von D+1.
 //
 // Hintergrund für die Texte: Koffein hat eine Halbwertszeit von etwa 5 Stunden; 400 mg sogar 6 Std.
-// vor dem Schlafen verkürzen den Schlaf messbar (Drake 2013). Alkohol senkt HRV und Tiefschlaf und
-// hebt den Ruhepuls dosisabhängig (Pietilä 2018). Spätes Essen hebt den nächtlichen Puls.
+// vor dem Schlafen verkürzen den Schlaf messbar (Drake 2013), über 30 mg beim Einschlafen stören (Gardiner 2023).
+// Alkohol senkt HRV und Tiefschlaf und hebt den Ruhepuls dosisabhängig (Pietilä 2018). Spätes Essen hebt den
+// nächtlichen Puls.
+//
+// Die Auswertung kommt aus dem gemeinsamen Einfluss-Modell (engine.influenceFit): alle Verhalten zusammen,
+// bereinigt um Training, Schlafdauer, Wochenende und Bettzeit; „belastbar“ erst ab 5/5 Tagen mit Intervall ohne 0.
 
-import { addDays, fmtClock, isNum, mean, sd } from './engine.js';
+import { ADJUSTED, addDays, fmtClock, influenceFit, isNum, mean } from './engine.js';
+import { CAF, INFL, caffeineUntil, clockMin, restCaffeine } from './einfluss.js';
 
 export const BEHAVIORS = [
   { id: 'koffein', label: 'Kaffee', ask: 'Kaffee nach 14 Uhr', icon: 'coffee', mode: 'count', unit: ['Tasse', 'Tassen'], late: 14 * 60 },
@@ -51,18 +56,11 @@ const WHY = {
 };
 export const why = (id) => WHY[id] || '';
 
-/** Tageswechsel des Logs: bis 4 Uhr zählt noch der Vortag (wie logDate). */
-const DAY_START = 4 * 60;
 /**
  * Minuten ab Mitternacht des Log-Tags. Zeiten vor 04:00 liegen nach Mitternacht und zählen als
- * +1440 (Kaffee um 00:40 = 24:40, also spät – nicht früh am Morgen).
+ * +1440 (Kaffee um 00:40 = 24:40, also spät – nicht früh am Morgen). Dieselbe Rechnung wie im Einfluss-Modell.
  */
-const toMin = (t) => {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || ''));
-  if (!m) return null;
-  const v = Number(m[1]) * 60 + Number(m[2]);
-  return v < DAY_START ? v + 1440 : v;
-};
+const toMin = clockMin;
 /** Uhrzeit aus Minuten (auch > 1440 oder mit Bruchteilen) – gerundet wie überall in Puls. */
 const hhmm = (min) => fmtClock(min);
 /** Uhrzeiten eines Tages in zeitlicher Reihenfolge (nach Mitternacht ans Ende). */
@@ -200,140 +198,154 @@ export function feelVsRecovery(model, journal = {}, i = (model?.days?.length ?? 
 
 // ---------------------------------------------------------------- Auswertung
 
-const METRICS = [
-  { key: 'recovery', label: 'Recovery', unit: '%', get: (x) => x.recovery, good: 1, digits: 0 },
-  { key: 'hrv', label: 'HRV', unit: 'ms', get: (x) => x.hrv, good: 1, digits: 0 },
-  { key: 'rhr', label: 'Ruhepuls', unit: 'bpm', get: (x) => x.rhr, good: -1, digits: 1 },
-  { key: 'deep', label: 'Tiefschlaf', unit: '%-Pkt.', get: (x) => x.stages?.deep, good: 1, digits: 1 },
-  { key: 'perf', label: 'Schlaf', unit: '%', get: (x) => x.perf, good: 1, digits: 0 },
-  // Wann der Puls in der Nacht zur Ruhe kam (Minuten nach dem Einschlafen) – nur mit Puls-Kurve der Nacht
-  { key: 'calm', label: 'Puls-Tief', unit: 'Min.', get: (x) => x.nightHr?.lowMin, good: -1, digits: 0 },
-];
-
 /** „Puls-Tief 40 Min. später“ – ab 10 Min. Unterschied, sonst leer. */
 export function calmText(eff) {
   if (!eff || !isNum(eff.diff) || Math.abs(eff.diff) < 10) return '';
   return `Puls-Tief ${Math.round(Math.abs(eff.diff))} Min. ${eff.diff > 0 ? 'später' : 'früher'}`;
 }
 
-function compare(yes, no) {
-  const out = {};
-  for (const m of METRICS) {
-    const a = yes.map(m.get).filter(isNum);
-    const b = no.map(m.get).filter(isNum);
-    if (a.length < 3 || b.length < 3) continue;
-    const diff = mean(a) - mean(b);
-    const se = Math.sqrt((sd(a) ?? 0) ** 2 / a.length + (sd(b) ?? 0) ** 2 / b.length) || 1;
-    out[m.key] = { diff, t: diff / se, label: m.label, unit: m.unit, good: m.good, digits: m.digits };
-  }
-  return out;
+/** Fortschritt bis „belastbar“: „noch 2 Abende mit Alkohol“ (leer, wenn je 5 Tage da sind). */
+export function needText(it) {
+  if (!it?.need) return '';
+  const parts = [];
+  const what = /\s/.test(it.label || '') || /^[a-zäöü]/.test(it.label || '') ? `„${it.label}“` : it.label; // „Spät gegessen“ in Anführungszeichen
+  if (it.need.yes) parts.push(`noch ${it.need.yes} ${it.need.yes === 1 ? 'Abend' : 'Abende'} mit ${what}`);
+  if (it.need.no) parts.push(parts.length ? `${it.need.no} ohne` : `noch ${it.need.no} ${it.need.no === 1 ? 'Abend' : 'Abende'} ohne ${what}`);
+  return parts.join(' und ');
 }
 
-/** Nacht nach dem Verhaltenstag (Recovery am Morgen danach). */
-function nightAfter(model, date) {
-  const idx = model.index?.[addDays(date, 1)];
-  const x = idx != null ? model.days[idx] : null;
-  return x && x.recovery != null ? x : null;
-}
+/** Status als kurzer Text: „belastbar“ oder „Tendenz (12 Tage)“. */
+export const statusText = (it) => (it?.solid ? 'belastbar' : `Tendenz (${it?.ny ?? 0} ${it?.ny === 1 ? 'Tag' : 'Tage'})`);
 
 /**
- * Persönliche Einflüsse: für jedes Verhalten Nächte mit gegen ohne (je mindestens 3), dazu bei
- * Kaffee die persönliche Uhrzeit-Grenze und bei Alkohol die Dosis.
+ * Persönliche Einflüsse aus dem gemeinsamen Modell: je Verhalten der Effekt auf die Nacht danach (Recovery, HRV,
+ * Ruhepuls, Tiefschlaf, Puls-Tief), bereinigt um Training, Schlafdauer, Wochenende, Bettzeit und die anderen
+ * Verhalten. Dazu Restkoffein und „Letzter Kaffee bis“, Alkohol nach Menge und spätes Essen.
  */
 export function lifestyleInsights(model, journal = {}, extra = []) {
+  const fit = influenceFit(model, journal);
   const list = [...BEHAVIORS, ...extra.map((q) => ({ id: q.id, label: q.label, ask: q.label, icon: 'custom', mode: 'bool' }))];
   const items = [];
   for (const b of list) {
-    const yes = [];
-    const no = [];
-    for (const [date, e] of Object.entries(journal || {})) {
-      if (!e) continue;
-      const logged = (e._t?.[b.id] || []).length > 0;
-      if (!e._done && !logged) continue;
-      const x = nightAfter(model, date);
-      if (!x) continue;
-      // Ältere Einträge (Kaffee um 00:40 als „früh“ gespeichert): späte Uhrzeit zählt auch ohne Ja-Feld
-      const lateLogged = b.late != null && timesOf(e, b.id).some((m) => m >= b.late);
-      (e[b.id] || lateLogged ? yes : no).push(x);
-    }
-    const eff = compare(yes, no);
-    const rec = eff.recovery;
-    if (rec) {
-      const strong = Object.values(eff).filter((v) => Math.abs(v.t) >= 1.5);
-      items.push({ ...b, ny: yes.length, nn: no.length, effects: eff, diff: rec.diff, solid: Math.abs(rec.t) >= 1.5 || strong.length >= 2, why: why(b.id) });
-    } else if (yes.length || b.mode !== 'bool') {
-      items.push({ ...b, pending: true, ny: yes.length, nn: no.length, need: Math.max(0, 3 - yes.length) + Math.max(0, 3 - no.length), why: why(b.id) });
+    const it = fit.byId[b.id];
+    const ny = it?.ny ?? 0;
+    const nn = it?.nn ?? 0;
+    const r = it?.effects.recovery;
+    if (it && it.status !== 'pending' && r) {
+      items.push({ ...b, ny, nn, effects: it.effects, main: it.main, diff: r.diff, lo: r.lo, hi: r.hi, solid: it.solid, status: it.status, need: it.need, why: why(b.id) });
+    } else if (ny || b.mode !== 'bool') {
+      const need = it?.need ?? { yes: INFL.solidN, no: INFL.solidN };
+      items.push({ ...b, pending: true, ny, nn, need, why: why(b.id) });
     }
   }
-  items.sort((a, b) => (a.pending ? 1 : 0) - (b.pending ? 1 : 0) || Math.abs(b.diff || 0) - Math.abs(a.diff || 0));
-  return { items, caffeine: caffeineCutoff(model, journal), alcohol: alcoholDose(model, journal), meal: lateMeal(model, journal) };
+  items.sort((a, b) => (a.pending ? 1 : 0) - (b.pending ? 1 : 0) || Number(!!b.solid) - Number(!!a.solid) || Math.abs(b.diff || 0) - Math.abs(a.diff || 0));
+  return { items, caffeine: caffeineInfo(fit), alcohol: alcoholDose(model, journal, fit), meal: lateMeal(model, journal, fit), n: fit.n, primary: fit.primary };
 }
 
-/** Ab welcher Uhrzeit Kaffee deiner Nacht schadet: beste Trennung später/früher (je ≥ 3 Nächte). */
-export function caffeineCutoff(model, journal = {}) {
-  const nights = [];
-  for (const [date, e] of Object.entries(journal || {})) {
-    const x = nightAfter(model, date);
-    if (!x) continue;
-    const t = timesOf(e, 'koffein');
-    if (t.length) nights.push({ last: t[t.length - 1], x });
-    else if (e?._done && !e.koffein) nights.push({ last: null, early14: true, x }); // kein Kaffee nach 14 Uhr
-  }
-  const cands = [];
-  for (let h = 12; h <= 19; h++) {
-    const T = h * 60;
-    const late = nights.filter((n) => n.last != null && n.last >= T).map((n) => n.x);
-    const early = nights.filter((n) => (n.last != null ? n.last < T : n.early14 && T >= 14 * 60)).map((n) => n.x);
-    const eff = compare(late, early);
-    if (eff.recovery) cands.push({ hour: h, drop: -eff.recovery.diff, effects: eff, nLate: late.length, nEarly: early.length });
-  }
-  // Gleich gute Grenzen: die späteste nehmen – sie ist die weniger strenge Regel, die deine Daten stützen
-  const top = Math.max(...cands.map((c) => c.drop));
-  const best = cands.filter((c) => c.drop >= top - 0.5).pop() || null;
-  const logged = nights.filter((n) => n.last != null).length;
-  if (!best || best.drop < 3) return { cutoff: null, logged, nights: nights.length };
-  return { cutoff: best.hour, drop: Math.round(best.drop), deep: best.effects.deep ? round1(-best.effects.deep.diff) : null, hrv: best.effects.hrv ? Math.round(-best.effects.hrv.diff) : null, nLate: best.nLate, nEarly: best.nEarly, logged, nights: nights.length };
+/**
+ * Koffein aus dem Modell: Restkoffein beim Einschlafen als stetiger Einfluss (statt einer Suche über Uhrzeit-Grenzen).
+ * ``until`` = „Letzter Kaffee bis“ (Minuten) aus deiner üblichen Schlafenszeit und Dosis; ``cutoff`` nur, wenn dein
+ * Restkoffein belastbar schadet (dann ist die Regel persönlich bestätigt).
+ */
+export function caffeineInfo(fit) {
+  const c = fit?.caffeine;
+  const it = c?.item;
+  const r = it?.effects?.recovery;
+  const h = it?.effects?.hrv;
+  // Effekt je 50 mg Restkoffein beim Einschlafen (≈ eine Tasse 5 Std. vor dem Schlafen)
+  const per50 = (v) => (isNum(v) && c?.k > 0 ? (v * 50) / c.k : null);
+  return {
+    logged: c?.logged ?? 0,
+    bed: c?.bed ?? null,
+    dose: c?.dose ?? CAF.cup,
+    until: c?.until ?? null,
+    cutoff: c?.cutoff ?? null,
+    solid: !!it?.solid,
+    status: it?.status ?? 'pending',
+    ny: it?.ny ?? 0,
+    nn: it?.nn ?? 0,
+    need: it?.need ?? null,
+    drop: isNum(r?.diff) ? Math.round(-r.diff) : null,
+    deep: isNum(it?.effects?.deep?.diff) ? round1(-it.effects.deep.diff) : null,
+    hrv: isNum(h?.diff) ? Math.round(-h.diff) : null,
+    per50: { recovery: per50(r?.diff), hrvPct: isNum(h?.pct) && c?.k > 0 ? (h.pct * 50) / c.k : null },
+  };
 }
 
-/** Alkohol nach Menge: kein, 1 Glas, ab 2 Gläsern. */
-export function alcoholDose(model, journal = {}) {
+/** Was Kaffee nach 14 Uhr bei dir kostet: „9 % Recovery, 5 ms HRV und 1,5 %-Punkte Tiefschlaf“ (nur Verluste). */
+function cafCost(c) {
+  const parts = [];
+  if (c?.drop >= 1) parts.push(`${c.drop} % Recovery`);
+  if (c?.hrv >= 1) parts.push(`${c.hrv} ms HRV`);
+  if (c?.deep > 0) parts.push(`${String(c.deep).replace('.', ',')} %-Punkte Tiefschlaf`);
+  if (!parts.length) return 'messbar Erholung';
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} und ${parts[parts.length - 1]}` : parts[0];
+}
+
+/** Teil-Residuen (Zielgröße ohne die übrigen Einflüsse) je Verhaltenstag. */
+const partialBy = (fit, key, id) => new Map(fit.partial(key, id).map((p) => [p.date, p.v]));
+
+/** Mittelwert-Unterschied zweier Gruppen mit Welch-Standardfehler; ``solid`` ab je 5 Werten und 90 % ohne 0. */
+function contrast(a, b) {
+  if (a.length < 3 || b.length < 3) return null;
+  const ma = mean(a);
+  const mb = mean(b);
+  const v = (x, m) => x.reduce((s, y) => s + (y - m) ** 2, 0) / Math.max(1, x.length - 1);
+  const se = Math.sqrt(v(a, ma) / a.length + v(b, mb) / b.length);
+  const diff = ma - mb;
+  return { diff, se, solid: a.length >= 5 && b.length >= 5 && Math.abs(diff) > 1.645 * se };
+}
+
+/**
+ * Alkohol nach Menge: kein, 1 Glas, ab 2 Gläsern – auf den bereinigten Werten des Modells (ohne Training, Schlafdauer,
+ * Wochenende und die anderen Verhalten). ``solid``: Alkohol ist belastbar.
+ */
+export function alcoholDose(model, journal = {}, fit = influenceFit(model, journal)) {
+  const rec = partialBy(fit, 'recovery', 'alkohol');
+  const hrv = partialBy(fit, 'hrv', 'alkohol');
   const g = { 0: [], 1: [], 2: [] };
   for (const [date, e] of Object.entries(journal || {})) {
-    const x = nightAfter(model, date);
-    if (!x) continue;
+    if (!rec.has(date)) continue;
     // Menge nur, wenn die Gläser einzeln geloggt sind; „Ja“ ohne Anzahl ist unklar
     const n = timesOf(e, 'alkohol').length;
     if (e?.alkohol && !n) continue;
     if (!e?._done && !n) continue;
-    g[Math.min(2, n)].push(x);
+    g[Math.min(2, n)].push(date);
   }
-  const avg = (xs, f) => {
-    const v = xs.map(f).filter(isNum);
-    return v.length >= 3 ? mean(v) : null;
-  };
-  const base = avg(g[0], (x) => x.recovery);
+  const vals = (dates, m) => dates.map((d) => m.get(d)).filter(isNum);
+  const typ = fit.typHrv;
   const out = [1, 2].map((k) => {
-    const rec = avg(g[k], (x) => x.recovery);
-    const hrv = avg(g[k], (x) => x.hrv);
-    const hrv0 = avg(g[0], (x) => x.hrv);
-    return { drinks: k, n: g[k].length, recovery: base != null && rec != null ? Math.round(rec - base) : null, hrv: hrv0 != null && hrv != null ? Math.round(hrv - hrv0) : null };
+    const r = contrast(vals(g[k], rec), vals(g[0], rec));
+    const h = contrast(vals(g[k], hrv), vals(g[0], hrv));
+    return { drinks: k, n: g[k].length, recovery: r ? Math.round(r.diff) : null, hrv: h && typ ? Math.round(typ * (Math.exp(h.diff) - 1)) : null };
   });
-  return { none: g[0].length, groups: out };
+  return { none: g[0].length, groups: out, solid: !!fit.byId.alkohol?.solid };
 }
 
-/** Letzte Mahlzeit: weniger als 3 Std. vor dem Schlafen gegen früher – Ruhepuls und Recovery. */
-export function lateMeal(model, journal = {}) {
+/**
+ * Letzte Mahlzeit: weniger als 3 Std. vor dem Schlafen gegen früher (an Tagen mit geloggtem späten Essen) – Ruhepuls,
+ * Recovery und Puls-Tief auf den bereinigten Werten. ``solid``: je 5 Nächte und Recovery-Unterschied deutlich (90 %).
+ */
+export function lateMeal(model, journal = {}, fit = influenceFit(model, journal)) {
+  const rec = partialBy(fit, 'recovery', 'spaetessen');
+  const rhr = partialBy(fit, 'rhr', 'spaetessen');
+  const calm = partialBy(fit, 'calm', 'spaetessen');
   const close = [];
   const early = [];
   for (const [date, e] of Object.entries(journal || {})) {
-    const x = nightAfter(model, date);
+    const idx = model.index?.[addDays(date, 1)];
+    const x = idx != null ? model.days[idx] : null;
     const t = timesOf(e, 'spaetessen');
-    if (!x || !t.length || !isNum(x.sleep?.bed)) continue;
+    if (!x || !t.length || !isNum(x.sleep?.bed) || !rec.has(date)) continue;
     const bed = 1440 + x.sleep.bed; // Schlafbeginn relativ zur Mitternacht des Aufwachtags → Minuten am Verhaltenstag
-    (bed - t[t.length - 1] < 180 ? close : early).push(x);
+    (bed - t[t.length - 1] < 180 ? close : early).push(date);
   }
-  const eff = compare(close, early);
-  return eff.recovery ? { n: close.length, m: early.length, recovery: Math.round(eff.recovery.diff), rhr: eff.rhr ? round1(eff.rhr.diff) : null, calm: eff.calm ? Math.round(eff.calm.diff) : null } : null;
+  const vals = (dates, m) => dates.map((d) => m.get(d)).filter(isNum);
+  const r = contrast(vals(close, rec), vals(early, rec));
+  if (!r) return null;
+  const h = contrast(vals(close, rhr), vals(early, rhr));
+  const c = contrast(vals(close, calm), vals(early, calm));
+  return { n: close.length, m: early.length, recovery: Math.round(r.diff), rhr: h ? round1(h.diff) : null, calm: c ? Math.round(c.diff) : null, solid: r.solid };
 }
 
 /**
@@ -347,50 +359,59 @@ function bedAround(bedMin, minute) {
   return minute + diff;
 }
 
+/** „+3 %“ / „−3 %“ – Vorzeichen immer sichtbar. */
+const sgn = (v, digits = 0) => {
+  const r = digits ? Math.round(v * 10 ** digits) / 10 ** digits : Math.round(v);
+  return `${r > 0 ? '+' : r < 0 ? '−' : '±'}${String(Math.abs(r)).replace('.', ',')}`;
+};
+
 /**
  * Persönlicher Hinweis direkt beim Loggen („Kaffee um 18:05 …“).
  * minute = Zeitpunkt in Minuten ab Mitternacht des Log-Tags (nach Mitternacht > 1440, siehe toMin).
  * bedMin = geplante Schlafenszeit in Minuten ab Mitternacht (auch negativ oder > 1440).
+ * cups = Uhrzeiten (Minuten) aller Tassen von heute inklusive dieser – ohne Angabe nur diese Tasse.
  */
-export function adviceFor(id, minute, insights, { bedMin = null } = {}) {
+export function adviceFor(id, minute, insights, { bedMin = null, cups = null } = {}) {
   const lines = [];
   const bed = bedAround(bedMin, minute);
   const late = bed != null && bed <= minute; // Schlafenszeit schon vorbei
   if (id === 'koffein') {
+    const c = insights?.caffeine;
     if (late) lines.push(`Deine Schlafenszeit (${hhmm(bed)}) ist schon vorbei – Koffein jetzt verschiebt das Einschlafen und kostet Tiefschlaf.`);
     else if (bed != null) {
-      const left = Math.min(100, Math.round(100 * 0.5 ** ((bed - minute) / 300)));
-      if (left >= 20) lines.push(`Bis zu deiner Schlafenszeit (${hhmm(bed)}) ist noch etwa ${left} % davon aktiv.`);
+      const list = (Array.isArray(cups) && cups.length ? cups : [minute]).filter(isNum);
+      const rest = Math.round(restCaffeine(list.map((min) => ({ mg: CAF.cup, min })), bed));
+      const until = Math.floor(caffeineUntil(bed, c?.dose ?? CAF.cup) / 15) * 15; // auf die Viertelstunde abgerundet
+      if (rest > CAF.limit) lines.push(`Bis zu deiner Schlafenszeit (${hhmm(bed)}) sind noch etwa ${rest} mg Koffein aktiv – über ${CAF.limit} mg stören messbar den Tiefschlaf.`);
+      else lines.push(`Bis zu deiner Schlafenszeit (${hhmm(bed)}) bleiben etwa ${rest} mg Koffein – unter ${CAF.limit} mg, das passt.${minute < until ? ` Letzter Kaffee heute bis ${hhmm(until)}.` : ''}`);
     }
-    const c = insights?.caffeine;
     if (c?.cutoff != null) {
-      if (minute >= c.cutoff * 60) lines.push(`Bei dir kostet Kaffee nach ${c.cutoff} Uhr im Schnitt ${c.drop} % Recovery${c.deep ? ` und ${String(c.deep).replace('.', ',')} %-Punkte Tiefschlaf` : ''} (${c.nLate} gegen ${c.nEarly} Nächte).`);
-      else lines.push(`Gut: vor deiner persönlichen Grenze von ${c.cutoff} Uhr.`);
+      lines.push(`Bei dir belastbar: Kaffee nach 14 Uhr kostet im Schnitt ${cafCost(c)} (${c.ny} gegen ${c.nn} Nächte, ${ADJUSTED}).`);
     } else if (minute >= 14 * 60) {
-      lines.push(`Faustregel: kein Koffein 8 Std. vor dem Schlafen. Puls lernt deine persönliche Grenze, wenn du deinen Kaffee ein paar Tage loggst${c?.logged ? ` (bisher ${c.logged} ${c.logged === 1 ? 'Tag' : 'Tage'})` : ''}.`);
+      lines.push(`Ob Restkoffein deine Nächte messbar stört, lernt Puls aus deinen Tassen${c?.logged ? ` (bisher ${c.logged} ${c.logged === 1 ? 'Tag' : 'Tage'})` : ''}.`);
     }
   } else if (id === 'alkohol') {
-    const a = insights?.alcohol?.groups || [];
-    const one = a.find((g) => g.drinks === 1);
-    const two = a.find((g) => g.drinks === 2);
-    if (one?.recovery != null || two?.recovery != null) {
-      lines.push(`Bei dir: ${one?.recovery != null ? `1 Glas ${one.recovery > 0 ? '+' : '−'}${Math.abs(one.recovery)} % Recovery` : ''}${one?.recovery != null && two?.recovery != null ? ', ' : ''}${two?.recovery != null ? `ab 2 Gläsern ${two.recovery > 0 ? '+' : '−'}${Math.abs(two.recovery)} %${two.hrv != null ? ` (HRV ${two.hrv > 0 ? '+' : '−'}${Math.abs(two.hrv)} ms)` : ''}` : ''}.`);
+    const a = insights?.alcohol;
+    const one = a?.groups?.find((g) => g.drinks === 1);
+    const two = a?.groups?.find((g) => g.drinks === 2);
+    if (a?.solid && (one?.recovery != null || two?.recovery != null)) {
+      lines.push(`Bei dir: ${one?.recovery != null ? `1 Glas ${sgn(one.recovery)} % Recovery` : ''}${one?.recovery != null && two?.recovery != null ? ', ' : ''}${two?.recovery != null ? `ab 2 Gläsern ${sgn(two.recovery)} %${two.hrv != null ? ` (HRV ${sgn(two.hrv)} ms)` : ''}` : ''}.`);
     } else lines.push('Alkohol senkt bei fast allen HRV und Tiefschlaf – je später und je mehr, desto deutlicher. Ein Glas Wasser dazu hilft.');
     if (bed != null && bed - minute < 180) lines.push('Weniger als 3 Std. vor dem Schlafen wirkt er am stärksten auf die Nacht.');
   } else if (id === 'spaetessen') {
     const m = insights?.meal;
     if (late) lines.push(`Deine Schlafenszeit (${hhmm(bed)}) ist schon vorbei – ideal sind 3 Std. Abstand zwischen Essen und Schlafen.`);
     else if (bed != null) lines.push(`${(Math.round(((bed - minute) / 60) * 10) / 10).toString().replace('.', ',')} Std. bis zur Schlafenszeit – ideal sind 3 Std. Abstand.`);
-    if (m) lines.push(`Bei dir: Essen weniger als 3 Std. vor dem Schlafen → Ruhepuls ${m.rhr != null ? `${m.rhr > 0 ? '+' : '−'}${String(Math.abs(m.rhr)).replace('.', ',')} bpm, ` : ''}Recovery ${m.recovery > 0 ? '+' : '−'}${Math.abs(m.recovery)} %${m.calm != null && Math.abs(m.calm) >= 10 ? `, ${calmText({ diff: m.calm })}` : ''}.`);
+    if (m?.solid) lines.push(`Bei dir: Essen weniger als 3 Std. vor dem Schlafen → Ruhepuls ${m.rhr != null ? `${sgn(m.rhr, 1)} bpm, ` : ''}Recovery ${sgn(m.recovery)} %${m.calm != null && Math.abs(m.calm) >= 10 ? `, ${calmText({ diff: m.calm })}` : ''}.`);
   } else if (id === 'nickerchen' && minute >= 15 * 60) {
     lines.push('Späte Nickerchen senken den Schlafdruck – heute Abend vielleicht etwas später müde.');
   } else if (id === 'sauna' && bed != null && bed - minute < 90) {
     lines.push('Direkt vor dem Schlafen: lauwarm abduschen, damit die Körpertemperatur sinken kann.');
   }
+  // eigener Effekt nur, wenn er belastbar ist – Tendenzen wären oft Zufall
   const it = insights?.items?.find((x) => x.id === id && !x.pending);
-  if (it && id !== 'koffein' && id !== 'alkohol') {
-    const r = it.effects.recovery;
-    lines.push(`Deine Daten: an solchen Tagen ist deine Recovery am Morgen danach im Schnitt ${r.diff > 0 ? '+' : '−'}${Math.abs(Math.round(r.diff))} % (${it.ny} gegen ${it.nn} ${it.nn === 1 ? 'Nacht' : 'Nächte'}).`);
+  if (it?.solid && id !== 'koffein' && id !== 'alkohol') {
+    lines.push(`Deine Daten: an solchen Tagen ist deine ${it.main?.key === 'hrv' ? `HRV in der Nacht danach im Schnitt ${sgn(it.main.value)} %, die Recovery ${sgn(it.diff)} %` : `Recovery am Morgen danach im Schnitt ${sgn(it.diff)} %`} (${it.ny} gegen ${it.nn} ${it.nn === 1 ? 'Nacht' : 'Nächte'}, ${ADJUSTED}).`);
   }
   return lines;
 }
@@ -412,16 +433,19 @@ export function lifestyleBlock(model, journal = {}, extra = [], days = 14) {
     }
     if (parts.length) L.push(`${date}: ${parts.join(', ')}`);
   }
-  const solid = ins.items.filter((x) => !x.pending);
-  if (solid.length) {
-    L.push(`Persönliche Einflüsse (Recovery am Morgen danach, mit gegen ohne): ${solid.map((x) => `${x.label} ${x.diff > 0 ? '+' : ''}${Math.round(x.diff)} % (${x.ny}/${x.nn}${x.solid ? '' : ', Tendenz'})`).join('; ')}.`);
+  const shown = ins.items.filter((x) => !x.pending);
+  if (shown.length) {
+    const ci = (x) => (isNum(x.lo) && isNum(x.hi) ? ` [90 %: ${sgn(x.lo)} bis ${sgn(x.hi)}]` : '');
+    const hrv = (x) => (x.main?.key === 'hrv' ? `, HRV ${sgn(x.main.value)} % [90 %: ${sgn(x.main.lo)} bis ${sgn(x.main.hi)}]` : '');
+    L.push(`Persönliche Einflüsse (Recovery am Morgen danach und HRV der Nacht – die HRV entscheidet über „belastbar“; ein gemeinsames Modell ${ADJUSTED}, Bettzeit und die anderen Verhalten; belastbar = je 5 Tage mit und ohne, 90-%-Intervall ohne 0, FDR q < 0,1): ${shown.map((x) => `${x.label} Recovery ${sgn(x.diff)} %${ci(x)}${hrv(x)} (${x.ny}/${x.nn}, ${statusText(x)})`).join('; ')}.`);
   }
-  if (ins.caffeine.cutoff != null) L.push(`Persönliche Koffein-Grenze: nach ${ins.caffeine.cutoff} Uhr → Recovery −${ins.caffeine.drop} %${ins.caffeine.deep ? `, Tiefschlaf −${ins.caffeine.deep} %-Punkte` : ''} (${ins.caffeine.nLate} gegen ${ins.caffeine.nEarly} Nächte).`);
+  const c = ins.caffeine;
+  if (c.until != null) L.push(`Koffein: Restkoffein beim Einschlafen = Σ Dosis × 2^(−Std./5); über 30 mg stört es. Letzter Kaffee bis ${hhmm(c.until)} (Dosis ${c.dose} mg).${c.cutoff != null ? ` Bei dir belastbar: Kaffee nach 14 Uhr kostet ${cafCost(c)} (${c.ny} gegen ${c.nn} Nächte).` : ' Ein persönlicher Effekt ist noch nicht belastbar.'}`);
   const a = ins.alcohol.groups.filter((g) => g.recovery != null);
-  if (a.length) L.push(`Alkohol nach Menge: ${a.map((g) => `${g.drinks === 2 ? 'ab 2' : '1'} Glas ${g.recovery > 0 ? '+' : ''}${g.recovery} % Recovery${g.hrv != null ? `, HRV ${g.hrv > 0 ? '+' : ''}${g.hrv} ms` : ''} (${g.n} Nächte)`).join('; ')}.`);
-  if (ins.meal) L.push(`Essen < 3 Std. vor dem Schlafen: Recovery ${ins.meal.recovery > 0 ? '+' : ''}${ins.meal.recovery} %, Ruhepuls ${ins.meal.rhr ?? '–'} bpm (${ins.meal.n} gegen ${ins.meal.m} ${ins.meal.m === 1 ? 'Nacht' : 'Nächte'}).`);
-  const calm = solid.filter((x) => calmText(x.effects.calm));
-  if (calm.length) L.push(`Wann der Puls nachts zur Ruhe kommt (mit gegen ohne): ${calm.map((x) => `${x.label}: ${calmText(x.effects.calm)}`).join('; ')}.`);
+  if (a.length && ins.alcohol.solid) L.push(`Alkohol nach Menge (bereinigt): ${a.map((g) => `${g.drinks === 2 ? 'ab 2' : '1'} Glas ${sgn(g.recovery)} % Recovery${g.hrv != null ? `, HRV ${sgn(g.hrv)} ms` : ''} (${g.n} Nächte)`).join('; ')}.`);
+  if (ins.meal?.solid) L.push(`Essen < 3 Std. vor dem Schlafen (bereinigt): Recovery ${sgn(ins.meal.recovery)} %, Ruhepuls ${ins.meal.rhr ?? '–'} bpm (${ins.meal.n} gegen ${ins.meal.m} ${ins.meal.m === 1 ? 'Nacht' : 'Nächte'}).`);
+  const calm = shown.filter((x) => x.solid && calmText(x.effects.calm));
+  if (calm.length) L.push(`Wann der Puls nachts zur Ruhe kommt (bereinigt): ${calm.map((x) => `${x.label}: ${calmText(x.effects.calm)}`).join('; ')}.`);
   return L.join('\n');
 }
 

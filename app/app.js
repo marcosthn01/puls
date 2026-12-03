@@ -243,7 +243,7 @@ const ZONE_TEXT = {
 
 /** Kurze Erklärungen für die (i)-Knöpfe. */
 const INFO = {
-  life: ['Lifestyle', 'Tippe ein Symbol an, wenn es passiert – Kaffee, Alkohol, spätes Essen, Sauna … Puls merkt sich die Uhrzeit und vergleicht deine Nächte danach: Recovery, HRV, Ruhepuls und Tiefschlaf mit gegen ohne. Ab 3 Nächten je Seite siehst du deinen persönlichen Effekt; bei Kaffee auch deine Uhrzeit-Grenze, bei Alkohol die Wirkung nach Menge. Alles bleibt auf deinem iPhone.'],
+  life: ['Lifestyle', 'Tippe ein Symbol an, wenn es passiert – Kaffee, Alkohol, spätes Essen, Sauna … Puls merkt sich die Uhrzeit und rechnet aus, wie deine Nacht danach ausfällt: HRV, Recovery, Ruhepuls und Tiefschlaf – alle Verhalten in einem Modell, bereinigt um Training, Schlafdauer und Wochenende. Ab 3 Nächten je Seite siehst du eine Tendenz, ab 5 und einem klaren Ergebnis ist es belastbar. Bei Kaffee zählt das Restkoffein beim Einschlafen (Halbwertszeit 5 Std., über 30 mg stört es) – daraus kommt „Letzter Kaffee bis“. Alles bleibt auf deinem iPhone.'],
   training: ['Training heute', 'Puls lernt aus deinen Garmin-Aktivitäten der letzten 6 Wochen, was du trainierst (z. B. Gym im Push/Pull-Wechsel und Rad), wie lange du fährst und mit welchem Puls. Daraus und aus Recovery, HRV-Trend, Schlaf, Trainingslast und Infekt-Zeichen wird die Empfehlung: Rad mit Dauer und Puls, Gym mit Volumen und Wiederholungen in Reserve. Benenne deine Gym-Einheiten in Garmin „Push“ und „Pull“ – oder tippe es einmal hier an.'],
   illness: ['Infekt-Frühwarnung', 'Ein lernendes Modell: Jede Nacht vergleicht Puls Ruhepuls, HRV, Atemfrequenz, Hauttemperatur und Sauerstoff mit deinem eigenen Normalwert und rechnet aus, wie wahrscheinlich in den nächsten 3 Tagen ein Infekt beginnt. Startwerte kommen aus Studien (Ruhepuls und Atmung steigen oft 1–3 Tage vor den Symptomen); mit jedem Infekt, den du erlebst, lernt Puls dein persönliches Muster. Alkohol, Reisen und harte Trainingstage rechnet es heraus. Ab „erhöht“ zeigt Puls nie volle Recovery an. Eine Schätzung, keine Diagnose.'],
   recovery: ['Recovery', 'Wie erholt dein Körper heute ist (0–100 %). Grün = bereit für harte Belastung, Gelb = moderat, Rot = Erholung. Berechnet aus deiner HRV (über mehrere Nächte gefiltert), deinem Ruhepuls und deinem Schlaf gegen deinen Bedarf – verglichen mit deinen letzten 30 gesunden Nächten. Das ± zeigt, wie genau der Wert heute ist. Kleine Änderungen, die im normalen Schwanken liegen, heißen „unverändert“.'],
@@ -262,7 +262,7 @@ const INFO = {
   form: ['Fitness & Form', 'Fitness ist der Schnitt deiner Trainingslast der letzten rund 6 Wochen, Ermüdung der der letzten 7 Tage (Banister-Modell). Form = Fitness − Ermüdung: positiv heißt frisch, negativ heißt, du steckst mitten im Training. Für einen wichtigen Tag lohnt es sich, ein paar Tage vorher weniger zu machen, damit die Form steigt.'],
   hrvstatus: ['HRV-Status', 'Dein HRV-Niveau (über mehrere Nächte gefiltert) gegen deinen Normalbereich aus den letzten 60 Tagen: Schnitt ± eine halbe Streuung – die kleinste Änderung, die etwas bedeutet. Darunter: höchstens moderat trainieren. Darüber ist meist gut – steigt aber gleichzeitig deine Last schnell, kann es auch Ermüdung sein, dann locker. Die Schwankung (CV) zeigt, wie unruhig deine HRV über 7 Nächte war; ist sie deutlich höher als sonst, besser kein Maximaltraining (nach Javaloyes 2019 und Plews 2012).'],
   pad: ['Walking-Pad', 'Schritte von deinem Walking-Pad – von Hand eingetragen (Kilometer aus PitPat, umgerechnet mit deiner Schrittlänge) oder über Apple Health und den Kurzbefehl. Wenn du am Schreibtisch läufst, zählt die Uhr kaum mit, weil der Arm still bleibt. Puls zieht ab, was die Uhr in der Zeit schon gezählt hat, und addiert nur den Rest. So zählt nichts doppelt.'],
-  food: ['Tages-Check Ernährung', 'Puls vergleicht, was du gegessen hast, mit deinen Tageszielen (aus deinem Garmin-Verbrauch, Training und Ziel) und prüft Eiweiß und seine Verteilung, Ballaststoffe (≥ 30 g), Obst & Gemüse (≥ 400 g), Zucker (WHO: unter 10 % der Kalorien), gesättigte Fette (unter 10 %), Salz (max. 6 g), Alkohol, Hochverarbeitetes und das Timing (letzte Mahlzeit 3 Std. vor dem Schlafen, Koffein-Grenze). Der Score kommt abends, wenn der Tag komplett ist. Die Werte schätzt Claude aus deinen Fotos – gut für Tendenzen, nicht aufs Gramm.'],
+  food: ['Tages-Check Ernährung', 'Puls vergleicht, was du gegessen hast, mit deinen Tageszielen (aus deinem Garmin-Verbrauch, Training und Ziel) und prüft Eiweiß und seine Verteilung, Ballaststoffe (≥ 30 g), Obst & Gemüse (≥ 400 g), Zucker (WHO: unter 10 % der Kalorien), gesättigte Fette (unter 10 %), Salz (max. 6 g), Alkohol, Hochverarbeitetes und das Timing (letzte Mahlzeit 3 Std. vor dem Schlafen, höchstens 30 mg Restkoffein beim Einschlafen). Der Score kommt abends, wenn der Tag komplett ist. Die Werte schätzt Claude aus deinen Fotos – gut für Tendenzen, nicht aufs Gramm.'],
   report: ['Dein Bericht – passend zur Uhrzeit', 'Der KI-Coach (Claude) schaut sich alle deine Werte an – wie ein Arzt, Trainer und Ernährungscoach zusammen – und schreibt je nach Tageszeit: morgens (4–11 Uhr) Nacht, Erholung und Plan für heute; mittags (11–15 Uhr) Bilanz des Vormittags und was noch ansteht; nachmittags (15–18 Uhr) Training und Essen bis zum Abend; abends (ab 18 Uhr) Tagesbilanz mit deinem Training, Schlafenszeit und Ausblick auf morgen. Ein neuer Bericht entsteht nur, wenn du die App in einer neuen Tageszeit öffnest (oder ein Training dazukommt) – höchstens etwa 4 am Tag, je ca. 5–15 Cent über deinen Claude-Schlüssel (mit Sonnet etwa die Hälfte). Keine ärztliche Diagnose.'],
   nutrition: ['Ernährung heute', 'Dein Bedarf = Alltagsbasis + Training. Alltagsbasis: dein von Garmin gemessener Tagesverbrauch der letzten 2 Wochen ohne das Training – so zählt nichts doppelt. Training rechnet Puls selbst: Minuten in deinen Pulszonen × Kalorien pro Minute (Keytel 2005, nur der Teil über dem Ruheumsatz). Heute kommt die noch geplante Einheit bis zu deinem Strain-Ziel dazu (ab 20 Uhr nicht mehr). Dann dein Ziel. Eiweiß je nach Ziel 1,4–2,0 g pro kg, Kohlenhydrate 3–7 g pro kg je nach Strain, Fett mindestens 0,8 g pro kg. Trinken: 35 ml pro kg, minus Wasser im Essen (0,33 L je 1.000 kcal, ohne Einträge 0,9 L) und aus dem Stoffwechsel (0,13 L je 1.000 kcal), plus Schweiß 0,5–1,0 L je Trainingsstunde. Richtwerte, keine Diät.'],
   'food-gaps': ['Deine Lücken diese Woche', 'Puls mittelt die Vitamine und Mineralstoffe deiner vollständig eingetragenen Tage der letzten 7 Tage (mind. 2 Mahlzeiten, 800 kcal; heute zählt erst ab 20 Uhr mit; Tage fast nur mit Rezepten zählen nicht, weil dort keine Schätzung vorliegt). Liegt ein Wert unter 70 % des Tagesbedarfs (DGE), zeigt Puls ihn – die größten Lücken zuerst – mit drei guten Quellen aus einer festen Tabelle, passend zu deiner Ernährungsform. Ab 3 vollständigen Tagen. Die Werte schätzt Claude aus deinen Fotos.'],
@@ -1521,6 +1521,7 @@ function render() {
   renderTabbar();
   renderSheet(); // offenes Blatt nur neu, wenn ein anderes dran ist – Eingaben bleiben
   renderOnboarding();
+  E.setInfluenceFood(foodList()); // Koffein aus dem Essen zählt im Einfluss-Modell mit
   let anim = state.animate;
   state.animate = false;
   // Dieselbe Seite gleich danach noch einmal (z. B. Abruf-Hinweis kommt oder geht): den Aufbau nicht abbrechen
@@ -2128,14 +2129,16 @@ function lifestyleCard() {
     return `<button class="lf-btn ${n ? 'on' : ''}" data-act="life" data-id="${id}" aria-label="${esc(b.label)} jetzt eintragen"><span class="lf-ic">${lifeIcon(id)}${n ? `<b>${n}</b>` : ''}</span><span class="lf-l">${esc(b.label)}</span></button>`;
   };
   const logged = Life.BEHAVIORS.flatMap((b) => (e._t?.[b.id] || []).map((t) => ({ b, t }))).sort((a, b) => (Life.toMin(a.t) ?? 0) - (Life.toMin(b.t) ?? 0));
-  const top = lifeInsights().items.filter((x) => !x.pending && x.solid).slice(0, 1);
+  // stärkster belastbarer Hebel aus dem gemeinsamen Modell (HRV der Nacht danach)
+  const lever = state.model && !state.model.empty ? safe(() => E.strongestLever(state.model, journal()), null) : null;
+  const top = lever ? [{ label: Life.byId[lever.id]?.label || extraQ().find((q) => q.id === lever.id)?.label || lever.label, v: lever.main.value, what: lever.main.label }] : [];
   const newbie = !Object.values(journal()).some((x) => x?._t && Object.values(x._t).some((t) => t?.length));
   // Vier Knöpfe plus „Mehr“ (alle Verhalten, auch mit anderer Uhrzeit)
   return `<section class="card lifecard" data-card="life">
     <h2>Lifestyle${infoBtn('life')}</h2>
     <div class="lf-grid">${quickLife().map(tile).join('')}<button class="lf-btn add" data-act="life-more" aria-label="Mehr eintragen, auch mit anderer Uhrzeit"><span class="lf-ic">${I.plus}</span><span class="lf-l">Mehr</span></button></div>
     ${logged.length ? `<div class="lf-today">${logged.map(({ b, t }) => `<button class="lf-chip" data-act="life-del" data-id="${b.id}" data-t="${t}" aria-label="${esc(b.label)} ${t} löschen">${lifeIcon(b.id)}<span>${t}</span><i>×</i></button>`).join('')}</div>` : newbie ? '<p class="lf-hint">Antippen, wenn es passiert – Puls merkt sich die Uhrzeit.</p>' : ''}
-    ${top.length ? `<div class="lf-more"><button class="linkbtn" data-tab="trends">Größter Hebel: ${top.map((x) => `${esc(x.label)} ${x.diff > 0 ? '+' : '−'}${Math.abs(Math.round(x.diff))} %`).join('')} ›</button></div>` : ''}
+    ${top.length ? `<div class="lf-more"><button class="linkbtn" data-tab="trends">Größter Hebel: ${top.map((x) => `${esc(x.label)} ${x.what} ${x.v > 0 ? '+' : '−'}${Math.abs(Math.round(x.v))} %`).join('')} ›</button></div>` : ''}
   </section>`;
 }
 
@@ -2154,7 +2157,7 @@ function logLife(id, time = null) {
   const m = state.model;
   const isLast = m && !m.empty && !past;
   const bed = isLast ? E.bedtimePlan(m, m.days.length - 1)?.options?.[0]?.bed : null;
-  const lines = isLast ? Life.adviceFor(id, min, lifeInsights(), { bedMin: bed }) : [];
+  const lines = isLast ? Life.adviceFor(id, min, lifeInsights(), { bedMin: bed, cups: Life.timesOf(journal()[date], 'koffein') }) : [];
   if (navigator.vibrate) navigator.vibrate(12);
   // Erklär-Blatt nur beim allerersten Mal (nicht im Demo) – sonst kurze Meldung mit „Rückgängig“.
   // Den Tipp gibt es jederzeit per langem Drücken auf das Symbol.
@@ -2180,7 +2183,10 @@ function lifeTip(id) {
   const min = now.getHours() * 60 + now.getMinutes();
   const m = state.model;
   const bed = m && !m.empty ? E.bedtimePlan(m, m.days.length - 1)?.options?.[0]?.bed : null;
-  const lines = m && !m.empty ? Life.adviceFor(id, Life.toMin(nowHHMM()) ?? min, lifeInsights(), { bedMin: bed }) : [];
+  const cur = Life.toMin(nowHHMM()) ?? min;
+  // Restkoffein: heutige Tassen plus eine jetzt
+  const cups = id === 'koffein' ? [...Life.timesOf(journal()[Life.logDate(now)], 'koffein'), cur] : null;
+  const lines = m && !m.empty ? Life.adviceFor(id, cur, lifeInsights(), { bedMin: bed, cups }) : [];
   if (!state.demo) ls.set(LS.lifeTip, true); // Erklärung gesehen – „Jetzt eintragen“ zeigt sie nicht noch einmal
   openSheet({ type: 'lifetip', id, lines });
 }
@@ -3356,7 +3362,7 @@ function viewFood() {
     const ready = fx.factors.filter((x) => x.ready);
     const pct = (v, unit = ' %') => (v == null ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v)}${unit}`);
     if (ready.length) {
-      const body = ready.map((x) => `<div class="trow"><span class="tl">${x.label}</span><span class="tv">Recovery ${pct(x.rec, '')}</span><span class="td muted">HRV ${pct(x.hrv)}</span><span class="ts muted">${x.n[0]}/${x.n[1]} T.</span></div>`).join('') + '<p class="note">Nacht danach: Tage „mit“ gegen „ohne“, jeweils dein Schnitt.</p>';
+      const body = ready.map((x) => `<div class="trow${x.solid ? '' : ' tend'}"><span class="tl">${x.label}<small class="muted">${x.solid ? ' · belastbar' : ' · Tendenz'}</small></span><span class="tv">Recovery ${pct(x.rec, '')}</span><span class="td muted">HRV ${pct(x.hrv)}</span><span class="ts muted">${x.n[0]}/${x.n[1]} T.</span></div>`).join('') + `<p class="note">Nacht danach, alle Merkmale in einem Modell – ${E.ADJUSTED}. Belastbar = 90-%-Intervall ohne 0 und deutlich nach der Korrektur für viele Vergleiche, sonst Tendenz.</p>`;
       parts.push(safe(() => card('Was dein Essen mit dir macht', body)));
     } else {
       // Genug Tage, aber noch kein Vergleich: je Gruppe („mit“ und „ohne“) braucht es 14 Tage – zeig den nächsten
@@ -4086,58 +4092,81 @@ function cardioCard(m, i) {
   );
 }
 
-/** Alle Einflüsse auf die Recovery in einer Liste: Lifestyle/Morgen-Check (mit Effekten) und Muster aus deinen Daten. */
+/**
+ * Alle Einflüsse auf die Recovery in einer Liste – aus einem gemeinsamen Modell (Lifestyle/Morgen-Check und Muster aus
+ * deinen Daten), bereinigt um Training, Schlafdauer und Wochenende. Belastbare zuerst, dann Tendenzen.
+ */
 function influenceList(m) {
   const ins = lifeInsights();
   const fmt = (v, d = 0) => {
     const r = d ? Math.round(v * 10) / 10 : Math.round(v);
     return `${r > 0 ? '+' : r < 0 ? '−' : '±'}${Math.abs(r).toString().replace('.', ',')}`;
   };
+  // Intervall immer mit Namen der Größe (sonst liest es sich wie das Intervall der Recovery daneben)
+  const range = (h) => (Number.isFinite(h.lo) && Number.isFinite(h.hi) ? `${h.label} 90 %: ${fmt(h.lo)} bis ${fmt(h.hi)} %` : '');
+  // Kopfzahl = die Größe, die über „belastbar“ entscheidet (HRV der Nacht danach, ohne HRV die Recovery)
+  const head = (x) => x.main || { key: 'recovery', label: 'Recovery', value: x.diff, lo: x.lo, hi: x.hi };
   const items = ins.items
     .filter((x) => !x.pending)
     .map((x) => {
-      const eff = ['hrv', 'rhr', 'deep']
+      const eff = ['rhr', 'deep']
         .map((k) => x.effects[k] && `${x.effects[k].label} ${fmt(x.effects[k].diff, x.effects[k].digits)}${x.effects[k].unit === '%-Pkt.' ? ' %-Pkt.' : ` ${x.effects[k].unit}`}`)
         .concat(Life.calmText(x.effects.calm))
         .filter(Boolean)
         .join(' · ');
-      return { key: `l-${x.id}`, label: x.label, diff: x.diff, icon: lifeIcon(x.id), sub: `${eff}${eff ? ' · ' : ''}${x.ny} gegen ${U.plural(x.nn, 'Nacht', 'Nächte')}${x.solid ? '' : ' · Tendenz'}` };
+      const need = x.solid ? '' : Life.needText(x);
+      const h = head(x);
+      const sub = [range(h), h.key === 'hrv' ? `Recovery ${fmt(x.diff)} %` : '', eff, `${x.ny} gegen ${U.plural(x.nn, 'Nacht', 'Nächte')}`, x.solid ? 'belastbar' : `Tendenz${need ? ` – ${need}` : ''}`].filter(Boolean).join(' · ');
+      return { key: `l-${x.id}`, label: x.label, diff: h.value, what: h.label, solid: x.solid, ny: x.ny, icon: lifeIcon(x.id), sub };
     });
-  const inf = m.influences;
-  for (const x of inf.ready ? inf.items : []) items.push({ key: `d-${x.id}`, label: x.title, diff: x.diff, icon: I.trends, sub: `${Math.round(x.a)} % statt ${Math.round(x.b)} % · ${x.na} gegen ${x.nb} Tage` });
-  items.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+  const inf = E.computeInfluences(m.days, journal());
+  for (const x of inf.ready ? inf.items : []) {
+    const h = head(x);
+    items.push({ key: `d-${x.id}`, label: x.title, diff: h.value, what: h.label, solid: x.solid, ny: x.na, icon: I.trends, sub: [range(h), h.key === 'hrv' ? `Recovery ${fmt(x.diff)} %` : '', `${x.na} gegen ${x.nb} Tage`, x.solid ? 'belastbar' : 'Tendenz'].filter(Boolean).join(' · ') });
+  }
+  items.sort((a, b) => Number(b.solid) - Number(a.solid) || Math.abs(b.diff) - Math.abs(a.diff));
   return { items, ins, pending: ins.items.filter((x) => x.pending && x.ny > 0) };
 }
 
-/** Eine Einfluss-Karte: auf Recovery die Top 3, in den Trends alles (mit Koffein-Grenze, Alkohol nach Menge, spätem Essen). */
+/** Eine Einfluss-Karte: auf Recovery die Top 3, in den Trends alles (mit Koffein, Alkohol nach Menge, spätem Essen). */
 function influencesCard(m, limit = Infinity) {
   const { items, ins, pending } = influenceList(m);
   const full = limit === Infinity;
-  if (!items.length && !full) return `<p class="fx-wait">Was deine Recovery beeinflusst: erscheint nach ein paar Wochen Morgen-Check oder Lifestyle-Log${pending.length ? ` <span>(${pending.length === 1 ? `${U.plural(1, 'Verhalten', 'Verhalten')} sammelt` : `${U.plural(pending.length, 'Verhalten', 'Verhalten')} sammeln`} schon)</span>` : ''}</p>`;
+  const solidN = items.filter((x) => x.solid).length;
+  // Fortschritt bis zur ersten belastbaren Aussage: das Verhalten, dem am wenigsten fehlt
+  const next = [...ins.items.filter((x) => !x.solid && x.need && x.need.yes + x.need.no > 0 && x.ny > 0)].sort((a, b) => a.need.yes + a.need.no - (b.need.yes + b.need.no))[0];
+  const nextText = next && Life.needText(next) ? `${esc(next.label)}: ${esc(Life.needText(next))}` : '';
+  if (!items.length && !full) return `<p class="fx-wait">Was deine Erholung beeinflusst: erscheint nach ein paar Wochen Morgen-Check oder Lifestyle-Log${pending.length ? ` <span>(${pending.length === 1 ? `${U.plural(1, 'Verhalten', 'Verhalten')} sammelt` : `${U.plural(pending.length, 'Verhalten', 'Verhalten')} sammeln`} schon)</span>` : ''}</p>`;
   const max = Math.max(10, ...items.map((x) => Math.abs(x.diff)));
-  // auf Recovery nur Name, Balken und Wirkung – die Einzelheiten stehen in den Trends
+  // auf Recovery nur Name, Balken und Wirkung – die Einzelheiten stehen in den Trends; Tendenzen blasser
   const row = (x) => {
     const w = Math.min(50, (Math.abs(x.diff) / max) * 50);
-    return `<div class="li-row${full ? '' : ' compact'}"><span class="li-ic ${x.diff >= 0 ? 'good' : 'bad'}">${x.icon}</span><div class="li-main"><div class="li-top"><b>${esc(x.label)}</b><em class="${impactTone(x.diff)}">${sign(x.diff)} %</em></div>
+    return `<div class="li-row${full ? '' : ' compact'}${x.solid ? '' : ' tend'}"><span class="li-ic ${x.diff >= 0 ? 'good' : 'bad'}">${x.icon}</span><div class="li-main"><div class="li-top"><b>${esc(x.label)}</b><em class="${x.solid ? impactTone(x.diff) : 'flat'}">${sign(x.diff)} %<small> ${x.what}${x.solid ? '' : ' · Tendenz'}</small></em></div>
       <div class="li-bar"><i class="${x.diff >= 0 ? 'pos' : 'neg'}" style="width:${w.toFixed(1)}%"></i></div>
       ${full ? `<span class="li-sub">${esc(x.sub)}</span>` : ''}</div></div>`;
   };
   const list = items.slice(0, limit).map(row).join('');
   const more = !full && items.length > limit ? `<button class="linkbtn" data-tab="trends">Alle ${items.length} ansehen</button>` : '';
+  const head = `<p class="cardsub">${solidN ? `${solidN} belastbar` : 'Noch nichts belastbar – bisher Tendenzen'} · Wirkung auf die Nacht danach, ${E.ADJUSTED}</p>`;
   let extra = '';
   if (full) {
     const fmt = (v) => `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(Math.round(v))}`;
     const c = ins.caffeine;
+    const doseText = `Tasse ≈ ${c.dose} mg, Halbwertszeit 5 Std.`;
     const caf = c.cutoff != null
-      ? `<div class="li-special"><span class="li-ic bad">${I.coffee}</span><div><b>Deine Koffein-Grenze: ${c.cutoff} Uhr</b><span>Kaffee danach kostet dich ${c.drop} % Recovery${c.deep ? ` und ${String(c.deep).replace('.', ',')} %-Punkte Tiefschlaf` : ''}${c.hrv ? `, HRV −${c.hrv} ms` : ''} (${c.nLate} gegen ${c.nEarly} Nächte).</span></div></div>`
-      : `<div class="li-special"><span class="li-ic">${I.coffee}</span><div><b>Koffein-Grenze: wird gelernt</b><span>Tippe deinen Kaffee beim Trinken an – nach ein paar Tagen mit späten und frühen Tassen zeigt Puls deine persönliche Grenze${c.logged ? ` (bisher ${c.logged} ${c.logged === 1 ? 'Tag' : 'Tage'})` : ''}.</span></div></div>`;
-    const alc = ins.alcohol.groups.filter((g) => g.recovery != null);
+      ? `<div class="li-special"><span class="li-ic bad">${I.coffee}</span><div><b>Letzter Kaffee bis ${Life.hhmm(c.cutoff)}</b><span>Bei dir belastbar – je 50 mg Restkoffein beim Einschlafen: ${[c.per50.recovery != null ? `Recovery ${fmt(c.per50.recovery)} %` : '', c.per50.hrvPct != null ? `HRV ${fmt(c.per50.hrvPct)} %` : ''].filter(Boolean).join(', ') || 'schlechtere Nacht'}. Bis ${Life.hhmm(c.cutoff)} sind beim Einschlafen höchstens 30 mg übrig (${doseText}).</span></div></div>`
+      : c.until != null
+        ? `<div class="li-special"><span class="li-ic">${I.coffee}</span><div><b>Letzter Kaffee bis ${Life.hhmm(c.until)}</b><span>Dann sind bei deiner üblichen Schlafenszeit (${Life.hhmm(c.bed)}) höchstens 30 mg Koffein übrig – darüber stört es messbar den Tiefschlaf (${doseText}). ${c.status === 'pending' ? `Tippe deinen Kaffee beim Trinken an, dann rechnet Puls dein Restkoffein${c.logged ? ` (bisher ${c.logged} ${c.logged === 1 ? 'Tag' : 'Tage'})` : ''}.` : `Dein eigener Effekt: ${esc(Life.statusText(c))}.`}</span></div></div>`
+        : `<div class="li-special"><span class="li-ic">${I.coffee}</span><div><b>Letzter Kaffee: wird gelernt</b><span>Sobald Puls deine Schlafenszeit kennt, rechnet es aus, bis wann Kaffee passt (höchstens 30 mg Restkoffein beim Einschlafen).</span></div></div>`;
+    const alc = ins.alcohol.solid ? ins.alcohol.groups.filter((g) => g.recovery != null) : [];
     const alcRow = alc.length ? `<div class="li-special"><span class="li-ic bad">${I.wine}</span><div><b>Alkohol nach Menge</b><span>${alc.map((g) => `${g.drinks === 2 ? 'ab 2 Gläsern' : '1 Glas'}: ${fmt(g.recovery)} % Recovery${g.hrv != null ? `, HRV ${fmt(g.hrv)} ms` : ''}`).join(' · ')}</span></div></div>` : '';
-    const meal = ins.meal ? `<div class="li-special"><span class="li-ic ${ins.meal.recovery >= 0 ? '' : 'bad'}">${I.meal}</span><div><b>Essen kurz vor dem Schlafen</b><span>Weniger als 3 Std. davor: Recovery ${fmt(ins.meal.recovery)} %${ins.meal.rhr != null ? `, Ruhepuls ${String(Math.round(ins.meal.rhr * 10) / 10).replace('.', ',')} bpm` : ''} (${ins.meal.n} gegen ${ins.meal.m} Nächte).</span></div></div>` : '';
-    extra = `${caf}${alcRow}${meal}${pending.length ? `<p class="note">Noch zu wenig Daten: ${pending.map((x) => `${esc(x.label)} (noch ${x.need})`).join(' · ')}</p>` : ''}`;
+    const meal = ins.meal?.solid ? `<div class="li-special"><span class="li-ic ${ins.meal.recovery >= 0 ? '' : 'bad'}">${I.meal}</span><div><b>Essen kurz vor dem Schlafen</b><span>Weniger als 3 Std. davor: Recovery ${fmt(ins.meal.recovery)} %${ins.meal.rhr != null ? `, Ruhepuls ${String(Math.round(ins.meal.rhr * 10) / 10).replace('.', ',')} bpm` : ''} (${ins.meal.n} gegen ${ins.meal.m} Nächte).</span></div></div>` : '';
+    extra = `${caf}${alcRow}${meal}${pending.length ? `<p class="note">Noch zu wenig Daten: ${pending.map((x) => `${esc(x.label)} (${esc(Life.needText(x) || 'sammelt')})`).join(' · ')}</p>` : ''}<p class="note">Ein Modell für alles: jedes Verhalten ${E.ADJUSTED} und gegen die anderen Verhalten gerechnet. Die große Zahl ist die HRV der Nacht danach – sie reagiert direkt, die Recovery glättet über mehrere Nächte. Belastbar = mindestens 5 Tage mit und 5 ohne, 90-%-Intervall der HRV ohne 0, auch nach der Korrektur für viele Vergleiche deutlich (q < 0,1), und die Recovery zeigt in dieselbe Richtung. Sonst Tendenz.</p>`;
+  } else if (!solidN && nextText) {
+    extra = `<p class="small muted">Bis zur ersten belastbaren Aussage – ${nextText}.</p>`;
   }
-  const empty = !items.length ? '<p class="small muted">Sobald du ein Verhalten mindestens 3× mit und 3× ohne geloggt hast, siehst du hier, wie es deine Recovery verändert.</p>' : '';
-  return card('Was deine Recovery beeinflusst', `${empty}${list}${more}${extra}`, 'licard', 'life');
+  const empty = !items.length ? '<p class="small muted">Sobald du ein Verhalten mindestens 3× mit und 3× ohne geloggt hast, siehst du hier eine Tendenz – belastbar wird es ab 5× mit und 5× ohne.</p>' : '';
+  return card('Was deine Erholung beeinflusst', `${items.length ? head : ''}${empty}${list}${more}${extra}`, 'licard', 'life');
 }
 
 /** Bewertung eines Einflusses in Recovery-Punkten: unter 3 Punkten grau. */
@@ -5994,7 +6023,8 @@ function viewSettings() {
     <details><summary>Regelmäßigkeit & Chronotyp</summary><p><b>Sleep Regularity Index (SRI, Phillips 2017):</b> Puls legt jede Nacht als Minutenraster von 12 bis 12 Uhr an (Schlaf von Einschlafen bis Aufwachen, an den letzten 14 Tagen ohne die Wachphasen der Nacht) und zählt, in wie vielen Minuten du im selben Zustand warst wie 24 Std. davor: SRI = −100 + 200 × Anteil gleicher Minuten. 100 = jeden Tag gleich, 0 = Zufall. Über 7 und 14 Tage, Ziel ab 80. Nickerchen fehlen, weil Garmin für sie keine Uhrzeit liefert. <b>Chronotyp</b> (nach Roenneberg): deine Schlafmitte an freien Tagen (Nächte auf Samstag und Sonntag, Median der letzten 6 Wochen), korrigiert um Nachholschlaf – in 5 Stufen von „ausgeprägter Frühtyp“ (vor 2:30) bis „ausgeprägter Spättyp“ (ab 5:30). <b>Sozialer Jetlag</b> = Abstand der Schlafmitte an freien und an Arbeitstagen; ab 1 Std. gibt Puls einen Hinweis.</p></details>
     <details><summary>Tagesbericht</summary><p>Jeden Morgen bekommt der KI-Coach (Claude) alle deine Werte: Recovery mit Bestandteilen, Schlaf, die letzten 14 Tage, den Gesundheits-Check, deinen Morgen-Check, die berechneten Ernährungsziele und deine Angaben (Ziel, Training, Essen, Gesundheit). Er schreibt daraus eine persönliche Einschätzung wie ein Sportarzt, Trainer und Ernährungscoach. Die Zahlen rechnet Puls selbst – der Coach erklärt und verknüpft sie.</p></details>
     <details><summary>Gesundheits-Check</summary><p>Schnitt der letzten 7 Tage (Schlaf: 14 Tage) gegen deine eigenen Werte der bis zu 60 Tage davor: Ruhepuls (auffällig ab +4 bpm, Arzt ab +8 bpm über eine Woche oder dauerhaft über 90), HRV (auffällig ab −12 %), Atemfrequenz (Infekt-Frühzeichen), Schlaf (Hinweis unter 6 Std.). Dazu feste Richtwerte: Schlafrhythmus (SRI der letzten 14 Tage unter 60, Ziel ab 80), Blutsauerstoff (mehrere Nächte unter 92 % → Schlafapnoe abklären), Hauttemperatur (mehrere Nächte über +0,5 °C), Bewegung (WHO: 150 Min./Woche), Schritte (ab 8.000 am Tag gut) und Cardio-Fitness (gegen den Median für dein Alter und Geschlecht).</p></details>
-    <details><summary>Ernährung</summary><p>Verbrauch = Alltagsbasis + Training. Alltagsbasis = dein Garmin-Gesamtverbrauch ohne Training (Median der letzten 14 Tage; an vergangenen Tagen der gemessene Tag selbst). Training = Minuten ab Zone 1 × kcal/min nach Keytel 2005 (Puls, Gewicht, Alter, Geschlecht), netto über dem Ruheumsatz; heute plus die noch geplante Einheit bis zum Ziel-Strain als Zone-2-Training (ab 20 Uhr nicht mehr). Ziel: Abnehmen −18 % (an roten Tagen −10 %), Muskelaufbau +8 %. Eiweiß 1,4–2,0 g/kg (ISSN), Kohlenhydrate 3–7 g/kg je nach Belastung (ACSM), Fett mindestens 0,8 g/kg, Ballaststoffe 30 g, Trinken 35 ml/kg − Wasser im Essen (0,33 L je 1.000 kcal gegessen, ohne Einträge 0,9 L) − Oxidationswasser (0,13 L je 1.000 kcal) + Schweiß 0,5–1,0 L je Trainingsstunde nach Zone, Lücken der Woche unter 70 % des Bedarfs, Koffein bis 8 Std. vor dem Schlafen. Bei BMI über 27 wird mit dem Normalgewicht gerechnet.</p></details>
+    <details><summary>Ernährung</summary><p>Verbrauch = Alltagsbasis + Training. Alltagsbasis = dein Garmin-Gesamtverbrauch ohne Training (Median der letzten 14 Tage; an vergangenen Tagen der gemessene Tag selbst). Training = Minuten ab Zone 1 × kcal/min nach Keytel 2005 (Puls, Gewicht, Alter, Geschlecht), netto über dem Ruheumsatz; heute plus die noch geplante Einheit bis zum Ziel-Strain als Zone-2-Training (ab 20 Uhr nicht mehr). Ziel: Abnehmen −18 % (an roten Tagen −10 %), Muskelaufbau +8 %. Eiweiß 1,4–2,0 g/kg (ISSN), Kohlenhydrate 3–7 g/kg je nach Belastung (ACSM), Fett mindestens 0,8 g/kg, Ballaststoffe 30 g, Trinken 35 ml/kg − Wasser im Essen (0,33 L je 1.000 kcal gegessen, ohne Einträge 0,9 L) − Oxidationswasser (0,13 L je 1.000 kcal) + Schweiß 0,5–1,0 L je Trainingsstunde nach Zone, Lücken der Woche unter 70 % des Bedarfs, letzter Kaffee so, dass beim Einschlafen höchstens 30 mg Koffein übrig sind (Halbwertszeit 5 Std.: Schlafenszeit − 5 Std. · log2(Dosis / 30), bei 100 mg rund 8 ¾ Std. vorher). Bei BMI über 27 wird mit dem Normalgewicht gerechnet.</p></details>
+    <details><summary>Persönliche Einflüsse</summary><p>${influenceMethod()}</p></details>
     <details><summary>Puls & Atmung in der Nacht</summary><p>${nightMethod()}</p></details>
     <details><summary>Cardio-Fitness</summary><p>${cardioMethod()}</p></details>
     <details><summary>Puls-Alter</summary><p>${ageMethod()}</p></details>
@@ -6031,6 +6061,13 @@ function coverageBlock(m) {
   const parts = [['sleep', 'Schlaf'], ['hrv', 'HRV'], ['stats', 'Tageswerte']].filter(([k]) => count(k)).map(([k, l]) => `${l} ${count(k)}`);
   const invLine = parts.length ? ` Garmin schickt zurzeit diese Zahl an Feldern: ${parts.join(', ')}.` : '';
   return `<details class="coverage"><summary>Was deine Uhr liefert (30 Tage)</summary>${rows}<p class="muted small" style="margin-top:8px">Fehlt ein Wert ganz, misst ihn deine Uhr nicht oder er ist ausgeschaltet (z. B. Pulsoximetrie in der Nacht). Puls blendet die passende Karte dann aus.${invLine}</p></details>`;
+}
+
+/** „So rechnet Puls“ – persönliche Einflüsse und Restkoffein, direkt aus den Konstanten der Engine. */
+function influenceMethod() {
+  const P = E.INFL;
+  const C = E.CAF;
+  return `Ein gemeinsames Modell je Zielgröße: <b>HRV</b> der Nacht danach (zählt für „belastbar“), dazu Recovery, Ruhepuls, Tiefschlaf und Puls-Tief. Zielwert ist die Abweichung von deinem eigenen Mittel der ${P.baseDays} Nächte davor (bereinigt um die Einflüsse in diesen Nächten). Alle Verhalten aus Morgen-Check und Lifestyle-Log (auch eigene Fragen) stehen gleichzeitig im Modell – zusammen mit Strain am Vortag, Schlafdauer, Wochenende und Abweichung der Bettzeit. So vermischen sich Alkohol, Wochenende und späte Bettzeit nicht. Rechnung: Ridge-Regression, die Stärke λ per Kreuzvalidierung über ${P.folds} Zeitblöcke, Fenster bis ${P.window} Tage, jüngere Tage zählen mehr (Halbwertszeit ${P.halfLife} Tage). Infekt-Tage bleiben draußen. Danach Empirical-Bayes-Schrumpfung (seltene Verhalten werden zur Mitte gezogen) und ein 90-%-Intervall. <b>Belastbar</b> erst ab ${P.solidN} Tagen mit und ${P.solidN} ohne, wenn das Intervall die 0 nicht enthält, nach Benjamini-Hochberg q < ${String(P.q).replace('.', ',')} (Schutz vor Zufallstreffern bei vielen Vergleichen) und die Recovery in dieselbe Richtung zeigt. Ab ${P.showN} Tagen je Seite siehst du eine Tendenz. <b>Koffein:</b> Restkoffein beim Einschlafen = Σ Dosis · 2^(−Std. / ${C.halfH}) aus Lifestyle-Log (Tasse ≈ ${C.cup} mg) und Essen, als stetiger Einfluss. Über ${C.limit} mg stört es den Schlaf messbar; „Letzter Kaffee bis“ = Schlafenszeit − ${C.halfH} Std. · log2(Dosis / ${C.limit}).`;
 }
 
 /** „So rechnet Puls“ – Cardio-Fitness, direkt aus den Konstanten der Engine. */

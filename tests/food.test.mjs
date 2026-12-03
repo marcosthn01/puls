@@ -520,3 +520,56 @@ test('P16-Review: laufender Tag zählt nicht in die Wochen-Lücken; Wasser zähl
   const r = Food.dayReview(day, { plan, sex: 'male', isToday: false });
   assert.ok(!r.items.some((x) => x.key === 'micro'));
 });
+
+// ------------------------------------------------------------------ P22: dasselbe Verfahren wie bei den Einflüssen
+
+test('P22: Koffein-Warnung nach Restkoffein zur Schlafenszeit (über 30 mg), nicht nach einer festen Uhrzeit', () => {
+  const d = '2026-11-21';
+  const cup = (time, mg) => Food.mealFromAnalysis(analysis('Kaffee', [item({ kcal: 5, koffein_mg: mg, getraenk_ml: 200 })], { mahlzeit: 'getraenk' }), { date: d, time });
+  const meals = (cups) => [
+    Food.mealFromAnalysis(analysis('Mittag', [item({ kcal: 800, eiweiss: 40 })]), { date: d, time: '12:30' }),
+    ...cups,
+  ];
+  const p = { ...plan, bedMin: 23 * 60, caffeineCut: '14:15' };
+  const keys = (cups) => Food.dayReview(meals(cups), { plan: p, isToday: false }).items.map((x) => `${x.tone}:${x.key}`);
+  // 90 mg um 16 Uhr: zur Schlafenszeit 23 Uhr noch 34 mg → Warnung mit mg
+  const r = Food.dayReview(meals([cup('16:00', 90)]), { plan: p, isToday: false });
+  const w = r.items.find((x) => x.key === 'caffeine');
+  assert.ok(w && w.tone === 'warn');
+  assert.match(w.text, /zur Schlafenszeit \(23:00\) sind noch etwa 34 mg aktiv/);
+  // kleiner Espresso (40 mg) um 16 Uhr: nur 15 mg → keine Warnung, obwohl nach „Kaffee bis“
+  assert.ok(!keys([cup('16:00', 40)]).includes('warn:caffeine'));
+  // zwei Tassen am Vormittag und Mittag addieren sich: 100 mg 08:00 + 100 mg 14:00 → 39 mg
+  assert.ok(keys([cup('08:00', 100), cup('14:00', 100)]).includes('warn:caffeine'));
+  assert.ok(!keys([cup('08:00', 100)]).includes('warn:caffeine'));
+  // ohne Schlafenszeit im Plan: aus „Kaffee bis“ + Vorlauf einer Tasse
+  const old = Food.dayReview(meals([cup('16:00', 90)]), { plan, isToday: false });
+  assert.ok(old.items.some((x) => x.key === 'caffeine'));
+});
+
+test('P22: Essen-Einflüsse aus einem Modell mit Störfaktoren – belastbar oder Tendenz', () => {
+  // Späte Mahlzeit an jedem zweiten Abend senkt die HRV um 18 %; Alkohol nie → keine Gruppe
+  const food = [];
+  const days = [];
+  for (let k = 0; k < 60; k++) {
+    const date = new Date(Date.UTC(2026, 8, 1 + k)).toISOString().slice(0, 10);
+    const late = k % 2 === 0;
+    const after = k % 2 === 1;
+    const noise = ((k * 7) % 5) - 2;
+    days.push({ date, recovery: (after ? 52 : 70) + noise, hrv: (after ? 45 : 55) + noise / 2, perf: 80 + noise, strain: 8 + (k % 3), sleepMin: 420 + 10 * noise, sleep: { bed: -60 + 5 * noise } });
+    food.push(Food.mealFromAnalysis(analysis('Mittag', [item({ kcal: 900, eiweiss: 40 })]), { date, time: '12:30' }));
+    food.push(Food.mealFromAnalysis(analysis('Abend', [item({ kcal: 900, eiweiss: 40 })], { mahlzeit: 'abendessen' }), { date, time: late ? '22:00' : '18:00' }));
+  }
+  const fx = Food.foodEffects(food, days, () => plan);
+  const late = fx.factors.find((x) => x.key === 'late');
+  assert.ok(late.ready && late.status === 'belastbar' && late.solid, JSON.stringify(late));
+  assert.ok(late.rec <= -14 && late.rec >= -22, String(late.rec));
+  assert.ok(late.hrv <= -14 && late.hrv >= -22, String(late.hrv));
+  assert.ok(late.lo <= late.rec && late.rec <= late.hi);
+  const alc = fx.factors.find((x) => x.key === 'alcohol');
+  assert.equal(alc.ready, false);
+  assert.equal(alc.status, undefined);
+  // gemerkt: gleiche Liste, gleiche Tage → dasselbe Ergebnis
+  const planFor = () => plan;
+  assert.equal(Food.foodEffects(food, days, planFor), Food.foodEffects(food, days, planFor));
+});

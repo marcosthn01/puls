@@ -52,8 +52,9 @@ und so auswertet wie Whoop:
   Sportart? Ändern“). Korrekturen in Garmin Connect der letzten 2 Wochen übernimmt Puls automatisch.
 - **Lifestyle-Log wie ein Tagebuch:** Symbol-Knöpfe auf „Heute“ (Kaffee, Alkohol, spätes Essen, Handy im Bett,
   Stress, Sauna, Meditation, Kälte …) – antippen, wenn es passiert, Puls merkt sich die Uhrzeit. Danach zeigt
-  Puls, wie jedes Verhalten deine Nacht verändert (Recovery, HRV, Ruhepuls, Tiefschlaf), deine persönliche
-  Koffein-Grenze und Alkohol nach Menge. Beim Antippen kommt nur eine kurze Meldung mit „Rückgängig“;
+  Puls, wie jedes Verhalten deine Nacht verändert (HRV, Recovery, Ruhepuls, Tiefschlaf) – alle Verhalten in einem
+  Modell, bereinigt um Training, Schlafdauer und Wochenende; „belastbar“ erst ab 5 Tagen mit und 5 ohne und einem
+  klaren Ergebnis, sonst „Tendenz“. Dazu Restkoffein beim Einschlafen mit „Letzter Kaffee bis“ und Alkohol nach Menge. Beim Antippen kommt nur eine kurze Meldung mit „Rückgängig“;
   was das für heute Nacht bedeutet, zeigt Puls beim ersten Mal und jederzeit per langem Drücken auf das Symbol.
 - **Bedienung:** Blätter schließt du per Wischen nach unten (oder Tippen daneben). Pfeile zeigen die Richtung
   eines Werts, die Farbe die Bewertung (grün besser, rot schlechter, grau unter 3 % Unterschied).

@@ -1261,6 +1261,11 @@ details.disclose p { font-size: var(--t-sm); line-height: 1.5; }
 .li-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .li-top b { font-size: var(--t-base); }
 .li-top em { font-style: normal; font-family: var(--display); font-size: var(--t-lg); font-weight: 700; }
+.li-top em { white-space: nowrap; }
+.li-top em small { font-family: inherit; font-size: var(--t-xs); font-weight: 600; color: var(--muted); margin-left: 4px; }
+/* Tendenz (noch nicht belastbar): blasser Balken und Symbol */
+.li-row.tend .li-bar i, .li-row.tend .li-ic { opacity: 0.55; }
+.trow.tend .tv { color: var(--muted); }
 .li-bar { position: relative; height: 6px; margin: 6px 0 5px; border-radius: 3px; background: var(--track); }
 .li-bar::after { content: ''; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: rgba(255, 255, 255, 0.35); border-radius: 1px; }
 .li-bar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }

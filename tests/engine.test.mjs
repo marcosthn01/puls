@@ -96,12 +96,19 @@ test('Coach, Erkenntnisse und Schlafenszeit für heute', () => {
 
 test('Einflüsse finden die eingebauten Muster', () => {
   assert.ok(model.influences.ready);
-  const bed = model.influences.items.find((x) => x.id === 'bed');
-  assert.ok(bed && bed.diff > 0);
-  // Wochenende wirkt in der Demo über Alkohol (eine Nacht): Der HRV-Filter glättet einzelne mäßige Nächte,
-  // der Alkohol-Effekt bleibt im Morgen-Check sichtbar (eigener Test). Falls gelistet, dann negativ.
-  const weekend = model.influences.items.find((x) => x.id === 'weekend');
-  assert.ok(!weekend || weekend.diff < 0);
+  const items = model.influences.items;
+  // Schlafdauer wirkt in der Demo auf die HRV: belastbar positiv; harter Vortag senkt die Recovery
+  const len = items.find((x) => x.id === 'len');
+  assert.ok(len && len.solid && len.diff > 0, JSON.stringify(len));
+  const strain = items.find((x) => x.id === 'strain');
+  assert.ok(strain && strain.diff < 0);
+  // Wochenende wirkt in der Demo nur über Alkohol und späte Bettzeit – bereinigt bleibt kein belastbarer Effekt
+  const weekend = items.find((x) => x.id === 'weekend');
+  assert.ok(weekend && !weekend.solid && weekend.status === 'tendenz');
+  for (const x of items) assert.ok(x.lo <= x.diff + 1e-9 && x.diff <= x.hi + 1e-9, x.id);
+  // mit Tagebuch: dasselbe Modell, Alkohol herausgerechnet
+  const withJ = E.computeInfluences(model.days, store.journal);
+  assert.ok(withJ.ready && withJ.items.every((x) => ['belastbar', 'tendenz'].includes(x.status)));
 });
 
 test('Tag ohne Schlafdaten: keine Recovery, Coach erklärt warum', () => {
@@ -184,12 +191,23 @@ test('Statistiken vergleichen mit dem 30-Tage-Schnitt', () => {
 test('Morgen-Check: Alkohol senkt in den Demo-Daten die Recovery', () => {
   const imp = E.journalImpacts(model, store.journal);
   const alk = imp.find((x) => x.id === 'alkohol');
-  assert.ok(alk && !alk.pending && alk.diff < -10, JSON.stringify(alk));
+  // bereinigt um Schlafdauer und Wochenende bleibt der direkte Effekt (vorher steckten Bettzeit und Wochenende mit drin)
+  assert.ok(alk && !alk.pending && alk.solid && alk.status === 'belastbar' && alk.diff < -3, JSON.stringify(alk));
+  assert.ok(alk.hi < 0.5 && alk.lo < alk.diff);
+  assert.ok(alk.effects.hrv.pct < -3);
   assert.deepEqual(E.journalImpacts(model, {}), []);
   const yesterday = E.addDays(model.days[last].date, -1);
   const j = { ...store.journal, [yesterday]: { _done: true, alkohol: true } };
   const ins = E.buildInsights(model, last, j);
-  assert.ok(ins.some((x) => x.title === 'Alkohol gestern'));
+  const a = ins.find((x) => x.title === 'Alkohol gestern');
+  assert.ok(a, ins.map((x) => x.title).join());
+  assert.match(a.text, /bereinigt um Training, Schlafdauer und Wochenende/);
+  // Tendenzen werden nicht als Einsicht gezeigt
+  const tend = imp.find((x) => !x.pending && !x.solid);
+  if (tend) {
+    const k = { ...store.journal, [yesterday]: { _done: true, [tend.id]: true } };
+    assert.ok(!E.buildInsights(model, last, k).some((x) => x.title === `${tend.label} gestern`));
+  }
 });
 
 test('Wochenbericht liefert Urteil und Stichpunkte', () => {
@@ -2385,4 +2403,234 @@ test('P21 Abdeckung, Uhr-Sync-Hinweis und Nachtkurven im Speicher', () => {
   const clean = E.sanitizeStore({ days: { '2026-11-01': { sleep: { dur: 27000, hrC: [52, null, 'x', 49, Infinity], hrvC: 'kaputt' } } } }, { now: new Date('2026-11-02T08:00:00') });
   assert.deepEqual(clean.days['2026-11-01'].sleep.hrC, [52, null, null, 49, null]);
   assert.ok(!Array.isArray(clean.days['2026-11-01'].sleep.hrvC));
+});
+
+// ------------------------------------------------------------------ P22: ein bereinigtes Einfluss-Modell
+
+const Inf = await import('../app/einfluss.js');
+
+/** Kleiner Zufallsgenerator mit Startwert (reproduzierbar). */
+function rngOf(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('P22: Restkoffein reproduziert die Gardiner-Beispiele (31,6 mg und 34,9 mg) und „Letzter Kaffee bis“', () => {
+  // Gardiner 2023: 107 mg, 8,8 Std. vor dem Schlafen → 31,6 mg; 217,5 mg, 13,2 Std. davor → 34,9 mg
+  assert.equal(Math.round(Inf.restCaffeine([{ mg: 107, min: 0 }], 8.8 * 60) * 10) / 10, 31.6);
+  assert.equal(Math.round(Inf.restCaffeine([{ mg: 217.5, min: 0 }], 13.2 * 60) * 10) / 10, 34.9);
+  // mehrere Dosen addieren sich, nach dem Zeitpunkt zählen sie voll, ohne Uhrzeit nichts
+  assert.equal(Inf.restCaffeine([{ mg: 100, min: 600 }, { mg: 100, min: 900 }], 1200), 100 * 2 ** -2 + 100 * 2 ** -1);
+  assert.equal(Inf.restCaffeine([{ mg: 80, min: 1300 }], 1200), 80);
+  assert.equal(Inf.restCaffeine([], 1200), 0);
+  // „Letzter Kaffee bis“ = Bett − 5 Std. · log2(Dosis / 30): dann bleiben genau 30 mg
+  const until = Inf.caffeineUntil(23 * 60, 100);
+  assert.ok(Math.abs(until - (23 * 60 - 300 * Math.log2(100 / 30))) < 1e-9);
+  assert.ok(Math.abs(Inf.restCaffeine([{ mg: 100, min: until }], 23 * 60) - 30) < 1e-9);
+  assert.equal(Inf.caffeineLead(30), 0);
+  assert.equal(Inf.caffeineLead(20), 0);
+  // Uhrzeiten nach Mitternacht (bis 4 Uhr) liegen am Abend davor
+  assert.equal(Inf.clockMin('00:30'), 1470);
+  assert.equal(Inf.clockMin('14:00'), 840);
+  // Essen mit Koffein bis 45 Min. neben einer geloggten Tasse ist dieselbe Tasse (nicht doppelt)
+  const doses = Inf.caffeineDoses([900, 1200], [{ mg: 60, min: 920 }, { mg: 40, min: 600 }]);
+  assert.deepEqual(doses.map((d) => [d.mg, d.min, d.src]).sort((a, b) => a[1] - b[1]), [[40, 600, 'food'], [60, 920, 'food'], [100, 1200, 'log']]);
+});
+
+test('P22: Benjamini-Hochberg und p-Werte', () => {
+  // sortiert 0,001 · 0,03 · 0,04 · 0,5 → p · m / Rang, von hinten monoton: 0,004 · 0,0533 · 0,0533 · 0,5
+  const q = Inf.bhQ([0.001, 0.04, 0.03, 0.5]);
+  const want = [0.004, 0.04 * 4 / 3, 0.04 * 4 / 3, 0.5];
+  q.forEach((v, k) => assert.ok(Math.abs(v - want[k]) < 1e-12, `${k}: ${v}`));
+  assert.ok(Math.abs(Inf.pValue(1.96, 1e6) - 0.05) < 0.002);
+  assert.ok(Math.abs(Inf.pValue(2.228, 10) - 0.05) < 0.004); // t-Verteilung mit 10 Freiheitsgraden
+});
+
+test('P22: ohne echten Effekt im Schnitt höchstens 0,3 fälschlich belastbare Verhalten (Morgen-Check, 45 Tage)', () => {
+  // nach audit/science/journal_fdr.mjs: Recovery rein zufällig, 13 Fragen je 25 % „ja“ (vorher 2,8 „gesichert“)
+  const r = rngOf(5);
+  const g = () => {
+    let u = 0;
+    for (let k = 0; k < 12; k++) u += r();
+    return u - 6;
+  };
+  let solid = 0;
+  let insight = 0;
+  const runs = 200;
+  for (let run = 0; run < runs; run++) {
+    const N = 45;
+    const days = [];
+    const index = {};
+    const journal = {};
+    for (let k = 0; k < N; k++) {
+      const date = E.addDays('2026-01-01', k);
+      index[date] = k;
+      days.push({ date, recovery: Math.round(E.clamp(62 + 18 * g(), 1, 99)) });
+      const ans = { _done: true };
+      for (const q of E.JOURNAL_QUESTIONS) ans[q.id] = r() < (q.id === 'krank' ? 0.05 : 0.25);
+      journal[E.addDays(date, -1)] = ans;
+    }
+    const imp = E.journalImpacts({ days, index }, journal).filter((x) => !x.pending);
+    solid += imp.filter((x) => x.solid).length;
+    insight += imp.filter((x) => x.solid && Math.abs(x.diff) >= 3).length; // was buildInsights zeigen würde
+  }
+  assert.ok(solid / runs <= 0.3, `Ø ${solid / runs} belastbar`);
+  assert.ok(insight / runs <= 0.3, `Ø ${insight / runs} Einsichten`);
+});
+
+test('P22: ein Modell für alle – journalImpacts, computeInfluences, Lifestyle und stärkster Hebel lesen dieselbe Quelle', async () => {
+  const L = await import('../app/lifestyle.js');
+  const fit = E.influenceFit(model, store.journal);
+  assert.equal(E.influenceFit(model, store.journal), fit, 'gemerkt');
+  const imp = E.journalImpacts(model, store.journal).find((x) => x.id === 'alkohol');
+  const life = L.lifestyleInsights(model, store.journal).items.find((x) => x.id === 'alkohol');
+  assert.equal(imp.diff, fit.byId.alkohol.effects.recovery.diff);
+  assert.equal(life.diff, imp.diff);
+  assert.equal(life.solid, imp.solid);
+  const strain = E.computeInfluences(model.days, store.journal).items.find((x) => x.id === 'strain');
+  assert.ok(Math.abs(strain.diff - fit.byId.strain.effects.recovery.diff * 5) < 1e-9); // je 5 Strain
+  const lever = E.strongestLever(model, store.journal);
+  assert.ok(lever && lever.solid && lever.kind === 'beh' && lever.main.key === 'hrv' && lever.label);
+  const solids = fit.items.filter((x) => x.kind === 'beh' && x.solid);
+  assert.ok(solids.every((x) => Math.abs(x.main.value) <= Math.abs(lever.main.value) + 1e-9));
+  // „belastbar“ heißt: das 90-%-Intervall der HRV (entscheidende Größe) schließt die 0 aus
+  for (const x of solids) assert.ok(x.main.lo > 0 || x.main.hi < 0, x.id);
+  assert.equal(E.strongestLever(model, {}), null); // ohne Tagebuch kein Verhalten
+  // Status: belastbar nur mit 5/5 Tagen, sonst Tendenz oder „sammelt“
+  for (const x of fit.items.filter((y) => y.kind === 'beh')) {
+    if (x.status === 'belastbar') assert.ok(x.ny >= 5 && x.nn >= 5);
+    if (x.ny < 3 || x.nn < 3) assert.equal(x.status, 'pending');
+  }
+  // Coach-Kontext nennt das Modell und unterscheidet belastbar/Tendenz
+  const ctx = E.coachContext(model, store.journal);
+  assert.match(ctx, /bereinigt um Training, Schlafdauer und Wochenende/);
+  assert.match(ctx, /Alkohol −\d+ \(−\d+ bis [−+±]\d+, HRV −\d+ % \(−\d+ bis −\d+\); belastbar\)/);
+});
+
+test('P22: λ per Kreuzvalidierung – reines Rauschen wird stark geschrumpft, ein klarer Effekt kaum', () => {
+  // Regression: der Vergleich mit Infinity ergab NaN, dadurch blieb λ immer beim kleinsten Wert
+  const r = rngOf(3);
+  const g = () => {
+    let u = 0;
+    for (let k = 0; k < 12; k++) u += r();
+    return u - 6;
+  };
+  const pick = (eff, P) => {
+    const days = [];
+    const rows = [];
+    const regs = Array.from({ length: P }, (_, j) => ({ id: `b${j}`, kind: 'beh' }));
+    for (let m = 0; m < 120; m++) {
+      const x = regs.map(() => (r() < 0.3 ? 1 : 0));
+      days.push({ date: E.addDays('2026-01-01', m), y: 10 + g() - eff * x[0] });
+      rows.push({ m, x });
+    }
+    return Inf.fitDesign({ days, rows, regs, targets: [{ key: 'y', get: (d) => d.y }] }).fits.y.lambda;
+  };
+  const noise = Array.from({ length: 10 }, () => pick(0, 14));
+  assert.ok(noise.filter((l) => l >= 1).length >= 8, noise.join(' '));
+  const strong = Array.from({ length: 10 }, () => pick(3, 2));
+  assert.ok(strong.filter((l) => l <= 0.1).length >= 8, strong.join(' '));
+});
+
+test('P22: bereinigt um Wochenende – Alkohol nur am Wochenende, ohne eigenen Effekt, wird nicht belastbar', () => {
+  // Wochenend-Nächte senken die HRV um 1 SD (≈ −10 %), Alkohol fällt meist aufs Wochenende: roh ≈ −6 %, bereinigt ≈ 0
+  const r = rngOf(17);
+  const g = () => {
+    let u = 0;
+    for (let k = 0; k < 12; k++) u += r();
+    return u - 6;
+  };
+  let solid = 0;
+  let sum = 0;
+  const runs = 40;
+  for (let run = 0; run < runs; run++) {
+    const days = [];
+    const index = {};
+    const journal = {};
+    for (let k = 0; k < 120; k++) {
+      const date = E.addDays('2026-01-05', k);
+      index[date] = k;
+      const we = [0, 6].includes(new Date(`${date}T12:00:00Z`).getUTCDay());
+      journal[E.addDays(date, -1)] = { _done: true, alkohol: r() < (we ? 0.7 : 0.08), stress: r() < 0.25 };
+      const z = g() - (we ? 1 : 0);
+      days.push({ date, i: k, hrv: 55 * Math.exp(0.1 * z), recovery: 62 + 15 * z + 8 * g() });
+    }
+    const a = E.influenceFit({ days, index }, journal).byId.alkohol;
+    if (a.solid) solid++;
+    sum += a.main.value;
+  }
+  assert.ok(solid / runs <= 0.1, `${solid} von ${runs} belastbar`);
+  assert.ok(Math.abs(sum / runs) < 1.5, `Ø ${(sum / runs).toFixed(2)} %`);
+});
+
+test('P22: stärkster Hebel nur aus Verhalten, an denen man drehen kann (nicht „Krank“, „Unterwegs“)', () => {
+  const r = rngOf(21);
+  const days = [];
+  const index = {};
+  const journal = {};
+  for (let k = 0; k < 120; k++) {
+    const date = E.addDays('2026-01-01', k);
+    index[date] = k;
+    const e = { _done: true, krank: r() < 0.3, alkohol: r() < 0.3 };
+    journal[E.addDays(date, -1)] = e;
+    const z = (r() - 0.5) * 0.4 - (e.krank ? 0.5 : 0) - (e.alkohol ? 0.15 : 0);
+    days.push({ date, i: k, hrv: 50 * Math.exp(z), recovery: 60 + 40 * z });
+  }
+  const fit = E.influenceFit({ days, index }, journal);
+  assert.ok(fit.byId.krank.solid && fit.byId.alkohol.solid, JSON.stringify([fit.byId.krank.status, fit.byId.alkohol.status]));
+  assert.ok(Math.abs(fit.byId.krank.main.value) > Math.abs(fit.byId.alkohol.main.value));
+  assert.equal(E.strongestLever({ days, index }, journal).id, 'alkohol');
+});
+
+test('P22: Rechenzeit bei 365 Tagen und 25 Regressoren unter 30 ms, danach gemerkt', () => {
+  const big = makeDemoStore({ now: NOW, days: 365 });
+  const m = E.analyze(big, {});
+  const r = rngOf(7);
+  const journal = {};
+  for (const [d, e] of Object.entries(big.journal)) {
+    const x = { ...e };
+    for (let k = 0; k < 8; k++) x[`c_q${k}`] = r() < 0.3; // 8 eigene Fragen → 25 Regressoren
+    journal[d] = x;
+  }
+  const times = [];
+  let fit = null;
+  for (let k = 0; k < 6; k++) {
+    const t = performance.now();
+    fit = E.influenceFit(m, { ...journal }, { food: null }); // neue Identität → wirklich rechnen
+    times.push(performance.now() - t);
+  }
+  assert.equal(fit.items.length, 25);
+  const best = Math.min(...times);
+  assert.ok(best < 30, `${times.map((x) => x.toFixed(1)).join(' / ')} ms`);
+  const j = { ...journal };
+  E.influenceFit(m, j, { food: null });
+  const t = performance.now();
+  E.influenceFit(m, j, { food: null });
+  assert.ok(performance.now() - t < 2, 'gemerkt');
+  // ein neuer Eintrag im selben Tagebuch-Objekt rechnet neu
+  j['2099-01-01'] = { _done: true };
+  assert.notEqual(E.influenceFit(m, j, { food: null }), fit);
+});
+
+test('P22: Koffein aus dem Essen zählt als Restkoffein; „Kaffee bis“ im Ernährungsplan aus der Halbwertszeit', () => {
+  const plan = E.nutritionPlan(model, last, { weight: 80, height: 180 }, store.journal);
+  assert.ok(plan.caffeineCut && Number.isFinite(plan.bedMin));
+  const want = Math.floor(Inf.caffeineUntil(plan.bedMin, plan.cafDose) / 15) * 15;
+  assert.equal(plan.caffeineCut, E.fmtClock(want));
+  // Essen-Einträge mit Koffein: Dosis aus dem Essen (Median ab 3 Tassen) und Tage mit Koffein-Zeiten
+  const food = [];
+  for (let k = 1; k <= 20; k++) {
+    const date = model.days[last - k].date;
+    food.push({ date, time: k % 2 ? '16:30' : '09:00', type: 'getraenk', items: [{ name: 'Espresso', g: 40, kcal: 2, caf: 60 }] });
+  }
+  const fit = E.influenceFit(model, store.journal, { food });
+  assert.equal(fit.caffeine.dose, 60);
+  assert.ok(fit.caffeine.logged >= 18, String(fit.caffeine.logged));
+  assert.equal(fit.caffeine.until, Math.floor(Inf.caffeineUntil(fit.caffeine.bed, 60) / 15) * 15);
 });

@@ -6,6 +6,8 @@
 // WHO (freie Zucker < 10 % der Energie), EFSA (EPA+DHA 250 mg), 400 g+ Obst & Gemüse („5 am Tag“).
 // Werte vom Foto sind Schätzungen – Puls zeigt sie als solche.
 
+import { CAF, CONTROLS, caffeineLead, clockMin, controlValues, describe, fitDesign, medianBed, restCaffeine, windowFrom } from './einfluss.js';
+
 /** Mahlzeit-Arten in Tagesreihenfolge. */
 export const MEAL_TYPES = {
   fruehstueck: 'Frühstück',
@@ -62,6 +64,22 @@ export const toMin = (hhmm) => {
 const eveningMin = (hhmm) => {
   const m = toMin(hhmm);
   return m != null && m < 4 * 60 ? m + 1440 : m;
+};
+/** Minuten als Uhrzeit (über Mitternacht hinweg). */
+const clock = (min) => {
+  const m = ((Math.round(min) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+};
+/** Schlafenszeit des Plans (Abend-Minuten): plan.bedMin, sonst aus „Kaffee bis“ + Vorlauf einer Tasse. */
+const planBed = (plan) => {
+  let b = isNum(plan?.bedMin) ? plan.bedMin : null;
+  if (b == null) {
+    const cut = toMin(plan?.caffeineCut);
+    if (cut == null) return null;
+    b = cut + caffeineLead(isNum(plan?.cafDose) ? plan.cafDose : CAF.cup);
+  }
+  b = ((b % 1440) + 1440) % 1440;
+  return b < 12 * 60 ? b + 1440 : b; // nach Mitternacht: Abend-Uhr
 };
 const fmtG = (v) => (v >= 100 ? String(Math.round(v)) : String(r1(v)).replace('.', ','));
 const addDays = (iso, n) => {
@@ -568,10 +586,13 @@ export function dayReview(meals, ctx = {}) {
     add('warn', 'late', `Letzte Mahlzeit um ${last.time} – später als 3 Std. vor dem Schlafen (bis ${plan.lastMeal}).`);
     score -= 8;
   }
-  const cafCut = toMin(plan?.caffeineCut);
-  const lateCaf = cafCut != null ? meals.filter((m) => (toMin(m.time) ?? 0) > cafCut && mealTotals(m).caf >= 30) : [];
-  if (lateCaf.length) {
-    add('warn', 'caffeine', `Koffein um ${lateCaf[lateCaf.length - 1].time} – nach deiner Grenze ${plan.caffeineCut}, das stört den Tiefschlaf.`);
+  // Restkoffein zur Schlafenszeit (Halbwertszeit 5 Std.): über 30 mg stört es den Tiefschlaf messbar
+  const bed = planBed(plan);
+  const cafDoses = meals.map((m) => ({ mg: mealTotals(m).caf, min: clockMin(m.time), time: m.time })).filter((x) => x.mg > 0 && x.min != null);
+  const rest = bed != null && cafDoses.length ? restCaffeine(cafDoses, bed) : null;
+  if (rest != null && rest > CAF.limit) {
+    const lastCaf = cafDoses.reduce((a, x) => (x.min > a.min ? x : a));
+    add('warn', 'caffeine', `Koffein um ${lastCaf.time} – zur Schlafenszeit (${clock(bed)}) sind noch etwa ${Math.round(rest)} mg aktiv. Über 30 mg stören den Tiefschlaf${plan.caffeineCut ? `, darum Kaffee bis ${plan.caffeineCut}` : ''}.`);
     score -= 6;
   }
 
@@ -701,65 +722,88 @@ export function gapsLine(g) {
 /** Mindestens so viele Tage je Gruppe, bevor Puls einen Unterschied zeigt. */
 export const MIN_DAYS = 14;
 
+/** Essens-Merkmale (key, Name, Gruppe mit, Gruppe ohne). */
+const FOOD_FACTORS = [
+  ['late', 'Späte letzte Mahlzeit', 'spät gegessen', 'rechtzeitig'],
+  ['alcohol', 'Alkohol', 'mit Alkohol', 'ohne'],
+  ['protein', 'Eiweiß-Ziel erreicht', 'erreicht', 'nicht erreicht'],
+  ['sugar', 'Viel Zucker (> 10 %)', 'viel Zucker', 'wenig Zucker'],
+  ['veg', '400 g+ Obst & Gemüse', '400 g+', 'weniger'],
+];
+/** Zielgrößen der Nacht danach: HRV (primär), Recovery, Schlafleistung. */
+const FOOD_TARGETS = [
+  { key: 'hrv', label: 'HRV', unit: 'ms', get: (x) => x.hrv, log: true, good: 1, digits: 0 },
+  { key: 'recovery', label: 'Recovery', unit: '%', get: (x) => x.recovery, good: 1, digits: 0 },
+  { key: 'perf', label: 'Schlafleistung', unit: '%', get: (x) => x.perf, good: 1, digits: 0 },
+];
+const FX_MEMO = new WeakMap();
+
 /**
- * Was dein Essen mit Schlaf und Recovery macht: eingetragene Tage mit vs. ohne Merkmal, verglichen in der
- * Nacht danach (Recovery, HRV, Schlafleistung am nächsten Morgen). Erst ab MIN_DAYS Tagen je Gruppe.
- * days: model.days (Puls-Auswertung); planFor(date) → Ziele des Tages.
+ * Was dein Essen mit Schlaf und Recovery macht – dasselbe Verfahren wie bei den Einflüssen (einfluss.js): ein Modell je
+ * Zielgröße (HRV primär, Recovery, Schlafleistung am nächsten Morgen) mit allen Essens-Merkmalen zugleich, bereinigt
+ * um Strain am Vortag, Schlafdauer, Wochenende und Bettzeit. Gezeigt erst ab MIN_DAYS Tagen je Gruppe; „belastbar“
+ * erst mit 90-%-Intervall ohne 0 und q < 0,1, sonst Tendenz. days: model.days; planFor(date) → Ziele des Tages.
  */
 export function foodEffects(food, days, planFor = () => null) {
-  const byDate = new Map(days.map((d, i) => [d.date, i]));
-  const rows = [];
-  const dates = [...new Set((food || []).map((m) => m.date))].sort();
-  for (const date of dates) {
+  const list = food || [];
+  let memo = FX_MEMO.get(days);
+  if (memo && memo.food === list && memo.len === list.length && memo.planFor === planFor) return memo.res;
+  const res = computeFoodEffects(list, days || [], planFor);
+  if (days) FX_MEMO.set(days, { food: list, len: list.length, planFor, res });
+  return res;
+}
+
+function computeFoodEffects(food, days, planFor) {
+  // Merkmale je eingetragenem Tag (Tag D wirkt auf den Morgen D+1)
+  const feat = new Map();
+  for (const date of [...new Set(food.map((m) => m.date))].sort()) {
     const meals = mealsOn(food, date);
     if (!loggedDay(meals)) continue;
-    const next = byDate.get(addDays(date, 1));
-    if (next == null) continue;
-    const n = days[next];
-    if (n.recovery == null) continue;
     const t = dayTotals(meals);
     const plan = planFor(date);
     const solid = meals.filter((m) => m.type !== 'getraenk' && mealTotals(m).kcal >= 150);
     const lastMin = solid.length ? toMin(solid[solid.length - 1].time) : null;
     const cut = eveningMin(plan?.lastMeal) ?? 20 * 60;
-    rows.push({
-      date,
-      rec: n.recovery,
-      hrv: n.hrv ?? null,
-      perf: n.perf ?? null,
+    feat.set(date, {
       late: lastMin != null && lastMin > cut,
-      protein: plan?.protein ? t.p >= plan.protein * 0.9 : null,
       alcohol: t.alc > 0,
+      protein: plan?.protein ? t.p >= plan.protein * 0.9 : null,
       sugar: t.kcal > 0 ? (t.sug * 4) / t.kcal > 0.1 : null,
       veg: t.veg >= 400,
     });
   }
-  const FACTORS = [
-    ['late', 'Späte letzte Mahlzeit', 'spät gegessen', 'rechtzeitig'],
-    ['alcohol', 'Alkohol', 'mit Alkohol', 'ohne'],
-    ['protein', 'Eiweiß-Ziel erreicht', 'erreicht', 'nicht erreicht'],
-    ['sugar', 'Viel Zucker (> 10 %)', 'viel Zucker', 'wenig Zucker'],
-    ['veg', '400 g+ Obst & Gemüse', '400 g+', 'weniger'],
-  ];
-  const out = [];
-  for (const [key, label, yes, no] of FACTORS) {
-    const a = rows.filter((r) => r[key] === true);
-    const b = rows.filter((r) => r[key] === false);
-    const ready = a.length >= MIN_DAYS && b.length >= MIN_DAYS;
-    const m = (arr, f) => mean(arr.map(f).filter(isNum));
-    const entry = { key, label, yes, no, n: [a.length, b.length], ready };
-    if (ready) {
-      entry.rec = Math.round(m(a, (r) => r.rec) - m(b, (r) => r.rec));
-      const ha = m(a, (r) => r.hrv);
-      const hb = m(b, (r) => r.hrv);
-      entry.hrv = ha != null && hb ? Math.round((100 * (ha - hb)) / hb) : null;
-      const pa = m(a, (r) => r.perf);
-      const pb = m(b, (r) => r.perf);
-      entry.perf = pa != null && pb != null ? Math.round(pa - pb) : null;
-    }
-    out.push(entry);
+  const from = windowFrom(days);
+  const beds = medianBed(days, from);
+  const regs = [...FOOD_FACTORS.map(([id]) => ({ id, kind: 'beh' })), ...CONTROLS.map((c) => ({ ...c }))];
+  const rows = [];
+  let logged = 0;
+  for (let m = from; m < days.length; m++) {
+    const f = feat.get(addDays(days[m].date, -1));
+    if (f && days[m].recovery != null) logged++;
+    const x = FOOD_FACTORS.map(([key]) => (f && typeof f[key] === 'boolean' ? (f[key] ? 1 : 0) : null));
+    rows.push({ m, x: [...x, ...controlValues(days, m, beds)] });
   }
-  return { rows: rows.length, factors: out };
+  const fit = rows.length && feat.size ? fitDesign({ days, rows, regs, targets: FOOD_TARGETS, primary: ['hrv', 'recovery'] }) : null;
+  const items = fit ? describe(fit, FOOD_TARGETS) : [];
+  const out = FOOD_FACTORS.map(([key, label, yes, no], k) => {
+    const vals = rows.map((r) => r.x[k]).filter((v) => v === 0 || v === 1);
+    const a = vals.filter((v) => v === 1).length;
+    const it = items[k];
+    const ready = a >= MIN_DAYS && vals.length - a >= MIN_DAYS && !!it?.effects?.recovery;
+    const entry = { key, label, yes, no, n: [a, vals.length - a], ready };
+    if (ready) {
+      const r = it.effects.recovery;
+      entry.rec = Math.round(r.diff);
+      entry.lo = Math.round(r.lo);
+      entry.hi = Math.round(r.hi);
+      entry.hrv = isNum(it.effects.hrv?.pct) ? Math.round(it.effects.hrv.pct) : null;
+      entry.perf = isNum(it.effects.perf?.diff) ? Math.round(it.effects.perf.diff) : null;
+      entry.status = it.status;
+      entry.solid = it.solid;
+    }
+    return entry;
+  });
+  return { rows: logged, factors: out };
 }
 
 /**
