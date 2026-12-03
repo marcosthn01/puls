@@ -113,10 +113,180 @@ export function innerOrb(color, px = 120) {
   return `<canvas class="orb inner" data-orb="${color}" data-soft="1" data-plain="1" width="${px * 2}" height="${px * 2}" aria-hidden="true"></canvas>`;
 }
 
+// ------------------------------------------------------------------ Ruhe: Bewegung nur kurz, dann Standbild
+
+/** So lange bewegen sich Kugeln und Lichter nach dem Aufbau einer Seite, danach steht ein Standbild (spart Akku). */
+export const MOTION_MS = 6000;
+/** Antippen, Scrollen oder Zurückkommen in die App weckt die Bewegung so lange. */
+export const WAKE_MS = 4000;
+const FPS = 15; // höchstens so viele Bilder pro Sekunde
+const EASE_OUT = 2500; // die letzten ms vor dem Standbild wird alles sanft langsamer
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+const pageVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
+const mo = { on: false, until: 0, timer: 0, holds: new Set(), subs: new Set(), ticks: new Set(), wired: false, t: 0, last: 0, speed: 0, raf: 0, wait: 0 };
+
+/** Bewegt sich gerade etwas? (sonst Standbild) */
+export const motionOn = () => mo.on;
+/** Gemeinsame Uhr in Sekunden: läuft nur bei Bewegung (Standbild = gleiche Zeit = gleiches Bild). */
+export const motionTime = () => mo.t;
+
+function motionCheck() {
+  clearTimeout(mo.timer);
+  mo.timer = 0;
+  const now = nowMs();
+  const on = !mo.holds.size && now < mo.until && pageVisible() && !reducedMotion();
+  if (on !== mo.on) {
+    mo.on = on;
+    if (on) mo.last = now; // die Uhr läuft nur, solange sich etwas bewegt
+    else stopTicks();
+    if (typeof document !== 'undefined') document.documentElement.classList.toggle('rest', !on);
+    for (const fn of mo.subs) {
+      try {
+        fn(on);
+      } catch {
+        /* eine Animation darf die anderen nicht stören */
+      }
+    }
+    if (on) kickMotion();
+  }
+  if (on) mo.timer = setTimeout(motionCheck, mo.until - now + 20);
+}
+
+function wireMotion() {
+  if (mo.wired || typeof document === 'undefined') return;
+  mo.wired = true;
+  document.documentElement.classList.toggle('rest', !mo.on);
+  const wake = () => wakeMotion();
+  document.addEventListener('pointerdown', wake, { capture: true, passive: true });
+  window.addEventListener('scroll', wake, { passive: true });
+  // Ein einziger Listener für alle Animationen: im Hintergrund ruht alles, beim Zurückkommen kurz wach
+  document.addEventListener('visibilitychange', () => (pageVisible() ? wake() : motionCheck()));
+}
+
+/** Bewegung für ``ms`` laufen lassen (verlängert, kürzt nie). */
+export function wakeMotion(ms = WAKE_MS) {
+  wireMotion();
+  mo.until = Math.max(mo.until, nowMs() + ms);
+  // läuft schon: der Zeitgeber prüft beim Ablauf das neue Ende – bei schnellem Scrollen kein Mehraufwand
+  if (!mo.on || !mo.timer) motionCheck();
+}
+
+/** Bewegung anhalten, solange etwas darüber liegt (Blatt, Kamera, Einführung). */
+export function holdMotion(key, on) {
+  on = !!on;
+  if (on === mo.holds.has(key)) return;
+  if (on) mo.holds.add(key);
+  else {
+    mo.holds.delete(key);
+    mo.until = Math.max(mo.until, nowMs() + WAKE_MS);
+  }
+  wireMotion();
+  motionCheck();
+}
+
+/** Meldet Wechsel zwischen Bewegung und Standbild: fn(true|false). Liefert eine Abmelde-Funktion. */
+export function onMotion(fn) {
+  mo.subs.add(fn);
+  return () => mo.subs.delete(fn);
+}
+
+/** Uhr weiterdrehen: volle Geschwindigkeit, vor dem Standbild sanft langsamer, nach dem Wecken sanft schneller. */
+function advance(now) {
+  if (now <= mo.last) return 0;
+  const dt = Math.min(0.25, (now - mo.last) / 1000);
+  const left = mo.until - now;
+  const target = left >= EASE_OUT ? 1 : Math.max(0, left / EASE_OUT) ** 2;
+  mo.speed += Math.max(-dt / 0.6, Math.min(dt / 0.4, target - mo.speed));
+  mo.last = now;
+  mo.t += dt * mo.speed;
+  return dt * mo.speed;
+}
+
+/**
+ * Ein gemeinsamer Takt für alle bewegten Leinwände (Kugeln, EKG, Hintergrund): alle zeichnen im selben Bild,
+ * höchstens 15-mal pro Sekunde, beim Ausklingen seltener. fn(t, dt) liefert true, wenn es etwas zu zeichnen gab.
+ */
+export function onTick(fn) {
+  mo.ticks.add(fn);
+  kickMotion();
+  return () => mo.ticks.delete(fn);
+}
+function tick(now) {
+  mo.raf = 0;
+  if (!mo.on || !mo.ticks.size) return;
+  const dt = advance(now);
+  let busy = false;
+  for (const fn of mo.ticks) {
+    try {
+      if (fn(mo.t, dt)) busy = true;
+    } catch {
+      /* weiter mit den anderen */
+    }
+  }
+  if (!busy) return; // nichts zu sehen: erst wieder, wenn etwas erscheint (kickMotion)
+  // gleich große Schritte: bei halber Geschwindigkeit halb so viele Bilder (mindestens 4 pro Sekunde)
+  const wait = Math.min(250, 1000 / FPS / Math.max(0.2, mo.speed));
+  mo.wait = setTimeout(() => {
+    mo.wait = 0;
+    mo.raf = requestAnimationFrame(tick);
+  }, wait - 6);
+}
+/** Takt (wieder) starten, z. B. wenn neue Leinwände da sind oder sichtbar werden. */
+export function kickMotion() {
+  if (mo.on && !mo.raf && !mo.wait && mo.ticks.size) mo.raf = requestAnimationFrame(tick);
+}
+function stopTicks() {
+  clearTimeout(mo.wait);
+  mo.wait = 0;
+  if (mo.raf) cancelAnimationFrame(mo.raf);
+  mo.raf = 0;
+}
+
+// ------------------------------------------------------------------ Kugeln
+
+const orbs = new Set(); // { cv, ctx, o, seen }
+const orbOf = new WeakMap(); // Leinwand → Kugel
+let orbIO = null;
+
+function drawOrb(r, t) {
+  const { ctx, o } = r;
+  ctx.clearRect(0, 0, o.W2, o.W2);
+  if (document.documentElement.dataset.theme === 'hud') drawHolo(ctx, o, t);
+  else {
+    // Premium: weiches Licht wie gehabt, darüber ein feines, sich drehendes Gitter
+    drawSoft(ctx, o, t);
+    const R = o.W2 * 0.4;
+    holoWire(ctx, o, t, { c: o.W2 / 2, cy: o.W2 / 2, R, k: o.plain ? 0.75 : 0.9, lw: o.W2 / (o.plain ? 260 : 330), front: 0.3, back: 0.06, dots: false, scan: 0.38 });
+  }
+}
+
+/** Nicht mehr angezeigte Kugeln vergessen (sonst hielten sie die alte Seite im Speicher). */
+function pruneOrbs() {
+  for (const r of orbs) {
+    if (r.cv.isConnected) continue;
+    orbs.delete(r);
+    orbOf.delete(r.cv);
+    orbIO?.unobserve(r.cv);
+  }
+}
+
+onTick((t) => {
+  pruneOrbs();
+  let any = false;
+  for (const r of orbs) {
+    if (!r.seen) continue;
+    any = true;
+    drawOrb(r, t);
+  }
+  return any;
+});
+
 /** Zeichnet alle Kugeln auf der Seite. Klassisch: weiches Licht mit kreisenden Lichtpunkten.
- *  Zukunft: Hologramm – Drahtgitter-Kugel mit Scan-Linie, beim Puls-Alter mit Umlaufbahnen und Projektor. */
+ *  Zukunft: Hologramm – Drahtgitter-Kugel mit Scan-Linie, beim Puls-Alter mit Umlaufbahnen und Projektor.
+ *  Jede neue Kugel zeigt sofort ein Bild; bewegt wird nur kurz (siehe wakeMotion). */
 export function startOrbs(root = document) {
-  const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  pruneOrbs();
   root.querySelectorAll('canvas[data-orb]:not([data-run])').forEach((cv) => {
     cv.dataset.run = '1';
     const ctx = cv.getContext('2d');
@@ -125,44 +295,24 @@ export function startOrbs(root = document) {
     const o = { W2: cv.width, rgb: hexRgb(color), color, soft: cv.dataset.soft === '1', plain: cv.dataset.plain === '1' };
     const nDots = o.plain ? 40 : 90;
     o.dots = Array.from({ length: nDots }, (_, j) => ({ th: Math.acos(1 - (2 * (j + 0.5)) / nDots), ph: j * 2.39996, s: 0.6 + ((j * 37) % 10) / 10 }));
-    // Nur zeichnen, solange die Kugel zu sehen ist (spart Akku)
-    let visible = true;
-    let running = false;
+    const r = { cv, ctx, o, seen: true };
+    drawOrb(r, mo.t); // Standbild sofort (bei „Bewegung reduzieren“ bleibt es dabei)
+    if (reducedMotion()) return;
+    orbs.add(r);
+    orbOf.set(cv, r);
+    // Nur zeichnen, solange die Kugel zu sehen ist
     if (typeof IntersectionObserver === 'function') {
-      const io = new IntersectionObserver((entries) => {
-        visible = entries.some((en) => en.isIntersecting);
-        if (visible && !running && !still && cv.isConnected) {
-          running = true;
-          requestAnimationFrame(frame);
+      orbIO ||= new IntersectionObserver((entries) => {
+        for (const en of entries) {
+          const x = orbOf.get(en.target);
+          if (x) x.seen = en.isIntersecting;
         }
-        if (!cv.isConnected) io.disconnect();
+        kickMotion();
       });
-      io.observe(cv);
+      orbIO.observe(cv);
     }
-    const t0 = performance.now();
-    let last = -1e9;
-    const frame = (now) => {
-      if (!cv.isConnected || (!visible && !still)) {
-        running = false;
-        return;
-      }
-      if (now - last >= 32 || still) {
-        last = now;
-        const t = (now - t0) / 1000;
-        ctx.clearRect(0, 0, o.W2, o.W2);
-        if (document.documentElement.dataset.theme === 'hud') drawHolo(ctx, o, t);
-        else {
-          // Premium: weiches Licht wie gehabt, darüber ein feines, sich drehendes Gitter
-          drawSoft(ctx, o, t);
-          const R = o.W2 * 0.4;
-          holoWire(ctx, o, t, { c: o.W2 / 2, cy: o.W2 / 2, R, k: o.plain ? 0.75 : 0.9, lw: o.W2 / (o.plain ? 260 : 330), front: 0.3, back: 0.06, dots: false, scan: 0.38 });
-        }
-      }
-      if (!still) requestAnimationFrame(frame);
-    };
-    running = true;
-    requestAnimationFrame(frame);
   });
+  kickMotion();
 }
 
 function drawSoft(ctx, o, t) {

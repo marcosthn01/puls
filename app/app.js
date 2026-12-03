@@ -1,7 +1,7 @@
 // Puls – Oberfläche. Lädt data.enc.json, entschlüsselt sie auf dem Gerät und zeigt die Auswertung.
 
 import * as E from './engine.js';
-import { arcGauge, bars, esc, hrCurve, hypnogram, innerOrb, lines, rangeBar, ring, sleepWindows, strainGauge, orb, startOrbs } from './charts.js';
+import { arcGauge, bars, esc, hrCurve, hypnogram, innerOrb, lines, rangeBar, ring, sleepWindows, strainGauge, orb, startOrbs, wakeMotion, holdMotion, MOTION_MS } from './charts.js';
 import { isBox, newKey, openBox, sealBox } from './crypto.js';
 import * as Backup from './backup.js';
 import * as Inf from './infekt.js';
@@ -13,7 +13,7 @@ import * as Food from './food.js';
 import * as Life from './lifestyle.js';
 import { widgetScript } from './widget.js';
 
-const VERSION = '5.16.0';
+const VERSION = '5.17.0';
 const DATA_URL = 'data.enc.json';
 const WORKFLOW = 'sync.yml';
 const LS = {
@@ -59,30 +59,58 @@ const PUSH_KINDS = [
   ['pad', 'Walking-Pad', 'kurze Bestätigung nach dem Laufen'],
 ];
 
+/** localStorage mit Zwischenspeicher: jeder Schlüssel wird nur einmal gelesen und entpackt (das Tagebuch
+ *  wurde sonst bei jedem Neuzeichnen mehrfach geparst). Gelieferte Werte nicht verändern – immer mit set speichern.
+ *  Ändert ein anderer Tab etwas (storage-Ereignis), wird neu gelesen. */
+const lsCache = new Map();
 const ls = {
   get(k, fallback = null) {
+    // Zwischengespeichert wird der Text, nicht das Objekt: jeder Aufruf bekommt wie bisher eine
+    // eigene Kopie, Änderungen ohne ls.set landen so nie unbemerkt im Speicher.
+    if (!lsCache.has(k)) {
+      let raw = null;
+      try {
+        raw = localStorage.getItem(k);
+      } catch {
+        /* privater Modus: wie leer */
+      }
+      lsCache.set(k, raw);
+    }
+    const raw = lsCache.get(k);
+    if (raw == null) return fallback;
     try {
-      const v = localStorage.getItem(k);
-      return v == null ? fallback : JSON.parse(v);
+      const v = JSON.parse(raw);
+      return v == null ? fallback : v;
     } catch {
-      return fallback;
+      return fallback; // kaputter Eintrag: wie leer
     }
   },
   set(k, v) {
     try {
-      localStorage.setItem(k, JSON.stringify(v));
+      const text = JSON.stringify(v);
+      localStorage.setItem(k, text);
+      lsCache.set(k, text === undefined ? null : text);
     } catch {
-      /* privater Modus */
+      lsCache.delete(k); // privater Modus oder voll: beim nächsten Lesen gilt, was wirklich gespeichert ist
     }
   },
   del(k) {
+    lsCache.delete(k);
     try {
       localStorage.removeItem(k);
     } catch {
       /* egal */
     }
   },
+  /** Nach direktem Schreiben an localStorage vorbei: Zwischenspeicher für ``k`` verwerfen. */
+  forget(k) {
+    lsCache.delete(k);
+  },
 };
+addEventListener('storage', (e) => {
+  if (e.key == null) lsCache.clear();
+  else lsCache.delete(e.key);
+});
 // Bis 5.8.0 wurden Rückfragen beim Antippen als erledigt gemerkt, ohne die Antwort zu speichern
 ls.del('puls.illAsked');
 
@@ -104,7 +132,8 @@ const state = {
   lastFetch: 0,
   syncing: false,
   range: [7, 30, 90].includes(ls.get(LS.range)) ? ls.get(LS.range) : 30,
-  animate: true,
+  // Nächstes Zeichnen: 'full' = Aufbau mit Hochzählen (erster Start, neue Daten), 'soft' = kurz überblenden (Tab, Tag)
+  animate: 'full',
   sheet: null,
   onboarding: null,
   showAllInsights: false,
@@ -480,7 +509,7 @@ function setStore(store, { animate = true } = {}) {
     state.view = 'main';
     if (!ls.get(LS.onboarded) && state.onboarding == null) state.onboarding = 0;
   }
-  state.animate = animate;
+  state.animate = animate ? 'full' : false;
   render();
   if (!state.demo && ls.get(LS.onboarded)) askPersist();
 }
@@ -1144,7 +1173,7 @@ function setTab(tab) {
   if (!['trends', 'settings'].includes(tab)) state.backTab = tab;
   else if (!['trends', 'settings'].includes(state.tab)) state.backTab = state.tab;
   state.tab = tab;
-  state.animate = true;
+  state.animate = 'soft';
   state.foodOnLast = false; // Essen startet am letzten Tag wieder bei „Heute“
   if (tab === 'settings') state.storageInfo = undefined;
   render();
@@ -1157,14 +1186,14 @@ function selectDay(i) {
   if (i === state.sel && !foodTodayExtra()) return;
   state.foodOnLast = true;
   state.sel = i;
-  state.animate = true;
+  state.animate = 'soft';
   render();
 }
 /** Essen-Tab: auf „Heute“ wechseln, auch wenn Garmin den Tag noch nicht hat. */
 function showFoodToday() {
   state.sel = state.model.days.length - 1;
   state.foodOnLast = false;
-  state.animate = true;
+  state.animate = 'soft';
   render();
 }
 
@@ -1431,13 +1460,17 @@ function render() {
   else if (state.tab === 'coach') head = simpleHeader('Coach', false, `<button class="chip" data-act="chat-new" aria-label="Neuer Chat">${I.plus}Neu</button>`);
   else head = simpleHeader(state.tab === 'trends' ? 'Trends' : 'Einstellungen', true);
   // Bricht ein ganzer Bereich ab, bleibt der Rest der App bedienbar
-  const body = safe(() => views[state.tab](anim), null) ?? card('', `<h3>Dieser Bereich lässt sich gerade nicht anzeigen.</h3><p class="muted small">Die anderen Bereiche funktionieren weiter.</p><button class="btn ghost" data-act="diag" style="margin-top:12px">Diagnose senden</button>`);
+  const body = safe(() => views[state.tab](!!anim), null) ?? card('', `<h3>Dieser Bereich lässt sich gerade nicht anzeigen.</h3><p class="muted small">Die anderen Bereiche funktionieren weiter.</p><button class="btn ghost" data-act="diag" style="margin-top:12px">Diagnose senden</button>`);
   const top = `${state.tab !== 'coach' ? staleChip() : ''}${state.tab === 'heute' ? safe(statusBanner) : ''}`;
-  paintApp(`${state.view}|${state.tab}`, `${head}<div class="screen${anim ? ' anim' : ''}">${top}${body}</div>`);
+  // Voller Aufbau nur beim ersten Zeichnen und mit neuen Daten; Tab- und Tageswechsel blenden nur kurz über
+  const full = anim === 'full';
+  paintApp(`${state.view}|${state.tab}`, `${head}<div class="screen${full ? ' anim' : anim ? ' fade' : ''}">${top}${body}</div>`);
   if (draft && document.getElementById('askbox')) document.getElementById('askbox').value = draft;
-  if (anim) animateCounts();
+  if (full) animateCounts();
+  // Kugeln und Lichter bewegen sich nach einem Aufbau kurz, dann Standbild (Antippen/Scrollen weckt sie)
+  wakeMotion(anim ? MOTION_MS : 0);
   startOrbs(app);
-  Hud.afterRender(app, anim);
+  Hud.afterRender(app, full);
   queueMicrotask(maybeReport);
 }
 
@@ -2262,6 +2295,8 @@ const FoodDB = (() => {
           localStorage.setItem(LS_FOOD, JSON.stringify([...spare().filter((m) => m.id !== meal.id), meal]));
         } catch {
           throw new Error('Kein Platz mehr auf diesem iPhone – die Mahlzeit ist nicht gespeichert.');
+        } finally {
+          ls.forget(LS_FOOD);
         }
       }
     },
@@ -2281,25 +2316,35 @@ const FoodDB = (() => {
         return null;
       }
     },
-    /** Alle Vorschaubilder { id: Bild } – fürs Backup. */
+    /** Alle Vorschaubilder { id: Data-URL } – fürs Backup (neue Vorschauen liegen als Blob vor und werden zu Text). */
     async photos() {
+      let all;
       try {
-        return (
+        all =
           (await run('photos', 'readonly', (st) => {
             const keys = st.getAllKeys();
             const vals = st.getAll();
             return () => Object.fromEntries(keys.result.map((k, i) => [k, vals.result[i]]));
-          })) || {}
-        );
+          })) || {};
       } catch {
         return {};
       }
+      for (const [k, v] of Object.entries(all)) if (v && typeof v !== 'string') all[k] = await blobToDataUrl(v);
+      return all;
     },
-    async putPhoto(id, dataUrl) {
+    /** Vorschau speichern: Blob (neu) oder Data-URL (alt, aus Backups). */
+    async putPhoto(id, pic) {
       try {
-        await run('photos', 'readwrite', (st) => st.put(dataUrl, id));
+        await run('photos', 'readwrite', (st) => st.put(pic, id));
       } catch {
-        /* ohne Foto weiter */
+        // Manche iPhones speichern keine Blobs in IndexedDB – dann als Text versuchen
+        if (!pic || typeof pic === 'string') return;
+        const text = await blobToDataUrl(pic);
+        try {
+          if (text) await run('photos', 'readwrite', (st) => st.put(text, id));
+        } catch {
+          /* ohne Foto weiter */
+        }
       }
     },
     async clear() {
@@ -2344,6 +2389,7 @@ async function deleteMeal(id) {
     return;
   }
   state.food = state.food.filter((m) => m.id !== id);
+  dropThumb(state.thumbs[id]);
   delete state.thumbs[id];
   await FoodDB.del(id);
 }
@@ -2403,7 +2449,7 @@ foodInput.addEventListener('change', async () => {
   if (!files.length) return;
   if (state.camMode === 'fridge') {
     const images = [];
-    for (const f of files) images.push((await imageToJpeg(f, 1568, 0.82)).split(',')[1]);
+    for (const f of files) images.push((await photoFromFile(f)).image);
     return startRecipeJob({ images });
   }
   addFoodPhotos(files);
@@ -2443,10 +2489,13 @@ const Cam = (() => {
     root?.remove();
     root = null;
     document.body.classList.remove('cam-open');
+    holdMotion('cam', false);
+    shots.forEach((x) => dropThumb(x.thumb)); // verworfene Fotos nicht im Speicher halten
+    shots = [];
   }
   function drawShots() {
     if (!root) return;
-    root.querySelector('.cam-shots').innerHTML = shots.map((x) => `<img src="${x.thumb}" alt="">`).join('');
+    root.querySelector('.cam-shots').innerHTML = shots.map((x) => (x.thumb ? `<img src="${thumbSrc(x.thumb)}" alt="">` : '<i class="cam-wait"></i>')).join('');
     const done = root.querySelector('[data-cam=done]');
     done.disabled = !shots.length;
     done.textContent = shots.length ? `Fertig (${shots.length})` : 'Fertig';
@@ -2454,15 +2503,13 @@ const Cam = (() => {
   function shoot() {
     const v = root?.querySelector('video');
     if (!v?.videoWidth || shots.length >= 4) return;
-    const frame = (max, q) => {
-      const k = Math.min(1, max / Math.max(v.videoWidth, v.videoHeight));
-      const c = document.createElement('canvas');
-      c.width = Math.round(v.videoWidth * k);
-      c.height = Math.round(v.videoHeight * k);
-      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-      return c.toDataURL('image/jpeg', q);
-    };
-    shots.push({ image: frame(1568, 0.82).split(',')[1], thumb: frame(420, 0.72) });
+    // Bild jetzt festhalten; die Vorschau entsteht gleich danach aus dem verkleinerten Bild
+    const shot = { image: '', thumb: null };
+    shot.ready = photoFrom(v, v.videoWidth, v.videoHeight, { thumb: true })
+      .then((out) => Object.assign(shot, out))
+      .catch(() => {}) // dieses Foto fällt weg
+      .then(drawShots);
+    shots.push(shot);
     const fl = root.querySelector('.cam-flash');
     fl.classList.remove('on');
     void fl.offsetWidth;
@@ -2471,12 +2518,17 @@ const Cam = (() => {
     drawShots();
     if (shots.length >= 4) finish();
   }
-  function finish() {
+  async function finish() {
     if (!shots.length) return;
-    const out = { images: shots.map((x) => x.image), thumb: shots[0].thumb };
+    const list = shots;
+    shots = []; // gehört jetzt der Auswertung
     const cb = opts.onDone;
     close();
-    cb(out);
+    await Promise.all(list.map((x) => x.ready));
+    list.slice(1).forEach((x) => dropThumb(x.thumb)); // nur die erste Vorschau wird gebraucht
+    const images = list.map((x) => x.image).filter(Boolean);
+    if (!images.length) return toast('Foto konnte nicht gelesen werden.');
+    cb({ images, thumb: list[0].thumb });
   }
   async function open(o) {
     opts = o;
@@ -2491,6 +2543,7 @@ const Cam = (() => {
       <div class="cam-flash"></div>`;
     document.body.append(root);
     document.body.classList.add('cam-open');
+    holdMotion('cam', true); // der Sucher liegt über allem
     root.addEventListener('click', (e) => {
       const a = e.target.closest('[data-cam]')?.dataset.cam;
       if (a === 'close') close();
@@ -2519,21 +2572,92 @@ const Cam = (() => {
   return { open, close };
 })();
 
-async function imageToJpeg(file, maxSide, quality) {
+// ---------------------------------------------------------------- Fotos: einmal dekodieren, Speicher gleich freigeben
+
+const PHOTO_SIDE = 1568; // fürs Erkennen durch Claude
+const THUMB_SIDE = 420; // Vorschau in der App
+
+/** Bild/Video verkleinert auf eine neue Leinwand zeichnen. */
+function scaledCanvas(src, w, h, maxSide) {
+  const k = Math.min(1, maxSide / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k));
+  c.height = Math.max(1, Math.round(h * k));
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+/** Leinwand-Speicher sofort freigeben (iOS hält ihn sonst lange fest). */
+const freeCanvas = (c) => {
+  c.width = 0;
+  c.height = 0;
+};
+/** Vorschau als JPEG-Blob (kleiner als eine Data-URL); ohne toBlob als Data-URL. */
+function thumbBlob(c) {
+  return new Promise((resolve) => {
+    if (typeof c.toBlob !== 'function') return resolve(c.toDataURL('image/jpeg', 0.72));
+    c.toBlob((b) => resolve(b || c.toDataURL('image/jpeg', 0.72)), 'image/jpeg', 0.72);
+  });
+}
+/**
+ * Aus einem Bild (Datei, Video-Bild) einmal das Bild für Claude (Base64-JPEG, max. 1568 px) und auf Wunsch
+ * die Vorschau (aus der verkleinerten Leinwand, nicht noch einmal aus dem Original) machen.
+ */
+async function photoFrom(src, w, h, { thumb = false } = {}) {
+  const big = scaledCanvas(src, w, h, PHOTO_SIDE);
+  const image = big.toDataURL('image/jpeg', 0.82).split(',')[1];
+  let small = null;
+  if (thumb) small = scaledCanvas(big, big.width, big.height, THUMB_SIDE);
+  freeCanvas(big);
+  if (!small) return { image, thumb: null };
+  const t = await thumbBlob(small);
+  freeCanvas(small);
+  return { image, thumb: t };
+}
+/** Foto-Datei einmal dekodieren (über <img>, das die Ausrichtung des iPhone-Fotos beachtet). */
+async function photoFromFile(file, opts) {
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
     img.src = url;
     await img.decode();
-    const k = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
-    const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(img.naturalWidth * k));
-    c.height = Math.max(1, Math.round(img.naturalHeight * k));
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    return c.toDataURL('image/jpeg', quality);
+    return await photoFrom(img, img.naturalWidth, img.naturalHeight, opts);
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+/** Vorschaubilder: neu als Blob, ältere als Data-URL (beide bleiben lesbar). Blob-Adressen werden gemerkt. */
+const thumbUrls = new WeakMap();
+function thumbSrc(t) {
+  if (!t) return '';
+  if (typeof t === 'string') return t;
+  if (typeof Blob === 'undefined' || !(t instanceof Blob)) return '';
+  let u = thumbUrls.get(t);
+  if (!u) {
+    u = URL.createObjectURL(t);
+    thumbUrls.set(t, u);
+  }
+  return u;
+}
+/** Blob-Adresse eines Vorschaubilds wieder freigeben. */
+function dropThumb(t) {
+  const u = t && typeof t === 'object' ? thumbUrls.get(t) : null;
+  if (!u) return;
+  URL.revokeObjectURL(u);
+  thumbUrls.delete(t);
+}
+function clearThumbs() {
+  for (const t of Object.values(state.thumbs || {})) dropThumb(t);
+  state.thumbs = {};
+}
+/** Blob → Data-URL (fürs Backup, das Text braucht). */
+function blobToDataUrl(b) {
+  return new Promise((resolve) => {
+    const r = new FileReader();
+    r.onload = () => resolve(typeof r.result === 'string' ? r.result : '');
+    r.onerror = () => resolve('');
+    r.readAsDataURL(b);
+  });
 }
 
 /** Uhrzeit der Mahlzeit: Aufnahmezeit des Fotos, wenn sie zum Tag passt – sonst jetzt (bzw. mittags). */
@@ -2554,8 +2678,12 @@ async function addFoodPhotos(files) {
   openSheet({ type: 'food-wait' });
   try {
     job.images = [];
-    for (const f of files) job.images.push((await imageToJpeg(f, 1568, 0.82)).split(',')[1]);
-    job.thumb = await imageToJpeg(files[0], 420, 0.72);
+    for (const [k, f] of files.entries()) {
+      // jedes Foto nur einmal dekodieren; die Vorschau kommt aus dem ersten
+      const out = await photoFromFile(f, { thumb: k === 0 });
+      job.images.push(out.image);
+      if (out.thumb) job.thumb = out.thumb;
+    }
     if (state.sheet?.type === 'food-wait') renderSheet(true);
     await runFoodJob(job);
   } catch (err) {
@@ -2669,7 +2797,7 @@ const MAC = [
 const fmt1 = (v) => (v >= 100 ? int(v) : de1(v));
 
 function mealThumb(m) {
-  const src = m.photo ? state.thumbs[m.id] : null;
+  const src = m.photo ? thumbSrc(state.thumbs[m.id]) : '';
   return src ? `<img class="fd-thumb" src="${src}" alt="">` : `<span class="fd-thumb ic">${m.type === 'getraenk' ? I.drop : I.meal}</span>`;
 }
 
@@ -2898,7 +3026,7 @@ function foodSheet(sh) {
   if (sh.type === 'food-wait') {
     const j = state.foodJob;
     if (!j) return '';
-    return `<div class="fd-wait">${j.thumb ? `<img class="fd-photo" src="${j.thumb}" alt="">` : ''}
+    return `<div class="fd-wait">${j.thumb ? `<img class="fd-photo" src="${thumbSrc(j.thumb)}" alt="">` : ''}
       ${j.error ? `<p class="error">${esc(j.error)}</p><div class="illq-btns"><button class="btn" data-act="food-retry">Nochmal versuchen</button><button class="btn ghost" data-act="food-cancel">Abbrechen</button></div>` : `<div class="rp-wait"><span class="spinner small"></span><span>${esc(j.step || 'Claude erkennt dein Essen …')} <span class="muted">(ca. 10–30 Sek.)</span></span></div>`}</div>`;
   }
   if (sh.type === 'food-text') {
@@ -2922,7 +3050,7 @@ function foodSheet(sh) {
     wantThumbs([m]);
     const t = Food.mealTotals(m);
     const fix = state.foodFix?.id === m.id ? state.foodFix : null;
-    const photo = m.photo && state.thumbs[m.id] ? `<img class="fd-photo" src="${state.thumbs[m.id]}" alt="">` : '';
+    const photo = m.photo && state.thumbs[m.id] ? `<img class="fd-photo" src="${thumbSrc(state.thumbs[m.id])}" alt="">` : '';
     const conf = { hoch: 'sicher erkannt', mittel: 'gut geschätzt', niedrig: 'grob geschätzt' }[m.conf];
     const items = m.items
       .map(
@@ -3707,6 +3835,7 @@ function renderSheet(force = false) {
   if (!force && key === sheetShown) return;
   const snap = sh && key === sheetShown ? snapFields(sheetEl) : null;
   sheetShown = key;
+  holdMotion('sheet', !!sh); // solange ein Blatt offen ist, ruht alles dahinter
   if (!sh) {
     sheetEl.innerHTML = '';
     sheetEl.hidden = true;
@@ -4257,7 +4386,9 @@ const ONBOARDING = [
 
 function renderOnboarding() {
   let el = document.getElementById('onboarding');
-  if (state.onboarding == null || state.view !== 'main') {
+  const show = state.onboarding != null && state.view === 'main';
+  holdMotion('intro', show); // die Einführung liegt über allem
+  if (!show) {
     el?.remove();
     return;
   }
@@ -4455,7 +4586,7 @@ async function restoreBackup(file) {
       for (const m of res.meals) await FoodDB.put(m);
       for (const [id, url] of Object.entries(res.photos)) await FoodDB.putPhoto(id, url);
       state.food = await FoodDB.all();
-      state.thumbs = {};
+      clearThumbs();
     }
     state.storageInfo = undefined;
     if (state.store) analyzeStore(state.store, ls.get(LS.settings, {}));
@@ -4689,7 +4820,8 @@ app.addEventListener('click', async (e) => {
   if (!t) return;
   if (t.dataset.look) {
     Hud.setTheme(t.dataset.look);
-    state.animate = true;
+    ls.forget(LS.theme); // setTheme schreibt selbst in den Speicher
+    state.animate = 'soft';
     render();
     return;
   }
@@ -4700,7 +4832,7 @@ app.addEventListener('click', async (e) => {
   if (t.dataset.goto) {
     state.sel = Number(t.dataset.goto);
     state.tab = 'heute';
-    state.animate = true;
+    state.animate = 'soft';
     render();
     window.scrollTo({ top: 0 });
     return;
@@ -4816,7 +4948,7 @@ app.addEventListener('click', async (e) => {
       if (confirm('Alle Mahlzeiten und Fotos auf diesem iPhone löschen?')) {
         await FoodDB.clear();
         state.food = [];
-        state.thumbs = {};
+        clearThumbs();
         state.storageInfo = undefined;
         toast('Essens-Tagebuch gelöscht.');
         render();
