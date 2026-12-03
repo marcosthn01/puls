@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { fitIllness } from '../app/infekt.js';
+import { baseMask, fitIllness, illnessEpisodes, MASK_AFTER, MASK_BEFORE } from '../app/infekt.js';
+import { makeDemoStore } from '../app/demo.js';
+import * as E from '../app/engine.js';
 
 // Synthetische Tage: ruhige Werte mit Rauschen; Infekte mit persönlichem Muster
 function rng(seed) {
@@ -121,4 +123,45 @@ test('Krank-Einträge aus dem Kalender zählen als gelernte Infekte (überlappen
   assert.equal(fit.model.episodes.length, 2);
   assert.ok(fit.model.episodes.every((e) => e.src === 'kalender'));
   assert.equal(fit.model.tuned, true);
+});
+
+test('Basis-Maske: Infekt −3 bis Ende +5, ab Stufe „erhöht“, laufender Infekt bis heute', () => {
+  const days = makeDays(60);
+  const eps = illnessEpisodes(days, { pos: [{ s: days[20].date, e: days[24].date }, { s: days[40].date }] });
+  assert.deepEqual(eps.map((e) => [e.o, e.end]), [[20, 24], [40, 43]]); // ohne Ende: Beginn + 3 Tage
+  const mask = baseMask(days, { pos: [{ s: days[20].date, e: days[24].date }] });
+  for (let k = 0; k < 60; k++) assert.equal(mask[k], k >= 20 - MASK_BEFORE && k <= 24 + MASK_AFTER ? 1 : 0, `Tag ${k}`);
+  // Stufen aus dem Modell: ab 2 maskiert, 1 nicht
+  const levels = Array(60).fill(0);
+  levels[50] = 2;
+  levels[51] = 1;
+  const m2 = baseMask(days, {}, { levels });
+  assert.deepEqual([m2[49], m2[50], m2[51]], [0, 1, 0]);
+  assert.equal(baseMask(days, {}, { levels, minLevel: 3 })[50], 0);
+  // am Rand: Infekt läuft noch (Ende in der Zukunft) → bis zum letzten Tag maskiert
+  const open = illnessEpisodes(days, { cal: [{ s: days[57].date, e: E.addDays(days[59].date, 6) }] });
+  assert.deepEqual([open[0].o, open[0].end], [57, 59]);
+  const mo = baseMask(days, { cal: [{ s: days[57].date, e: E.addDays(days[59].date, 6) }] });
+  assert.ok(mo[54] && mo[59] && !mo[53]);
+  // Label vor dem ersten Tag: zählt nicht
+  assert.equal(illnessEpisodes(days, { pos: [{ s: '2020-01-01' }] }).length, 0);
+});
+
+test('Recovery und Infekt-Modell nutzen dieselbe Maske', () => {
+  const store = makeDemoStore({ now: new Date('2026-12-02T08:00:00'), days: 120 });
+  const pos = Object.entries(store.journal).filter(([, e]) => e.krank).map(([s]) => ({ s, src: 'journal' }));
+  const illness = { pos, neg: [], conf: {} };
+  const m = E.analyze({ ...store, illness }, {});
+  const mask = baseMask(m.days, illness, { levels: m.days.map((d) => d.ill.level) });
+  assert.ok(mask.some(Boolean));
+  m.days.forEach((d, i) => assert.equal(d.masked, !!mask[i], d.date));
+  // die Recovery-Basis (Median der letzten 30 gültigen Nächte) überspringt maskierte Nächte
+  const ep = m.illness.episodes[0];
+  const k = m.index[ep.e] + 6;
+  const ln = [];
+  for (let j = k - 1; j >= k - 60 && ln.length < 30; j--) if (!mask[j] && m.days[j].hrv > 0) ln.push(Math.log(m.days[j].hrv));
+  ln.sort((a, b) => a - b);
+  const med = ln.length % 2 ? ln[(ln.length - 1) / 2] : (ln[ln.length / 2 - 1] + ln[ln.length / 2]) / 2;
+  assert.ok(Math.abs(m.days[k].base.hrv.mean - med) < 1e-9);
+  assert.equal(m.days[k].base.hrv.n, ln.length);
 });

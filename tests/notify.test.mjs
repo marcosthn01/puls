@@ -243,6 +243,9 @@ test('Morgens mit Infekt-Zeichen: Warnung statt Trainingsplan', () => {
   assert.match(m.title, /Morgenbericht · Infekt-Frühwarnung erhöht/);
   assert.match(m.body, /Ruhepuls \+5 bpm/);
   assert.match(m.body, /nur locker/);
+  // „erhöht“ plus Lastspitze ist ein Alarm (ein Alarmsystem wie in der App): Pause statt locker
+  const alarmModel = { ...model, days: [...model.days.slice(0, -1), { ...last, ill, alarm: true }] };
+  assert.match(morningReport(alarmModel).body, /Heute Pause/);
 });
 
 test('Abends kommt der Abendbericht mit Training, Schritten und Schlafenszeit', () => {

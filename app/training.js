@@ -178,7 +178,8 @@ export function trainingPlan(model, i = model.days.length - 1, { labels = {}, fe
   const bullets = [];
   const R = d.recovery;
   const hrvComp = d.comps?.find((c) => c.key === 'hrv');
-  const hrvPct = hrvComp ? Math.round(100 * (hrvComp.value / hrvComp.ref - 1)) : null;
+  // gefiltertes HRV-Niveau (Kalman), sonst die Nacht selbst
+  const hrvPct = hrvComp ? Math.round(100 * ((hrvComp.level ?? hrvComp.value) / hrvComp.ref - 1)) : null;
   const sleepShort = (isNum(d.sleepMin) && d.sleepMin < 6 * 60) || (isNum(d.perf) && d.perf < 70);
   const ratio = d.load?.ratio ?? null;
 
@@ -220,6 +221,10 @@ export function trainingPlan(model, i = model.days.length - 1, { labels = {}, fe
   let lv = R < 34 ? 0 : R < 50 ? 1 : R < 80 ? 2 : 3;
   const reasons = [];
   if (R >= 80 && hrvComp && hrvComp.z < 0) lv = Math.min(lv, 2);
+  if (d.hrvAcute && lv > 2) {
+    lv = 2;
+    reasons.push('Deine HRV liegt heute deutlich unter deinem Verlauf – solide, aber nicht hart.');
+  }
   if (d.hrvTrend === 'low' && lv > 1) {
     lv--;
     reasons.push('Dein HRV-Wochenschnitt liegt unter normal – heute nicht ans Limit.');

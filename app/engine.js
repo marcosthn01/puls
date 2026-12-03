@@ -578,15 +578,19 @@ function setTarget(d) {
     if (d.alarm) {
       c = Math.min(c, 7);
       notes.push('alarm');
+    } else if ((d.ill?.level ?? 0) >= 2) {
+      // Infekt-Stufe „erhöht“: nur locker – wie die Trainingsempfehlung
+      c = Math.min(c, 9);
+      notes.push('ill');
     }
     c = clamp(c, 4, 19);
     d.target = { low: round1(c - 1.5), high: round1(c + 1.5), notes };
   } else {
     d.target = null;
   }
-
 }
 
+/** Erster Durchlauf je Tag: Messwerte, Belastung, Schlaf, Trends – alles, was das Infekt-Modell braucht (ohne Recovery). */
 function computeDay(i, date, raw, days, S) {
   const win = (n, f) => {
     const out = [];
@@ -638,75 +642,13 @@ function computeDay(i, date, raw, days, S) {
   } else {
     d.sleepMin = null;
   }
-  d.need = needForNight(i, days, S);
-  d.perf = sl ? clamp((100 * d.sleepMin) / d.need.total, 0, 100) : null;
 
-  // Regelmäßigkeit (SRI, 7 und 14 Tage) und eigener Schlaf-Score mit Beiträgern
+  // Regelmäßigkeit (SRI, 7 und 14 Tage) und Basis für Tief- und REM-Anteil
   d.sleepIv = asleepIntervals(sl);
   d.sriAgree = d.sleepIv && days[i - 1]?.sleepIv ? sriAgree(days[i - 1].sleepIv, d.sleepIv) : null;
   d.sri = sriWindow(days, i, 7, d);
   d.sri14 = sriWindow(days, i, 14, d);
   d.stageBase = stageBaseline(days, i);
-  d.sleepScore = sl ? sleepScore(d, { days }) : null;
-
-  // Basiswerte der letzten 30 Tage (ohne heute). HRV erst ab 5 eigenen Nächten – vorher „lernt noch“
-  // (kein Garmin-Normalband als Ersatz: Puls rechnet jede Bewertung selbst)
-  const lnHist = win(30, (x) => (x.hrv ? Math.log(x.hrv) : null));
-  const hrvBase = lnHist.length >= 5 ? { mean: mean(lnHist), sd: Math.max(0.06, sd(lnHist) ?? 0.06), n: lnHist.length, src: 'own' } : null;
-  const rhrBase = rhrHist.length >= 5 ? { mean: mean(rhrHist), sd: Math.max(2, sd(rhrHist)) } : null;
-  const respHist = win(30, (x) => x.resp);
-  const respBase = respHist.length >= 5 ? { mean: mean(respHist), sd: sd(respHist) } : null;
-  d.base = { hrv: hrvBase, rhr: rhrBase, resp: respBase, calibrating: lnHist.length < 14, hrvDays: lnHist.length };
-
-  // Recovery
-  const comps = [];
-  if (d.hrv != null && hrvBase) {
-    const z = clamp((Math.log(d.hrv) - hrvBase.mean) / hrvBase.sd, -3, 3);
-    comps.push({ key: 'hrv', w: 0.5, z, score: P(z), value: d.hrv, ref: Math.exp(hrvBase.mean) });
-  }
-  if (d.rhr != null && rhrBase) {
-    const z = clamp((rhrBase.mean - d.rhr) / rhrBase.sd, -3, 3);
-    comps.push({ key: 'rhr', w: 0.2, z, score: P(z), value: d.rhr, ref: rhrBase.mean });
-  }
-  if (sl) {
-    // Eigene Schlafqualität (nicht Garmins Schlaf-Score): Effizienz und Anteil Tief- + REM-Schlaf
-    const effQ = d.eff != null ? clamp((d.eff - 0.75) / 0.2, 0, 1) : 0.7;
-    const restor = isNum(d.stages?.deep) && isNum(d.stages?.rem) ? d.stages.deep + d.stages.rem : null;
-    const resQ = restor != null ? clamp((restor - 25) / 20, 0, 1) : effQ;
-    const quality = 100 * (0.6 * effQ + 0.4 * resQ);
-    comps.push({ key: 'sleep', w: 0.3, score: 0.7 * d.perf + 0.3 * quality, value: d.sleepMin, ref: d.need.total, quality });
-  }
-  const penalties = [];
-  if (d.resp != null && respBase) {
-    const delta = d.resp - respBase.mean;
-    d.respDelta = delta;
-    if (delta > 0.7) penalties.push({ key: 'resp', points: Math.min(15, (delta - 0.7) * 15), delta });
-  }
-  if (d.skinTemp != null && d.skinTemp > 0.5) {
-    penalties.push({ key: 'temp', points: Math.min(10, (d.skinTemp - 0.5) * 20), delta: d.skinTemp });
-  }
-  d.comps = comps;
-  d.penalties = penalties;
-  if (comps.some((c) => c.key === 'hrv' || c.key === 'sleep')) {
-    const w = comps.reduce((s, c) => s + c.w, 0);
-    const raw0 = comps.reduce((s, c) => s + c.w * c.score, 0) / w;
-    const pen = penalties.reduce((s, p) => s + p.points, 0);
-    d.recovery = Math.round(clamp(raw0 - pen, 1, 99));
-    d.recoveryPartial = !comps.some((c) => c.key === 'hrv');
-  } else {
-    d.recovery = null;
-  }
-  d.zone = zoneOf(d.recovery);
-
-  // Warnsignale (Infekt, Überlastung, Alkohol …)
-  const hrvComp = comps.find((c) => c.key === 'hrv');
-  d.flags = {
-    rhrUp: !!(rhrBase && d.rhr != null && d.rhr - rhrBase.mean >= Math.max(3, 1.5 * rhrBase.sd)),
-    hrvDown: !!(hrvComp && hrvComp.z <= -1.5),
-    respUp: !!(d.respDelta != null && d.respDelta >= 1.0),
-    tempUp: !!(d.skinTemp != null && d.skinTemp >= 0.5),
-  };
-  d.alarm = Object.values(d.flags).filter(Boolean).length >= 2;
 
   // Trainingslast: akut (7 Tage) zu chronisch (28 Tage), ohne heute
   const acute = win(7, (x) => x.trimp);
@@ -715,8 +657,6 @@ function computeDay(i, date, raw, days, S) {
     acute.length >= 4 && chronic.length >= 14 && mean(chronic) > 0
       ? { acute: mean(acute), chronic: mean(chronic), ratio: mean(acute) / mean(chronic) }
       : null;
-
-  setTarget(d);
 
   // Trends inkl. heute
   const span = (n, f) => {
@@ -751,22 +691,336 @@ function computeDay(i, date, raw, days, S) {
   return d;
 }
 
-/** Infekt-Frühwarnung (zweiter Durchlauf, lernendes Modell): bei deutlichen Frühzeichen nie „voll erholt“. */
-function applyIllness(days, illness) {
-  const fit = Infekt.fitIllness(days, illness || {});
-  days.forEach((d, i) => {
-    d.ill = fit.days[i];
-    if (d.recovery != null && d.ill.level >= 2) {
-      const cap = d.ill.level >= 3 ? 33 : 55;
-      if (d.recovery > cap) {
-        d.recoveryRaw = d.recovery;
-        d.recovery = cap;
-        d.zone = zoneOf(cap);
-        setTarget(d);
-      }
+// ---------------------------------------------------------------- Recovery-Kern
+
+/**
+ * Konstanten der Recovery an einer Stelle (erklärt in Einstellungen → „So rechnet Puls“ → Recovery).
+ * HRV: lnRMSSD über ein lokales Niveau-Modell (Kalman-Filter) – r = (1,4826 · MAD der Tagesdifferenzen)² ÷ 2,
+ * q = 0,025 · r. Basis für HRV, Ruhepuls, Atmung und Temperatur robust (Median, 1,4826 · MAD), ohne Infekt-Phasen.
+ * S = c · Σ w · z (c korrigiert Korrelationen der z-Werte) − Abzüge; Recovery = 100 · Φ(S + offset).
+ */
+export const RECOVERY = {
+  baseNights: 30, // Basis aus den letzten 30 gültigen Nächten …
+  baseSpan: 60, // … höchstens 60 Tage zurück
+  minNights: 5, // HRV und Ruhepuls zählen ab 5 eigenen Nächten
+  calibNights: 14, // vorher rechnet Puls wie bisher (Teilwerte gewichtet: HRV 50 %, Ruhepuls 20 %, Schlaf 30 %)
+  floor: { hrv: 0.06, rhr: 2, resp: 0.3, temp: 0.2 }, // Mindest-Streuung (ln HRV, bpm, Atemzüge/Min., °C)
+  q: 0.025, // Kalman: Niveau-Rauschen q = 0,025 · r
+  rSd: [0.04, 0.35], // Grenzen für die Mess-Streuung √r einer Nacht (ln HRV)
+  pairGap: 3, // Tagesdifferenzen auch über bis zu 2 fehlende Nächte (das Niveau wandert in 3 Tagen kaum: 3 · q ≪ r)
+  innov: 2.5, // Innovationstest: Abweichung vom erwarteten Niveau in Standardabweichungen (eine Nacht oder zwei zusammen)
+  innovEach: 1, // beim Zwei-Nächte-Test muss jede Nacht für sich mindestens 1 Standardabweichung darunter liegen
+  jump: 1, // dann darf das Niveau nach unten springen: P + r (stufenlos ab −2), der Filter glättet echte Einbrüche nicht weg
+  w: { hrv: 0.34, rhr: 0.1, sleep: 0.14 }, // Gewicht je z-Wert in S
+  lambda: 0.3, // Korrelation der z-Werte, zur Einheitsmatrix geschrumpft
+  corrDays: 90,
+  corrMin: 20,
+  sleepSd: [60, 120], // σ_Δ (Streuung von Schlaf − Bedarf) in Minuten: 1 Std. zu wenig zählt höchstens wie 1 z
+  sleepZ: [-3, 1.5], // mehr Schlaf als nötig zählt nur begrenzt
+  pen: { resp: { from: 1.5, per: 0.12, max: 0.4 }, temp: { from: 1.5, per: 0.1, max: 0.3 } }, // z-Abzüge in S
+  offset: 0.32, // 100 · Φ(0,32) ≈ 63 %: ein Tag, an dem alles genau normal ist – Ø über echte Tage ≈ 55–60 %
+  swc: 0.5, // kleinste bedeutsame Änderung: 0,5 × eigene Streuung
+  swcMin: 3, // … für die Recovery mindestens 3 Punkte
+  noise: { rhr: 0.5, sleep: 25 }, // Messfehler: halbe Ruhepuls-Streuung, ±25 Min. Schlaf am Handgelenk
+  oldWeights: { hrv: 0.5, rhr: 0.2, sleep: 0.3 }, // bisheriger Pfad (wenig Historie)
+  cap: { alarm: 33, ill: 55 }, // Obergrenze bei Alarm bzw. Infekt-Stufe „erhöht“
+  loadSpike: 1.5, // Lastspitze: 7 zu 28 Tage über 1,5 – zusammen mit „erhöht“ ein Alarm
+};
+/** Recovery an einem Tag, an dem alles normal ist (≈ 63 %). */
+export const recNeutral = () => 100 * normCdf(RECOVERY.offset);
+
+/** Robuste Basis (Median, 1,4826 · MAD) aus den letzten gültigen Nächten vor Tag i – ohne maskierte Tage (Infekte). */
+function robustBase(days, i, f, mask, floor, min = RECOVERY.minNights) {
+  const v = [];
+  for (let k = i - 1; k >= Math.max(0, i - RECOVERY.baseSpan) && v.length < RECOVERY.baseNights; k--) {
+    if (mask?.[k]) continue;
+    const x = f(days[k]);
+    if (isNum(x)) v.push(x);
+  }
+  if (v.length < min) return null;
+  const med = median(v);
+  const mad = median(v.map((x) => Math.abs(x - med)));
+  // ``mean`` heißt aus Kompatibilität so – es ist der Median
+  return { mean: med, sd: Math.max(floor, 1.4826 * mad), n: v.length, src: 'own' };
+}
+
+/** Zahl gültiger HRV-Nächte für die Basis (für „lernt noch“). */
+function baseCount(days, i, mask) {
+  let n = 0;
+  for (let k = i - 1; k >= Math.max(0, i - RECOVERY.baseSpan) && n < RECOVERY.baseNights; k--) if (!mask?.[k] && isNum(days[k].hrv) && days[k].hrv > 0) n++;
+  return n;
+}
+
+/**
+ * Mess-Streuung r einer Nacht (ln HRV) aus den Tagesdifferenzen: r = (1,4826 · MAD)² ÷ 2. Ab 10 Paaren.
+ * Ein Paar = zwei gültige Nächte höchstens ``pairGap`` Tage auseinander (Uhr nicht jede Nacht getragen), nie über Infekt-Tage hinweg.
+ */
+function nightNoise(days, i, mask) {
+  const dif = [];
+  let next = null;
+  for (let k = i - 1; k >= Math.max(0, i - 1 - RECOVERY.baseSpan); k--) {
+    if (mask?.[k]) {
+      next = null;
+      continue;
     }
+    const v = days[k].hrv;
+    if (!(v > 0)) continue;
+    const y = Math.log(v);
+    if (next && next.k - k <= RECOVERY.pairGap) dif.push(next.y - y);
+    next = { k, y };
+  }
+  if (dif.length < 10) return null;
+  const med = median(dif);
+  const s = clamp((1.4826 * median(dif.map((x) => Math.abs(x - med)))) / Math.SQRT2, ...RECOVERY.rSd);
+  return s * s;
+}
+
+/**
+ * Ein Schritt des Kalman-Filters (lokales Niveau) für lnRMSSD. Innovationstest: liegt die Nacht – oder der Schnitt der
+ * letzten zwei Nächte gegen das Niveau davor – mehr als 2,5 Standardabweichungen unter dem Erwarteten, ist das ein
+ * akuter Einbruch (z. B. nach Alkohol oder bei einem Infekt). Dann darf das Niveau springen (stufenlos ab −2), damit
+ * der Filter echte Einbrüche nicht wegglättet. Nach oben kehrt es ruhig zurück.
+ */
+export function kalmanStep(kf, y, r, t) {
+  if (kf.m == null) {
+    Object.assign(kf, { m: y, P: r, t, prev: null });
+    return { level: y, prior: y, expected: y, P: r, nu: 0, two: null, acute: false, jump: 0 };
+  }
+  const q = RECOVERY.q * r;
+  let P = kf.P + q * Math.max(1, t - kf.t);
+  const v = y - kf.m;
+  const nu = v / Math.sqrt(P + r);
+  // zwei Nächte zusammen gegen das Niveau vor der ersten (unabhängig davon, ob das Niveau gestern schon gesprungen ist) –
+  // nur wenn jede der beiden Nächte für sich deutlich darunter liegt: eine normale Nacht nach einem Einbruch ist kein neuer
+  const below = (x, p) => (x - p.m) / Math.sqrt(p.P + q + r) < -RECOVERY.innovEach;
+  const pv = kf.prev && kf.prev.t === t - 1 && below(y, kf.prev) && below(kf.prev.y, kf.prev) ? kf.prev : null;
+  const two = pv ? ((y + pv.y) / 2 - pv.m) / Math.sqrt(pv.P + 1.5 * q + r / 2) : null;
+  const worst = Math.min(nu, two ?? Infinity);
+  const jump = clamp(-worst - (RECOVERY.innov - 0.5), 0, 1);
+  if (jump > 0) P += RECOVERY.jump * jump * r;
+  kf.prev = { t, y, m: kf.m, P: kf.P + q * Math.max(0, t - 1 - kf.t) };
+  const K = P / (P + r);
+  const prior = kf.m;
+  kf.m += K * v;
+  kf.P = (1 - K) * P;
+  kf.t = t;
+  const acute = worst < -RECOVERY.innov;
+  // erwartetes Niveau, gegen das der Einbruch zählt (beim Zwei-Nächte-Test das Niveau vor der ersten Nacht)
+  const expected = acute && two != null && two < nu ? pv.m : prior;
+  return { level: kf.m, prior, expected, P: kf.P, nu, two, acute, jump };
+}
+
+const corrOf = (a, b) => {
+  const ma = mean(a);
+  const mb = mean(b);
+  let sab = 0;
+  let saa = 0;
+  let sbb = 0;
+  a.forEach((x, k) => {
+    sab += (x - ma) * (b[k] - mb);
+    saa += (x - ma) ** 2;
+    sbb += (b[k] - mb) ** 2;
   });
-  return fit.model;
+  return saa > 0 && sbb > 0 ? sab / Math.sqrt(saa * sbb) : 0;
+};
+
+/** Korrelation der z-Werte (letzte 90 Tage, ohne Infekte), zur Einheitsmatrix geschrumpft: (1 − λ) · r. */
+function zCorr(days, i, mask) {
+  const keys = ['hrv', 'rhr', 'sleep'];
+  const out = {};
+  for (let a = 0; a < keys.length; a++) {
+    for (let b = a + 1; b < keys.length; b++) {
+      const xs = [];
+      const ys = [];
+      for (let k = Math.max(0, i - RECOVERY.corrDays); k < i; k++) {
+        const z = days[k].rz;
+        if (!z || mask?.[k] || !isNum(z[keys[a]]) || !isNum(z[keys[b]])) continue;
+        xs.push(z[keys[a]]);
+        ys.push(z[keys[b]]);
+      }
+      out[`${keys[a]}-${keys[b]}`] = xs.length >= RECOVERY.corrMin ? (1 - RECOVERY.lambda) * clamp(corrOf(xs, ys), -0.5, 0.95) : 0;
+    }
+  }
+  return out;
+}
+
+/** Penalties (Atmung, Temperatur) als z-Abzug in S. */
+function vitalPenalties(d, base) {
+  const out = [];
+  if (d.resp != null && base.resp) {
+    d.respDelta = d.resp - base.resp.mean;
+    const z = d.respDelta / base.resp.sd;
+    const p = RECOVERY.pen.resp;
+    if (z > p.from) out.push({ key: 'resp', s: Math.min(p.max, p.per * (z - p.from)), z, delta: d.respDelta });
+  }
+  if (d.skinTemp != null) {
+    const b = base.temp || { mean: 0, sd: 0.3 };
+    const z = (d.skinTemp - b.mean) / b.sd;
+    const p = RECOVERY.pen.temp;
+    if (z > p.from && d.skinTemp > 0) out.push({ key: 'temp', s: Math.min(p.max, p.per * (z - p.from)), z, delta: d.skinTemp });
+  }
+  return out;
+}
+
+/**
+ * Recovery eines Tages (zweiter Durchlauf, nach dem Infekt-Modell): robuste Basis ohne Infekt-Phasen,
+ * Kalman-gefilterte HRV, z-Komposit mit Korrelations-Korrektur, Unsicherheit. Bei wenig Historie der bisherige Pfad.
+ */
+function recoveryDay(d, i, days, ctx) {
+  const { mask, kf } = ctx;
+  const F = RECOVERY.floor;
+  const hrvBase = robustBase(days, i, (x) => (x.hrv > 0 ? Math.log(x.hrv) : null), mask, F.hrv);
+  const rhrBase = robustBase(days, i, (x) => x.rhr, mask, F.rhr);
+  const respBase = robustBase(days, i, (x) => x.resp, mask, F.resp);
+  const tempBase = robustBase(days, i, (x) => x.skinTemp, mask, F.temp);
+  const hrvDays = baseCount(days, i, mask);
+  const sleepBase = robustBase(days, i, (x) => (x.sleep && isNum(x.need?.total) ? x.sleepMin - x.need.total : null), mask, 0);
+  const sleepSd = clamp(sleepBase?.sd ?? RECOVERY.sleepSd[0], ...RECOVERY.sleepSd);
+
+  // HRV-Filter läuft über alle Nächte (auch Infekte: er zeigt den Zustand von heute)
+  const r = nightNoise(days, i, mask);
+  let hf = null;
+  if (d.hrv > 0) hf = kalmanStep(kf, Math.log(d.hrv), r ?? (hrvBase ? hrvBase.sd ** 2 : 0.01), i);
+  d.hrvAcute = !!hf?.acute;
+  d.hrvLevel = hf ? Math.exp(hf.level) : null; // gefiltertes Niveau (ms)
+  d.hrvExpected = hf ? Math.exp(hf.expected) : null; // erwartet vor dieser Nacht (beim Zwei-Nächte-Einbruch: vor der ersten)
+
+  const full = !!(hrvBase && hrvBase.n >= RECOVERY.calibNights && r != null);
+  d.base = { hrv: hrvBase, rhr: rhrBase, resp: respBase, temp: tempBase, sleepSd, r, calibrating: hrvDays < RECOVERY.calibNights, hrvDays, method: full ? 'kalman' : 'simple' };
+  d.recMethod = d.base.method;
+
+  const comps = [];
+  const neutral = recNeutral();
+  const sleepZ = d.sleep && isNum(d.need?.total) ? clamp((d.sleepMin - d.need.total) / sleepSd, ...RECOVERY.sleepZ) : null;
+  const penalties = vitalPenalties(d, { resp: respBase, temp: tempBase });
+  d.rz = null;
+
+  if (full) {
+    const W = RECOVERY.w;
+    if (hf && hrvBase) {
+      const z = clamp((hf.level - hrvBase.mean) / hrvBase.sd, -3, 3);
+      comps.push({ key: 'hrv', w: W.hrv, z, value: d.hrv, level: d.hrvLevel, ref: Math.exp(hrvBase.mean), err: hf.P / hrvBase.sd ** 2 + Math.PI / (2 * hrvBase.n) });
+    }
+    if (d.rhr != null && rhrBase) {
+      const z = clamp((rhrBase.mean - d.rhr) / rhrBase.sd, -3, 3);
+      comps.push({ key: 'rhr', w: W.rhr, z, value: d.rhr, ref: rhrBase.mean, err: RECOVERY.noise.rhr + Math.PI / (2 * rhrBase.n) });
+    }
+    if (sleepZ != null) {
+      comps.push({ key: 'sleep', w: W.sleep, z: sleepZ, value: d.sleepMin, ref: d.need.total, err: (RECOVERY.noise.sleep / sleepSd) ** 2 });
+    }
+    d.rz = Object.fromEntries(comps.map((c) => [c.key, c.z]));
+    if (comps.some((c) => c.key === 'hrv' || c.key === 'sleep')) {
+      // Korrelation korrigieren: zwei Werte, die dasselbe sagen, zählen nicht doppelt
+      const R = ctx.corr(i);
+      const rho = (a, b) => R[`${a}-${b}`] ?? R[`${b}-${a}`] ?? 0;
+      let ww = 0;
+      let wRw = 0;
+      comps.forEach((a) => {
+        ww += a.w * a.w;
+        comps.forEach((b) => {
+          wRw += a.w * b.w * (a === b ? 1 : rho(a.key, b.key));
+        });
+      });
+      const c = clamp(Math.sqrt(ww / wRw), 0.5, 1.1);
+      for (const x of comps) {
+        x.s = c * x.w * x.z;
+        x.score = 100 * normCdf(x.z + RECOVERY.offset); // Teilwert 0–100 auf der Recovery-Skala (normal ≈ 63, fürs Balkendiagramm)
+      }
+      const S = comps.reduce((s, x) => s + x.s, 0) - penalties.reduce((s, p) => s + p.s, 0);
+      const raw = 100 * normCdf(S + RECOVERY.offset);
+      // Punkte je Bestandteil: Abstand zum normalen Tag, anteilig nach Beitrag zu S
+      const slope = Math.abs(S) > 1e-9 ? (raw - neutral) / S : 100 * Math.exp(-(RECOVERY.offset ** 2) / 2) / Math.sqrt(2 * Math.PI);
+      comps.forEach((x) => (x.pts = x.s * slope));
+      penalties.forEach((p) => (p.pts = -p.s * slope));
+      const dens = 100 * Math.exp(-((S + RECOVERY.offset) ** 2) / 2) / Math.sqrt(2 * Math.PI);
+      const varS = comps.reduce((s, x) => s + (c * x.w) ** 2 * x.err, 0);
+      d.recS = S;
+      d.recCorr = c;
+      d.recUnc = Math.max(2, Math.round(dens * Math.sqrt(varS)));
+      d.recovery = Math.round(clamp(raw, 1, 99));
+    } else {
+      d.recovery = null;
+    }
+  } else {
+    // Bisheriger Pfad bei wenig Historie: Teilwerte 0–100 aus der einzelnen Nacht, gewichtet gemittelt, Abzüge in Punkten
+    const W = RECOVERY.oldWeights;
+    if (d.hrv != null && hrvBase) {
+      const z = clamp((Math.log(d.hrv) - hrvBase.mean) / hrvBase.sd, -3, 3);
+      comps.push({ key: 'hrv', w: W.hrv, z, score: P(z), value: d.hrv, level: d.hrvLevel, ref: Math.exp(hrvBase.mean) });
+    }
+    if (d.rhr != null && rhrBase) {
+      const z = clamp((rhrBase.mean - d.rhr) / rhrBase.sd, -3, 3);
+      comps.push({ key: 'rhr', w: W.rhr, z, score: P(z), value: d.rhr, ref: rhrBase.mean });
+    }
+    if (d.sleep) {
+      // Eigene Schlafqualität (nicht Garmins Schlaf-Score): Effizienz und Anteil Tief- + REM-Schlaf
+      const effQ = d.eff != null ? clamp((d.eff - 0.75) / 0.2, 0, 1) : 0.7;
+      const restor = isNum(d.stages?.deep) && isNum(d.stages?.rem) ? d.stages.deep + d.stages.rem : null;
+      const resQ = restor != null ? clamp((restor - 25) / 20, 0, 1) : effQ;
+      const quality = 100 * (0.6 * effQ + 0.4 * resQ);
+      comps.push({ key: 'sleep', w: W.sleep, z: sleepZ, score: 0.7 * d.perf + 0.3 * quality, value: d.sleepMin, ref: d.need.total, quality });
+    }
+    // Abzüge wie bisher in Punkten: Atmung ab +0,7/Min. (max. 15), Hauttemperatur ab +0,5 °C (max. 10)
+    const pens = [];
+    if (d.respDelta != null && d.respDelta > 0.7) pens.push({ key: 'resp', pts: -Math.min(15, (d.respDelta - 0.7) * 15), delta: d.respDelta });
+    if (d.skinTemp != null && d.skinTemp > 0.5) pens.push({ key: 'temp', pts: -Math.min(10, (d.skinTemp - 0.5) * 20), delta: d.skinTemp });
+    penalties.length = 0;
+    penalties.push(...pens);
+    if (comps.some((c) => c.key === 'hrv' || c.key === 'sleep')) {
+      const w = comps.reduce((s, c) => s + c.w, 0);
+      comps.forEach((c) => (c.pts = (c.w * (c.score - neutral)) / w));
+      const raw = neutral + comps.reduce((s, c) => s + c.pts, 0) + penalties.reduce((s, p) => s + p.pts, 0);
+      d.recovery = Math.round(clamp(raw, 1, 99));
+      // grobe Unsicherheit: eine Nacht ohne Filter, Basis aus wenigen Nächten
+      d.recUnc = Math.round(clamp(30 / Math.sqrt(Math.max(1, hrvDays)), 6, 20));
+    } else {
+      d.recovery = null;
+    }
+  }
+  for (const p of penalties) p.points = isNum(p.pts) ? -p.pts : 0; // Anzeige: Abzug in Punkten (positiv)
+  d.comps = comps;
+  d.penalties = penalties;
+  d.recoveryPartial = d.recovery != null && !comps.some((c) => c.key === 'hrv');
+  if (d.recovery == null) d.recUnc = null;
+  d.zone = zoneOf(d.recovery);
+}
+
+/**
+ * Warnsignale aus dem Infekt-Modell plus Lastsignal – ein Alarmsystem: Signale = was das Infekt-Modell an diesem Tag
+ * auffällig findet; Alarm ab Stufe „hoch“ oder bei „erhöht“ zusammen mit einer Lastspitze (7 zu 28 Tage über 1,5).
+ */
+function warnings(d) {
+  const sig = new Set((d.ill?.signals || []).map((s) => s.key));
+  const level = d.ill?.level ?? 0;
+  d.flags = {
+    rhrUp: sig.has('rhr'),
+    hrvDown: sig.has('hrv'),
+    respUp: sig.has('resp'),
+    tempUp: sig.has('temp'),
+    load: !!(d.load?.ratio > RECOVERY.loadSpike),
+    hrvAcute: !!d.hrvAcute,
+  };
+  d.alarm = level >= 3 || (level >= 2 && d.flags.load);
+}
+
+/** Zweiter Durchlauf je Tag (der Reihe nach): Schlafbedarf, Schlaf-Score, Recovery, Warnsignale, Ziel-Strain. */
+function scoreDay(i, days, S, ctx) {
+  const d = days[i];
+  d.masked = !!ctx.mask[i]; // Infekt-Phase: zählt nicht als „normal“
+  d.need = needForNight(i, days, S);
+  d.perf = d.sleep ? clamp((100 * d.sleepMin) / d.need.total, 0, 100) : null;
+  d.sleepScore = d.sleep ? sleepScore(d, { days }) : null;
+  recoveryDay(d, i, days, ctx);
+  warnings(d);
+  // Infekt-Frühwarnung: bei deutlichen Frühzeichen nie „voll erholt“ – Alarm heißt rot (Coach und Ring zeigen dasselbe)
+  const level = d.ill?.level ?? 0;
+  const cap = d.alarm ? RECOVERY.cap.alarm : level >= 2 ? RECOVERY.cap.ill : null;
+  if (d.recovery != null && cap != null && d.recovery > cap) {
+    d.recoveryRaw = d.recovery;
+    d.recovery = cap;
+    d.zone = zoneOf(cap);
+  }
+  setTarget(d);
 }
 
 // ---------------------------------------------------------------- Infekt-Frühwarnung
@@ -916,7 +1170,15 @@ export function analyze(store, userSettings = {}) {
   S.sleepBase = { ...learned, base: S.sleepNeed, learned: learned.base, manual: S.sleepBase.manual };
   const days = [];
   dates.forEach((date, i) => days.push(computeDay(i, date, raws[i], days, S)));
-  const illness = applyIllness(days, store.illness);
+  // Infekt-Modell braucht keine Recovery – es läuft vorher, damit die Recovery-Basis Infekt-Tage auslassen kann
+  const fit = Infekt.fitIllness(days, store.illness || {});
+  const mask = Infekt.baseMask(days, store.illness || {}, { levels: fit.days.map((x) => x.level) });
+  const ctx = { mask, kf: {}, corr: (i) => zCorr(days, i, mask) };
+  days.forEach((d, i) => {
+    d.ill = fit.days[i];
+    scoreDay(i, days, S, ctx);
+  });
+  const illness = fit.model;
   return {
     empty: false,
     settings: S,
@@ -1059,8 +1321,10 @@ export function buildCoach(model, i, { isToday = true } = {}) {
       text: 'Öffne kurz Garmin Connect, damit die Uhr synchronisiert – Puls holt die Daten dann automatisch.',
     };
   }
-  const zone = d.alarm ? 'red' : d.zone;
-  const plan = PLANS[zone][S.sport]
+  // Coach und Ring zeigen dieselbe Zone (ein Alarm drückt die Recovery schon auf Rot); bei Infekt-Zeichen nur locker
+  const zone = d.zone;
+  const planZone = d.alarm || (d.ill?.level ?? 0) >= 2 ? 'red' : zone;
+  const plan = PLANS[planZone][S.sport]
     .replace('{z1top}', `${zones[0].hi} bpm`)
     .replace('{z2}', range(2))
     .replace('{z4}', range(4));
@@ -1068,6 +1332,8 @@ export function buildCoach(model, i, { isToday = true } = {}) {
   const notes = [];
   if (d.target.notes.includes('alarm')) {
     notes.push('Mehrere Körperwerte auffällig – schone dich heute.');
+  } else if (d.target.notes.includes('ill')) {
+    notes.push('Infekt-Zeichen erhöht – heute nur locker.');
   }
   if (d.target.notes.includes('spike')) {
     notes.push('Deine Last ist stark gestiegen – Ziel gesenkt.');
@@ -1097,7 +1363,8 @@ export function buildCoach(model, i, { isToday = true } = {}) {
     remaining = { done: true, short: 'Ziel erreicht', text: 'Im Zielbereich – Training für heute erledigt.' };
   }
 
-  return { state: zone, headline: d.alarm ? 'Warnsignale – heute Pause.' : HEADLINES[zone], plan, notes, remaining, zones };
+  const headline = d.alarm ? 'Warnsignale – heute Pause.' : planZone !== zone ? 'Infekt-Zeichen – heute nur locker.' : HEADLINES[zone];
+  return { state: zone, headline, plan, notes, remaining, zones };
 }
 
 // ---------------------------------------------------------------- Erkenntnisse des Tages
@@ -1117,18 +1384,23 @@ export function buildInsights(model, i, journal = null) {
     }
   }
 
+  // Warnsignale kommen aus dem Infekt-Modell (dieselben Signale wie im Infekt-Radar) plus Lastspitze
   if (d.alarm) {
-    const parts = [];
-    if (d.flags.rhrUp) parts.push(`Ruhepuls ${signed(d.rhr - d.base.rhr.mean)}`);
-    if (d.flags.hrvDown) parts.push(`HRV ${signed(100 * (d.hrv / Math.exp(d.base.hrv.mean) - 1))} %`);
-    if (d.flags.respUp) parts.push(`Atmung ${signed(d.respDelta, 1)}`);
-    if (d.flags.tempUp) parts.push(`Temperatur ${signed(d.skinTemp, 1)} °C`);
-    add('bad', 'Warnsignal: Infekt oder Überlastung?', `${parts.join(', ')}. Heute schonen, viel trinken, früh schlafen.`, 0);
-  } else if (d.flags.rhrUp) {
+    const parts = (d.ill?.signals || []).slice(0, 3).map((x) => x.text).filter(Boolean);
+    if (d.flags.load && d.load) parts.push(`Trainingslast ${de(d.load.ratio)}× deines Schnitts`);
+    add('bad', 'Warnsignal: Infekt oder Überlastung?', `${parts.length ? `${parts.join(', ')}. ` : ''}Heute schonen, viel trinken, früh schlafen.`, 0);
+  }
+  // einzelne Signale als eigener Hinweis nur, wenn das Infekt-Modell sie deutlich findet und der Wert heute wirklich höher
+  // liegt (schwache Signale sind geglättet über zwei Nächte – heute kann der Wert schon wieder normal sein)
+  const strong = (k) => (d.ill?.signals || []).some((s) => s.key === k && s.pts >= 2);
+  if (!d.alarm && d.flags.rhrUp && strong('rhr') && d.base?.rhr && Math.round(d.rhr - d.base.rhr.mean) >= 1) {
     add('warn', 'Ruhepuls erhöht', `${d.rhr} bpm, ${signed(d.rhr - d.base.rhr.mean)} über normal. Oft: spätes Essen, Alkohol, Stress.`, 2);
   }
-  if (d.flags.respUp && !d.alarm) {
+  if (d.flags.respUp && strong('resp') && !d.alarm && d.respDelta >= 0.05) {
     add('warn', 'Atemfrequenz erhöht', `${signed(d.respDelta, 1)} Atemzüge/Min. über normal – ein Infekt kündigt sich oft so an.`, 2);
+  }
+  if (d.flags.hrvAcute && !d.alarm && d.base?.hrv) {
+    add('warn', 'HRV heute deutlich unter deinem Verlauf', `${Math.round(d.hrv)} ms statt erwartet ${Math.round(d.hrvExpected ?? Math.exp(d.base.hrv.mean))} ms – oft nach Alkohol, spätem Essen, Stress oder vor einem Infekt. Zählt heute stärker in deine Recovery als eine normale Nacht.`, 2);
   }
 
   if (d.hrvTrend === 'low') {
@@ -1899,15 +2171,17 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
 
   L('## Heute');
   if (d.recovery != null) {
-    L(`Recovery ${d.recovery} % (${{ green: 'grün', yellow: 'gelb', red: 'rot' }[d.zone]})${d.base.calibrating ? ' – noch in Kalibrierung' : ''}.`);
+    const pts = (c) => `${signed(c.pts ?? 0)} Punkte`;
+    L(`Recovery ${d.recovery} % ± ${d.recUnc ?? '–'} (${{ green: 'grün', yellow: 'gelb', red: 'rot' }[d.zone]})${d.recMethod !== 'kalman' ? ' – Puls lernt noch (bisheriger, einfacher Rechenweg)' : ''}; Bestandteile als Abstand zu einem ganz normalen Tag (${fmtN(recNeutral())} %):`);
     for (const c of d.comps) {
-      if (c.key === 'hrv') L(`- HRV ${fmtN(c.value)} ms, normal ${fmtN(c.ref)} ms (${signed(100 * (c.value / c.ref - 1))} %), Teilscore ${fmtN(c.score)}/100.`);
-      if (c.key === 'rhr') L(`- Ruhepuls ${fmtN(c.value)} bpm, normal ${fmtN(c.ref, 1)} bpm, Teilscore ${fmtN(c.score)}/100.`);
-      if (c.key === 'sleep') L(`- Schlaf ${fmtDur(c.value)} von ${fmtDur(c.ref)} Std. Bedarf (${fmtN(d.perf)} %), Qualität ${fmtN(c.quality)}, Teilscore ${fmtN(c.score)}/100.`);
+      if (c.key === 'hrv') L(`- HRV ${fmtN(c.value)} ms${isNum(c.level) ? `, gefiltertes Niveau ${fmtN(c.level)} ms` : ''}, normal ${fmtN(c.ref)} ms (${signed(100 * ((c.level ?? c.value) / c.ref - 1))} %), ${pts(c)}.`);
+      if (c.key === 'rhr') L(`- Ruhepuls ${fmtN(c.value)} bpm, normal ${fmtN(c.ref, 1)} bpm, ${pts(c)}.`);
+      if (c.key === 'sleep') L(`- Schlaf ${fmtDur(c.value)} von ${fmtDur(c.ref)} Std. Bedarf (${fmtN(d.perf)} %), ${pts(c)}.`);
     }
     if (isNum(d.hrv) && !d.comps.some((c) => c.key === 'hrv')) L(`- HRV ${fmtN(d.hrv)} ms zählt noch nicht: Puls lernt die eigene Basis (${d.base.hrvDays} von 5 Nächten).`);
+    if (d.hrvAcute) L('- HRV heute deutlich unter dem erwarteten Niveau (akuter Einbruch, z. B. Alkohol oder Infekt-Beginn).');
     for (const p of d.penalties) L(`- Abzug ${p.key === 'resp' ? 'Atemfrequenz' : 'Hauttemperatur'}: −${fmtN(p.points)} Punkte (${signed(p.delta, 1)}).`);
-    if (d.alarm) L(`- WARNSIGNALE aktiv: ${Object.entries(d.flags).filter(([, v]) => v).map(([k]) => k).join(', ')}.`);
+    if (d.alarm) L(`- WARNSIGNALE aktiv (Infekt-Modell und Last): ${Object.entries(d.flags).filter(([, v]) => v).map(([k]) => k).join(', ')}.`);
     L(`Ziel-Strain heute ${fmtN(d.target.low, 1)}–${fmtN(d.target.high, 1)}${d.target.notes.length ? ` (Anpassung: ${d.target.notes.join(', ')})` : ''}.`);
   } else {
     L('Recovery: noch keine Schlafdaten für heute.');
@@ -2007,8 +2281,9 @@ export function dayDetails(model, date, journal = {}) {
     date,
     recovery: d.recovery,
     zone: d.zone,
-    components: d.comps.map((c) => ({ key: c.key, value: c.value, normal: c.ref, subscore: Math.round(c.score) })),
-    penalties: d.penalties,
+    uncertainty: d.recUnc,
+    components: d.comps.map((c) => ({ key: c.key, value: c.value, ...(isNum(c.level) ? { level: Math.round(c.level) } : {}), normal: c.ref, z: isNum(c.z) ? Math.round(c.z * 100) / 100 : null, points: Math.round(c.pts ?? 0), subscore: isNum(c.score) ? Math.round(c.score) : null })),
+    penalties: d.penalties.map((p) => ({ key: p.key, points: Math.round(p.points), delta: p.delta })),
     warnings: d.alarm ? d.flags : null,
     strain: d.strain != null ? Math.round(d.strain * 10) / 10 : null,
     target: d.target,
@@ -2069,18 +2344,23 @@ export function daysTable(model, from, to, journal = {}) {
 
 // ---------------------------------------------------------------- Kontext für die Oberfläche
 
-/** Was die Recovery heute gehoben bzw. gebremst hat – stärkster Einfluss zuerst. */
+/**
+ * Was die Recovery heute gehoben bzw. gebremst hat – stärkster Einfluss zuerst. ``impact`` sind echte Punkte gegenüber
+ * einem normalen Tag; unter der kleinsten bedeutsamen Änderung (0,5 × eigene Streuung) gilt ein Wert als normal.
+ */
 export function recoveryDrivers(d) {
   const out = [];
+  const flat = (c, alt) => (isNum(c.z) ? Math.abs(c.z) < RECOVERY.swc : alt);
   for (const c of d.comps || []) {
+    const impact = c.pts ?? 0;
     if (c.key === 'hrv') {
-      const p = 100 * (c.value / c.ref - 1);
-      out.push({ key: 'hrv', label: `HRV ${signed(p)} %`, good: p >= 0, neutral: Math.abs(p) < 3, impact: c.w * (c.score - 56) });
+      const p = 100 * ((c.level ?? c.value) / c.ref - 1);
+      out.push({ key: 'hrv', label: `HRV ${signed(p)} %`, good: impact >= 0, neutral: flat(c, Math.abs(p) < 3), impact });
     } else if (c.key === 'rhr') {
       const diff = Math.round(c.value - c.ref);
-      out.push({ key: 'rhr', label: `Ruhepuls ${signed(diff)} bpm`, good: diff <= 0, neutral: Math.abs(diff) <= 1, impact: c.w * (c.score - 56) });
+      out.push({ key: 'rhr', label: `Ruhepuls ${signed(diff)} bpm`, good: impact >= 0, neutral: flat(c, Math.abs(diff) <= 1), impact });
     } else if (c.key === 'sleep') {
-      out.push({ key: 'sleep', label: `Schlaf ${Math.round(d.perf)} %`, good: d.perf >= 85, neutral: d.perf >= 80 && d.perf < 90, impact: c.w * (c.score - 80) });
+      out.push({ key: 'sleep', label: `Schlaf ${Math.round(d.perf)} %`, good: impact >= 0, neutral: flat(c, d.perf >= 80 && d.perf < 90), impact });
     }
   }
   for (const p of d.penalties || []) {
@@ -2111,4 +2391,44 @@ export function stressPeak(series) {
     if (!best || m > best.avg) best = { from: win[0][0], to: win[11][0] + 10, avg: m };
   }
   return best;
+}
+
+// ---------------------------------------------------------------- Anteile und Änderungen der Recovery
+
+/**
+ * Echte Anteile der Bestandteile an der Schwankung deiner Recovery (letzte ``span`` Tage bis i): Kovarianz der
+ * Punkte je Bestandteil mit der Summe ÷ Varianz der Summe – zusammen 100 %. Atmung und Temperatur zählen als „Körperwerte“.
+ * Nur Tage mit dem vollen Rechenweg (nicht während Puls noch lernt) und ohne Infekt-Phasen. Ab 14 Tagen.
+ */
+export function recoveryShares(model, i = model.days.length - 1, span = 60) {
+  const ds = model.days.slice(Math.max(0, i - span + 1), i + 1).filter((d) => d.recMethod === 'kalman' && d.recovery != null && !d.masked);
+  if (ds.length < 14) return null;
+  const keys = ['hrv', 'rhr', 'sleep', 'vitals'];
+  const pts = (d, k) => (k === 'vitals' ? d.penalties.reduce((s, p) => s + (p.pts || 0), 0) : d.comps.find((c) => c.key === k)?.pts ?? 0);
+  const cols = keys.map((k) => ds.map((d) => pts(d, k)));
+  const tot = ds.map((_, j) => cols.reduce((s, c) => s + c[j], 0));
+  const mt = mean(tot);
+  const vt = tot.reduce((s, v) => s + (v - mt) ** 2, 0);
+  if (!(vt > 0)) return null;
+  const shares = {};
+  keys.forEach((k, j) => {
+    const mc = mean(cols[j]);
+    shares[k] = cols[j].reduce((s, v, n) => s + (v - mc) * (tot[n] - mt), 0) / vt;
+  });
+  return { shares, n: ds.length };
+}
+
+/**
+ * Recovery gegenüber gestern: Änderungen unter der kleinsten bedeutsamen Änderung (SWC = 0,5 × deine Streuung der
+ * letzten 30 Tage, mindestens 3 Punkte) heißen „unverändert“.
+ */
+export function recoveryChange(model, i = model.days.length - 1) {
+  const d = model.days[i];
+  const y = model.days[i - 1];
+  if (d?.recovery == null || y?.recovery == null) return null;
+  const last = model.days.slice(Math.max(0, i - 30), i).map((x) => x.recovery).filter(isNum);
+  const swc = Math.max(RECOVERY.swcMin, Math.round(RECOVERY.swc * (sd(last) ?? 0)));
+  const delta = d.recovery - y.recovery;
+  const same = Math.abs(delta) < swc;
+  return { delta, swc, same, text: same ? 'unverändert' : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} seit gestern` };
 }

@@ -85,10 +85,14 @@ test('Coach, Erkenntnisse und Schlafenszeit für heute', () => {
   for (const x of E.buildInsights(model, last)) assert.ok(x.title && x.text && ['good', 'info', 'warn', 'bad'].includes(x.tone));
 });
 
-test('Einflüsse finden das eingebaute Wochenend-Muster', () => {
+test('Einflüsse finden die eingebauten Muster', () => {
   assert.ok(model.influences.ready);
+  const bed = model.influences.items.find((x) => x.id === 'bed');
+  assert.ok(bed && bed.diff > 0);
+  // Wochenende wirkt in der Demo über Alkohol (eine Nacht): Der HRV-Filter glättet einzelne mäßige Nächte,
+  // der Alkohol-Effekt bleibt im Morgen-Check sichtbar (eigener Test). Falls gelistet, dann negativ.
   const weekend = model.influences.items.find((x) => x.id === 'weekend');
-  assert.ok(weekend && weekend.diff < 0);
+  assert.ok(!weekend || weekend.diff < 0);
 });
 
 test('Tag ohne Schlafdaten: keine Recovery, Coach erklärt warum', () => {
@@ -917,4 +921,326 @@ test('SRI ersetzt die Konstanz: Puls-Alter, Gesundheits-Check, Einflüsse, Coach
   assert.equal(dd.sleep.regularitySri7, model.days[last].sri);
   assert.equal(Object.keys(dd.sleep.sleepScore.parts).length, sc.parts.length);
   assert.equal(E.daysTable(model, model.days[last].date, model.days[last].date)[0].sleepScore, sc.value);
+});
+
+// ---------------------------------------------------------------- P12: Recovery-Kern (Simulationen aus dem Audit als Tests)
+
+function simRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const simGauss = (r) => () => {
+  let u = 0;
+  for (let k = 0; k < 12; k++) u += r();
+  return u - 6;
+};
+/** Stabile Person ohne echte Veränderung (stable_sim.mjs): lnRMSSD-Rauschen 0,10, Ruhepuls 1,8 bpm (r ≈ −0,5), Schlaf 35 Min. */
+function stablePerson(seed = 7, n = 400) {
+  const g = simGauss(simRng(seed));
+  const days = {};
+  for (let k = 0; k < n; k++) {
+    const date = E.addDays('2025-01-01', k);
+    const zh = g();
+    const zr = -0.5 * zh + Math.sqrt(0.75) * g();
+    const hrv = Math.exp(Math.log(55) + 0.1 * zh);
+    const rhr = Math.round(52 + 1.8 * zr);
+    const dur = (450 + 35 * g()) * 60;
+    const bed = -60 + 25 * g();
+    days[date] = {
+      sleep: { dur: Math.round(dur), bed: Math.round(bed), wake: Math.round(bed + dur / 60 / 0.93), deep: Math.round(dur * 0.17), rem: Math.round(dur * 0.22), light: Math.round(dur * 0.61), rhr, resp: 14.5 + 0.3 * g() },
+      hrv: { avg: Math.round(hrv * 10) / 10 },
+      stats: { steps: 8000 },
+      hr: { hist: Array.from({ length: 39 }, (_, i) => (i < 5 ? 60 : i < 9 ? 600 : i < 12 ? 120 : 0)) },
+    };
+  }
+  return { days };
+}
+/** HRV mit langsamem Random Walk und echten Einbrüchen (kalman.mjs): alle 120 Tage −0,25 für 4 Nächte. */
+function dipPerson(seed, n = 780) {
+  const g = simGauss(simRng(seed));
+  let x = Math.log(55);
+  const days = {};
+  const truth = [];
+  for (let t = 0; t < n; t++) {
+    x += 0.02 * g() - 0.02 * (x - Math.log(55));
+    const dip = t % 120 >= 60 && t % 120 < 64 ? -0.25 : 0;
+    truth.push(x + dip);
+    const y = x + dip + 0.1 * g();
+    const dur = (470 + 30 * g()) * 60;
+    days[E.addDays('2024-01-01', t)] = { sleep: { dur: Math.round(dur), bed: -60, wake: Math.round(-60 + dur / 60 / 0.93), rhr: Math.round(52 + 1.5 * g()), resp: 14.5 + 0.3 * g() }, hrv: { avg: Math.round(Math.exp(y) * 10) / 10 }, stats: { steps: 8000 }, hr: { hist: Array(39).fill(0) } };
+  }
+  return { store: { days }, truth };
+}
+const DEMO120 = makeDemoStore({ now: new Date('2026-12-02T08:00:00'), days: 120 });
+const demo120 = E.analyze(DEMO120, {});
+
+test('P12 Kalman: ein Schritt filtert Rauschen, ein echter Einbruch (−0,25) kommt nach 2 Nächten an', () => {
+  const r = 0.01;
+  const kf = {};
+  for (let t = 0; t < 60; t++) E.kalmanStep(kf, Math.log(55) + (t % 2 ? 0.1 : -0.1), r, t);
+  // eine laute Nacht verschiebt das Niveau nur wenig
+  const before = kf.m;
+  const one = E.kalmanStep(structuredClone(kf), Math.log(55) + 0.15, r, 60);
+  assert.ok(one.level - before < 0.06 && !one.acute);
+  // echter Einbruch: Hinweis spätestens in Nacht 2, Niveau folgt deutlich
+  const n1 = E.kalmanStep(kf, Math.log(55) - 0.25, r, 60);
+  const n2 = E.kalmanStep(kf, Math.log(55) - 0.25, r, 61);
+  assert.ok(n1.acute || n2.acute);
+  assert.ok(before - n2.level >= 0.15, `Reaktion ${before - n2.level}`);
+  assert.ok(n2.prior > n2.level);
+});
+
+test('P12 Kalman: eine normale Nacht nach einem tiefen Einbruch ist kein neuer Einbruch', () => {
+  const r = 0.01;
+  const kf = {};
+  for (let t = 0; t < 60; t++) E.kalmanStep(kf, Math.log(55) + (t % 2 ? 0.1 : -0.1), r, t);
+  const dip = E.kalmanStep(kf, Math.log(55) - 0.5, r, 60);
+  assert.ok(dip.acute && dip.expected === dip.prior);
+  const back = E.kalmanStep(kf, Math.log(55), r, 61);
+  assert.equal(back.acute, false);
+  assert.equal(back.two, null);
+  // zwei mäßig tiefe Nächte zusammen: Hinweis, gemessen am Niveau vor der ersten Nacht
+  const kf2 = {};
+  for (let t = 0; t < 60; t++) E.kalmanStep(kf2, Math.log(55) + (t % 2 ? 0.1 : -0.1), r, t);
+  const ref = kf2.m;
+  const a = E.kalmanStep(kf2, Math.log(55) - 0.22, r, 60);
+  const b = E.kalmanStep(kf2, Math.log(55) - 0.22, r, 61);
+  assert.ok(!a.acute && b.acute && b.two < b.nu);
+  assert.equal(b.expected, ref);
+});
+
+test('P12 Uhr nur jede zweite Nacht getragen: HRV-Filter lernt trotzdem', () => {
+  const s = structuredClone(DEMO120);
+  Object.keys(s.days).sort().forEach((k, j) => {
+    if (j % 2) {
+      if (s.days[k].hrv) delete s.days[k].hrv.avg;
+      if (s.days[k].sleep) delete s.days[k].sleep.hrv;
+    }
+  });
+  const m = E.analyze(s, {});
+  const d = m.days.at(-1);
+  assert.ok(d.base.hrvDays >= E.RECOVERY.calibNights);
+  assert.equal(d.recMethod, 'kalman');
+  assert.ok(d.base.r > 0);
+  // nie ein akuter Hinweis, wenn die Nacht über dem Erwarteten liegt
+  for (const x of [...m.days, ...demo120.days]) if (x.hrvAcute) assert.ok(x.hrv < x.hrvExpected, x.date);
+});
+
+test('P12 Kalman (kalman.mjs): genauer als die Einzelnacht, erkennt echte Einbrüche nach 2 Nächten, kaum Fehl-Hinweise', () => {
+  let se1 = 0;
+  let seK = 0;
+  let cnt = 0;
+  let dips = 0;
+  let seen = 0;
+  let hinted = 0;
+  let fa = 0;
+  let nights = 0;
+  const react = [];
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const { store: s, truth } = dipPerson(seed);
+    const m = E.analyze(s, { birthYear: 1990 });
+    m.days.forEach((d, t) => {
+      if (t < 90 || !d.hrvLevel) return;
+      se1 += (Math.log(d.hrv) - truth[t]) ** 2;
+      seK += (Math.log(d.hrvLevel) - truth[t]) ** 2;
+      cnt++;
+      if (!(t % 120 >= 58 && t % 120 < 70)) {
+        nights++;
+        if (d.hrvAcute) fa++;
+      }
+    });
+    for (let t = 180; t < m.days.length - 2; t += 120) {
+      dips++;
+      const acute = m.days[t].hrvAcute || m.days[t + 1].hrvAcute;
+      const z = m.days[t + 1].comps.find((c) => c.key === 'hrv')?.z;
+      if (acute) hinted++;
+      if (acute || z <= -1) seen++;
+      react.push(Math.log(m.days[t + 1].hrvLevel) - Math.log(m.days[t - 1].hrvLevel));
+    }
+  }
+  const rmse1 = Math.sqrt(se1 / cnt);
+  const rmseK = Math.sqrt(seK / cnt);
+  assert.ok(rmseK < 0.7 * rmse1, `RMSE Filter ${rmseK.toFixed(3)} vs. Einzelnacht ${rmse1.toFixed(3)}`);
+  assert.ok(E.mean(react) <= -0.15, `Reaktion nach 2 Nächten ${E.mean(react).toFixed(3)} (wahr −0,25)`);
+  assert.ok(seen / dips >= 0.8, `erkannt ${seen}/${dips}`);
+  assert.ok(hinted / dips >= 0.6, `Hinweis ${hinted}/${dips}`);
+  assert.ok(fa / nights < 0.03, `Fehl-Hinweise ${(100 * fa / nights).toFixed(1)} %`);
+});
+
+test('P12 stabile Person (stable_sim.mjs): selten Zonenwechsel, höchstens 2 rote Tage', () => {
+  const m = E.analyze(stablePerson(7), { birthYear: 1990, sleepNeed: 480 });
+  const ds = m.days.slice(60);
+  assert.equal(ds.length, 340);
+  let flips = 0;
+  for (let k = 1; k < ds.length; k++) if (ds[k].zone !== ds[k - 1].zone) flips++;
+  const red = ds.filter((d) => d.zone === 'red').length;
+  assert.ok(flips / (ds.length - 1) < 0.25, `Zonenwechsel ${flips}`);
+  assert.ok(red <= 2, `rote Tage ${red}`);
+  assert.ok(ds.every((d) => d.recMethod === 'kalman'));
+  // ohne echte Veränderung kaum Alarm und kaum akute Hinweise
+  assert.ok(ds.filter((d) => d.alarm).length <= 2);
+  assert.ok(ds.filter((d) => d.hrvAcute).length <= 10);
+  // einzelne Warn-Hinweise (Ruhepuls, Atmung) nur bei deutlichen Signalen – und nie mit „+0 über normal“
+  let single = 0;
+  for (const d of ds) {
+    for (const x of E.buildInsights(m, d.i)) {
+      if (x.title === 'Ruhepuls erhöht' || x.title === 'Atemfrequenz erhöht') single++;
+      if (x.title === 'Ruhepuls erhöht') assert.ok(Math.round(d.rhr - d.base.rhr.mean) >= 1, d.date);
+      if (x.title === 'Atemfrequenz erhöht') assert.ok(d.respDelta > 0, d.date);
+    }
+  }
+  assert.ok(single <= 20, `Einzel-Hinweise ${single}`);
+});
+
+test('P12 Gewichte (weights.mjs): Schlaf erklärt mindestens 20 % der Recovery-Schwankung', () => {
+  const sh = E.recoveryShares(demo120, demo120.days.length - 1, 120);
+  assert.ok(sh && sh.n >= 60, JSON.stringify(sh));
+  assert.ok(sh.shares.sleep >= 0.2, `Schlaf ${sh.shares.sleep}`);
+  assert.ok(sh.shares.hrv > sh.shares.rhr, 'HRV bleibt der größte Faktor');
+  const total = Object.values(sh.shares).reduce((s, v) => s + v, 0);
+  assert.ok(Math.abs(total - 1) < 1e-9);
+  // auch bei der stabilen Person (nur Rauschen) trägt Schlaf mindestens 20 %
+  const ms = E.analyze(stablePerson(7), { birthYear: 1990, sleepNeed: 480 });
+  assert.ok(E.recoveryShares(ms, ms.days.length - 1, 340).shares.sleep >= 0.2);
+});
+
+test('P12 Demo: Ø Recovery 50–62, Unsicherheit sichtbar, Punkte ergeben die Recovery', () => {
+  for (const m of [model, demo120]) {
+    const recs = m.days.map((d) => d.recovery).filter(E.isNum);
+    const avg = E.mean(recs);
+    assert.ok(avg >= 50 && avg <= 62, `Ø ${avg}`);
+    for (const d of m.days) {
+      if (d.recovery == null) continue;
+      assert.ok(d.recUnc >= 2 && d.recUnc <= 20, `± ${d.recUnc}`);
+      if (d.recMethod !== 'kalman' || d.recoveryRaw != null || d.recovery <= 1 || d.recovery >= 99) continue;
+      const sum = E.recNeutral() + d.comps.reduce((s, c) => s + c.pts, 0) + d.penalties.reduce((s, p) => s + p.pts, 0);
+      assert.ok(Math.abs(sum - d.recovery) <= 0.51, `${d.date}: ${sum} vs ${d.recovery}`);
+    }
+  }
+  const d = demo120.days.at(-1);
+  assert.equal(d.recMethod, 'kalman');
+  assert.ok(d.comps.find((c) => c.key === 'hrv').level > 0);
+  assert.equal(E.recNeutral().toFixed(1), (100 * E.normCdf(E.RECOVERY.offset)).toFixed(1));
+});
+
+test('P12 Basis ohne Krankheitsphase (v3.mjs): nach der Demo-Erkältung höchstens 3 Punkte mehr Recovery', () => {
+  const pos = Object.entries(DEMO120.journal).filter(([, e]) => e.krank).map(([s]) => ({ s, src: 'journal' }));
+  const illness = { pos, neg: [], conf: {} };
+  const A = E.analyze({ ...DEMO120, illness }, {});
+  const ep = A.illness.episodes[0];
+  assert.ok(ep, 'Erkältung als Episode');
+  const o = A.index[ep.s];
+  const end = A.index[ep.e];
+  // Infekt-Phase ist maskiert (−3 … +5) und fließt nicht in die Basis
+  for (let k = o - 3; k <= end + 5; k++) assert.ok(A.days[k].masked, A.days[k].date);
+  // Vergleich: dieselben Daten ohne die Messwerte der Infekt-Phase
+  const copy = structuredClone(DEMO120);
+  for (let k = o - 3; k <= end + 5; k++) {
+    const day = copy.days[A.days[k].date];
+    if (day.hrv) delete day.hrv.avg;
+    delete day.sleep.hrv;
+    delete day.sleep.rhr;
+    delete day.sleep.resp;
+    if (day.stats) delete day.stats.rhr;
+    if (day.hr) delete day.hr.rhr;
+  }
+  const B = E.analyze({ ...copy, illness }, {});
+  let maxUp = -99;
+  for (let i = end + 6; i < Math.min(A.days.length, end + 36); i++) {
+    const a = A.days[i].recovery;
+    const b = B.days[i].recovery;
+    if (a != null && b != null) maxUp = Math.max(maxUp, a - b);
+  }
+  assert.ok(maxUp <= 3, `höchstens ${maxUp} Punkte höher`);
+});
+
+test('P12 Ein Alarmsystem: Infekt-Modell plus Last, Coach zeigt dieselbe Zone wie der Ring', () => {
+  const pos = Object.entries(DEMO120.journal).filter(([, e]) => e.krank).map(([s]) => ({ s, src: 'journal' }));
+  for (const m of [demo120, E.analyze({ ...DEMO120, illness: { pos, neg: [], conf: {} } }, {})]) {
+    let alarms = 0;
+    m.days.forEach((d, i) => {
+      if (d.recovery == null) return;
+      const level = d.ill?.level ?? 0;
+      assert.equal(d.alarm, level >= 3 || (level >= 2 && d.load?.ratio > 1.5), d.date);
+      assert.equal(d.flags.load, !!(d.load?.ratio > 1.5));
+      const sig = new Set((d.ill?.signals || []).map((s) => s.key));
+      assert.equal(d.flags.rhrUp, sig.has('rhr'));
+      assert.equal(d.flags.hrvDown, sig.has('hrv'));
+      if (d.alarm) {
+        alarms++;
+        assert.ok(d.recovery <= 33 && d.zone === 'red', d.date);
+      } else if (level >= 2) assert.ok(d.recovery <= 55, d.date);
+      const c = E.buildCoach(m, i, { isToday: false });
+      assert.equal(c.state, d.zone, d.date);
+      if (d.alarm || level >= 2) assert.equal(c.plan, E.buildCoach({ ...m, days: m.days.map((x, k) => (k === i ? { ...x, zone: 'red', alarm: true } : x)) }, i, { isToday: false }).plan);
+    });
+    assert.ok(alarms >= 1, 'die Demo-Erkältung löst Alarm aus');
+  }
+});
+
+test('P12 Wenig Historie: bisheriger Rechenweg, grobe Unsicherheit, dann Kalman', () => {
+  const m = E.analyze(makeDemoStore({ now: NOW, days: 30 }), {});
+  const early = m.days.filter((d) => d.recovery != null && d.base.hrvDays < E.RECOVERY.calibNights);
+  assert.ok(early.length >= 5);
+  for (const d of early) {
+    assert.equal(d.recMethod, 'simple');
+    assert.ok(d.base.calibrating);
+    assert.ok(d.recUnc >= 6);
+  }
+  assert.equal(m.days.at(-1).recMethod, 'kalman');
+  // Anteile erst ab 14 Tagen mit Filter
+  const kalmanDays = m.days.filter((d) => d.recMethod === 'kalman' && d.recovery != null && !d.masked).length;
+  assert.equal(E.recoveryShares(m, m.days.length - 1) == null, kalmanDays < 14);
+  const short = E.analyze(makeDemoStore({ now: NOW, days: 20 }), {});
+  assert.equal(E.recoveryShares(short, short.days.length - 1), null);
+});
+
+test('P12 Änderung unter der kleinsten bedeutsamen Änderung heißt „unverändert“', () => {
+  const mk = (vals) => ({ days: vals.map((v) => ({ recovery: v })) });
+  const flat = [60, 62, 58, 61, 59, 60, 61, 59, 60, 62];
+  const same = E.recoveryChange(mk([...flat, 62]), flat.length);
+  assert.equal(same.same, true);
+  assert.equal(same.text, 'unverändert');
+  assert.equal(same.swc, E.RECOVERY.swcMin);
+  const up = E.recoveryChange(mk([...flat, 74]), flat.length);
+  assert.equal(up.same, false);
+  assert.equal(up.text, '+12 seit gestern');
+  const down = E.recoveryChange(mk([...flat, 50]), flat.length);
+  assert.equal(down.text, '−12 seit gestern');
+  // große eigene Streuung → größere Schwelle
+  const wild = [30, 80, 35, 85, 40, 75, 30, 90, 35, 80];
+  assert.ok(E.recoveryChange(mk([...wild, 72]), wild.length).same);
+  assert.equal(E.recoveryChange(mk([null, 50]), 1), null);
+});
+
+test('P12 Treiber, Coach-Kontext und Tagesdetails nutzen echte Punkte', () => {
+  const i = demo120.days.length - 1;
+  const d = demo120.days[i];
+  const dr = E.recoveryDrivers(d);
+  for (const c of d.comps) {
+    const x = dr.find((y) => y.key === c.key);
+    assert.equal(x.impact, c.pts);
+    assert.equal(x.neutral, Math.abs(c.z) < E.RECOVERY.swc);
+  }
+  for (let k = 1; k < dr.length; k++) assert.ok(Math.abs(dr[k - 1].impact) >= Math.abs(dr[k].impact));
+  const ctx = E.coachContext(demo120, DEMO120.journal);
+  assert.match(ctx, new RegExp(`Recovery ${d.recovery} % ± ${d.recUnc}`));
+  assert.match(ctx, /gefiltertes Niveau \d+ ms/);
+  assert.match(ctx, /[+−]\d+ Punkte/);
+  const dd = E.dayDetails(demo120, d.date, DEMO120.journal);
+  assert.equal(dd.recovery.uncertainty ?? dd.uncertainty, d.recUnc);
+});
+
+test('P12 Akuter HRV-Einbruch: eigener Hinweis, wenn kein Alarm', () => {
+  const i = demo120.days.findIndex((d) => d.hrvAcute && !d.alarm && d.recovery != null);
+  assert.ok(i > 0, 'Demo enthält eine Alkohol-Nacht mit akutem Einbruch');
+  const ins = E.buildInsights(demo120, i, DEMO120.journal);
+  assert.ok(ins.some((x) => x.title === 'HRV heute deutlich unter deinem Verlauf'), JSON.stringify(ins.map((x) => x.title)));
+  assert.ok(demo120.days[i].hrvExpected > demo120.days[i].hrv);
 });

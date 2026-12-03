@@ -320,7 +320,7 @@ export function morningReport(model, i = model.days.length - 1) {
     const p = d.ill.p != null ? ` · ${Math.round(d.ill.p * 100)} %` : '';
     const match = d.ill.match ? ` Sieht aus wie vor deinem Infekt am ${Number(d.ill.match.date.slice(8, 10))}.${Number(d.ill.match.date.slice(5, 7))}.` : '';
     title = `⚠️ Morgenbericht · Infekt-Frühwarnung ${E.ILL_LEVELS[ill]}${p}`;
-    lines.unshift(`${sig ? `${sig}.` : ''}${match} ${ill >= 3 ? 'Heute Pause, viel trinken, früh schlafen.' : 'Heute nur locker – kein Gym-Volumen.'}`.trim());
+    lines.unshift(`${sig ? `${sig}.` : ''}${match} ${ill >= 3 || d.alarm ? 'Heute Pause, viel trinken, früh schlafen.' : 'Heute nur locker – kein Gym-Volumen.'}`.trim());
   } else if (d.alarm) {
     title = `⚠️ Morgenbericht · Recovery ${d.recovery} %`;
     lines.unshift('Mehrere Körperwerte auffällig – heute schonen, viel trinken, früh schlafen.');

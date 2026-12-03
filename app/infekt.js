@@ -84,6 +84,41 @@ function normLabels(ill) {
   return { pos: merged, neg, conf };
 }
 
+/** Basis-Maske: so viele Tage vor dem Beginn und nach dem Ende einer Infekt-Phase zählen nicht als „normal“. */
+export const MASK_BEFORE = 3;
+export const MASK_AFTER = 5;
+
+/** Infekt-Phasen aus den Labels als Tagesindex in ``days``: o = erster Symptomtag, end = letzter Tag. */
+export function illnessEpisodes(days, illness = {}) {
+  const n = days.length;
+  const index = Object.fromEntries(days.map((d, i) => [d.date, i]));
+  const idxOf = (date) => index[date] ?? null;
+  const last = days[n - 1]?.date;
+  return normLabels(illness)
+    .pos.map((x) => {
+      const o = idxOf(x.s);
+      // Ende nach dem letzten Tag (Infekt läuft noch): bis heute
+      const end = idxOf(x.e) ?? (o == null ? null : x.e > last ? n - 1 : Math.min(n - 1, o + 3));
+      return { ...x, o, end };
+    })
+    .filter((x) => x.o != null);
+}
+
+/**
+ * Tage, die nicht in eine Basis gehören – dieselbe Maske für Infekt-Modell und Recovery: markierte Infekte
+ * (Beginn −3 bis Ende +5) und mit ``levels`` (Stufe je Tag) zusätzlich jeder Tag ab Stufe ``minLevel`` („erhöht“).
+ * Ergebnis: Uint8Array, 1 = ausgeschlossen.
+ */
+export function baseMask(days, illness = {}, { levels = null, minLevel = 2, episodes = null } = {}) {
+  const n = days.length;
+  const out = new Uint8Array(n);
+  for (const e of episodes || illnessEpisodes(days, illness)) {
+    for (let k = Math.max(0, e.o - MASK_BEFORE); k <= Math.min(n - 1, e.end + MASK_AFTER); k++) out[k] = 1;
+  }
+  if (levels) for (let k = 0; k < n; k++) if ((levels[k] ?? 0) >= minLevel) out[k] = 1;
+  return out;
+}
+
 /**
  * Passt das Modell an deine Tage an. ``days`` = Tage aus engine.analyze (aufsteigend, lückenlos).
  * Ergebnis: { days: [Tagesergebnis je Tag], model: Zusammenfassung fürs Lernen und die App }
@@ -92,17 +127,12 @@ export function fitIllness(days, illness = {}) {
   const n = days.length;
   const L = normLabels(illness);
   const index = Object.fromEntries(days.map((d, i) => [d.date, i]));
-  const idxOf = (date) => {
-    if (index[date] != null) return index[date];
-    if (!n || date < days[0].date || date > days[n - 1].date) return null;
-    return null;
-  };
+  const idxOf = (date) => index[date] ?? null;
 
   // Infekt-Phasen (Beginn = erster Symptomtag) und Tage, die nicht in die Basis gehören
-  const episodes = L.pos.map((x) => ({ ...x, o: idxOf(x.s), end: idxOf(x.e) ?? (idxOf(x.s) != null ? Math.min(n - 1, idxOf(x.s) + 3) : null) })).filter((x) => x.o != null);
-  const excluded = new Uint8Array(n);
-  for (const e of episodes) for (let k = Math.max(0, e.o - 3); k <= Math.min(n - 1, e.end + 5); k++) excluded[k] = 1;
-  const isPre = (k) => episodes.some((e) => k >= e.o - 3 && k <= e.end);
+  const episodes = illnessEpisodes(days, illness);
+  const excluded = baseMask(days, illness, { episodes });
+  const isPre = (k) => episodes.some((e) => k >= e.o - MASK_BEFORE && k <= e.end);
 
   // 1) Rohwerte und Basis je Tag → Abweichung (orientiert: positiv = Richtung Infekt)
   const raw = FEATURES.map((f) => days.map((d) => {

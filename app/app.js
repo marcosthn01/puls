@@ -48,6 +48,7 @@ const LS = {
   ics: 'puls.ics',
   backupAt: 'puls.backupAt',
   needHint: 'puls.needHint',
+  recHint: 'puls.recHint',
 };
 
 const PUSH_KINDS = [
@@ -236,7 +237,7 @@ const INFO = {
   life: ['Lifestyle', 'Tippe ein Symbol an, wenn es passiert – Kaffee, Alkohol, spätes Essen, Sauna … Puls merkt sich die Uhrzeit und vergleicht deine Nächte danach: Recovery, HRV, Ruhepuls und Tiefschlaf mit gegen ohne. Ab 3 Nächten je Seite siehst du deinen persönlichen Effekt; bei Kaffee auch deine Uhrzeit-Grenze, bei Alkohol die Wirkung nach Menge. Alles bleibt auf deinem iPhone.'],
   training: ['Training heute', 'Puls lernt aus deinen Garmin-Aktivitäten der letzten 6 Wochen, was du trainierst (z. B. Gym im Push/Pull-Wechsel und Rad), wie lange du fährst und mit welchem Puls. Daraus und aus Recovery, HRV-Trend, Schlaf, Trainingslast und Infekt-Zeichen wird die Empfehlung: Rad mit Dauer und Puls, Gym mit Volumen und Wiederholungen in Reserve. Benenne deine Gym-Einheiten in Garmin „Push“ und „Pull“ – oder tippe es einmal hier an.'],
   illness: ['Infekt-Frühwarnung', 'Ein lernendes Modell: Jede Nacht vergleicht Puls Ruhepuls, HRV, Atemfrequenz, Hauttemperatur und Sauerstoff mit deinem eigenen Normalwert und rechnet aus, wie wahrscheinlich in den nächsten 3 Tagen ein Infekt beginnt. Startwerte kommen aus Studien (Ruhepuls und Atmung steigen oft 1–3 Tage vor den Symptomen); mit jedem Infekt, den du erlebst, lernt Puls dein persönliches Muster. Alkohol, Reisen und harte Trainingstage rechnet es heraus. Ab „erhöht“ zeigt Puls nie volle Recovery an. Eine Schätzung, keine Diagnose.'],
-  recovery: ['Recovery', 'Wie erholt dein Körper heute ist (0–100 %). Grün = bereit für harte Belastung, Gelb = moderat, Rot = Erholung. Berechnet aus HRV, Ruhepuls und Schlaf – verglichen mit deinen letzten 30 Tagen.'],
+  recovery: ['Recovery', 'Wie erholt dein Körper heute ist (0–100 %). Grün = bereit für harte Belastung, Gelb = moderat, Rot = Erholung. Berechnet aus deiner HRV (über mehrere Nächte gefiltert), deinem Ruhepuls und deinem Schlaf gegen deinen Bedarf – verglichen mit deinen letzten 30 gesunden Nächten. Das ± zeigt, wie genau der Wert heute ist. Kleine Änderungen, die im normalen Schwanken liegen, heißen „unverändert“.'],
   strain: ['Strain', 'Wie stark du Herz und Kreislauf heute belastest (0–21). Der äußere Bogen ist dein Tagesziel – passend zu deiner Recovery. Ab 14 ist ein harter Tag, ab 18 sehr hart.'],
   sleep: ['Schlaf', 'Wie viel deines Schlafbedarfs du geschafft hast. Deine Basis lernt Puls aus Nächten, in denen du ausschlafen konntest. Der Bedarf steigt nach harten Tagen und wenn dir Schlaf fehlt, ein Nickerchen senkt ihn. Der Schlafplaner sagt dir, wann du ins Bett solltest.'],
   sleepscore: ['Schlaf-Score', 'Wie gut deine Nacht war (0–100) – Puls rechnet ihn selbst aus Messwerten, es ist nicht Garmins Bewertung. Punkte gibt es für die Dauer gegen deinen Bedarf (35), Effizienz (15), wenige Unterbrechungen (15), Tief- und REM-Schlaf gegen deinen eigenen Schnitt der letzten 30 Tage (je 10), regelmäßige Schlafzeiten (10) und Timing passend zu deinem Chronotyp (5). Fehlt ein Teil, zählen die anderen mehr. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.'],
@@ -3199,11 +3200,12 @@ function viewRecovery(anim) {
       { k: 'Atmung', v: isNum(d.resp) ? de1(d.resp) : null, u: '/min' },
       { k: isNum(d.sleep?.spo2) ? 'SpO₂' : 'Schlaf', v: isNum(d.sleep?.spo2) ? Math.round(d.sleep.spo2) : isNum(d.perf) ? Math.round(d.perf) : null, u: '%' },
     ])}
-    <p class="hero-text">${d.recovery == null ? 'Für diesen Tag fehlen die Schlafdaten.' : esc(d.alarm ? 'Mehrere Werte auffällig – vielleicht ein Infekt. Heute ist Ruhe das beste Training.' : ZONE_TEXT[d.zone])} ${infoBtn('recovery')}</p>
+    <p class="hero-text">${d.recovery == null ? 'Für diesen Tag fehlen die Schlafdaten.' : esc(heroText(d))} ${infoBtn('recovery')}</p>
     ${d.recovery != null ? recoveryCompare(m, i) : ''}
     ${driversLine(d)}
+    ${d.recovery != null && !ls.get(LS.recHint, false) ? `<div class="need-hint"><span>Neu: Puls rechnet Recovery jetzt genauer – deine HRV zählt über mehrere Nächte gefiltert, Krankheitstage verfälschen deinen Normalwert nicht mehr und Schlaf zählt gegen deinen Bedarf. Deine Werte können sich deshalb etwas verschieben.</span><button class="infobtn" data-act="rec-hint" aria-label="Ausblenden">×</button></div>` : ''}
   </section>`));
-  parts.push(safe(() => factorsCard(d)));
+  parts.push(safe(() => factorsCard(m, i)));
   parts.push(safe(() => illnessCard(m, i)));
   if (i === m.days.length - 1) parts.push(safe(() => illModelCard(m)));
   parts.push(safe(() => bodyCheckCard(E.vitals(m, i))));
@@ -3242,38 +3244,68 @@ function viewRecovery(anim) {
   return parts.join('');
 }
 
+/** Satz unter dem Ring – passend zur Coach-Empfehlung (ein Alarmsystem: Infekt-Modell plus Last). */
+function heroText(d) {
+  const level = d.ill?.level ?? 0;
+  if (d.alarm) return level >= 3 ? 'Deutliche Infekt-Zeichen in der Nacht – heute ist Ruhe das beste Training.' : 'Infekt-Zeichen und hohe Last zusammen – heute ist Ruhe das beste Training.';
+  if (level >= 2) return 'Infekt-Zeichen erhöht – heute nur locker bewegen.';
+  return ZONE_TEXT[d.zone];
+}
+
 function recoveryCompare(m, i) {
   const d = m.days[i];
-  const y = m.days[i - 1]?.recovery;
+  const ch = E.recoveryChange(m, i);
   const last30 = m.days.slice(Math.max(0, i - 29), i + 1).map((x) => x.recovery).filter(isNum);
   const avg = last30.length ? Math.round(E.mean(last30)) : null;
   const rank = last30.length >= 7 ? last30.filter((v) => v < d.recovery).length / last30.length : null;
-  const bits = [y != null ? `gestern ${y} %` : '', avg != null ? `Ø 30 Tage ${avg} %` : '', rank != null ? (rank >= 0.8 ? 'einer deiner besten Tage' : rank <= 0.2 ? 'einer deiner schwächeren Tage' : '') : ''].filter(Boolean);
+  const bits = [
+    isNum(d.recUnc) ? `${d.recovery} % ± ${d.recUnc}` : '',
+    ch ? (ch.same ? `unverändert seit gestern (${m.days[i - 1].recovery} %)` : ch.text) : '',
+    avg != null ? `Ø 30 Tage ${avg} %` : '',
+    rank != null ? (rank >= 0.8 ? 'einer deiner besten Tage' : rank <= 0.2 ? 'einer deiner schwächeren Tage' : '') : '',
+  ].filter(Boolean);
   return bits.length ? `<p class="hero-sub">${bits.join(' · ')}</p>` : '';
 }
 
-function factorsCard(d) {
+function factorsCard(m, i) {
+  const d = m.days[i];
   if (!d.comps.length) return '';
+  const kalman = d.recMethod === 'kalman';
+  const sh = kalman ? E.recoveryShares(m, i) : null;
+  const share = (k) => (sh && isNum(sh.shares[k]) ? ` <span class="w">${Math.max(0, Math.round(100 * sh.shares[k]))} %</span>` : '');
+  const pts = (x) => {
+    if (!isNum(x)) return '';
+    const r = Math.round(x);
+    return ` · <span class="${r > 0 ? 'up' : r < 0 ? 'down' : 'muted'}">${r > 0 ? '+' : r < 0 ? '−' : '±'}${Math.abs(r)} ${Math.abs(r) === 1 ? 'Punkt' : 'Punkte'}</span>`;
+  };
   const rows = d.comps
     .map((c) => {
       if (c.key === 'hrv') {
-        const delta = 100 * (c.value / c.ref - 1);
-        return factor('HRV', `${Math.round(c.value)} ms`, `normal ${Math.round(c.ref)} ms · <span class="${delta >= 0 ? 'up' : 'down'}">${sign(delta)} %</span>`, c.score, 'hrv');
+        const lvl = kalman && isNum(c.level) ? c.level : c.value;
+        const delta = 100 * (lvl / c.ref - 1);
+        const cmp = kalman && isNum(c.level)
+          ? `Niveau ${Math.round(c.level)} ms · normal ${Math.round(c.ref)} ms · <span class="${delta >= 0 ? 'up' : 'down'}">${sign(delta)} %</span>${pts(c.pts)}${d.hrvAcute ? ' · <span class="down">heute deutlich unter deinem Verlauf</span>' : ''}`
+          : `normal ${Math.round(c.ref)} ms · <span class="${delta >= 0 ? 'up' : 'down'}">${sign(delta)} %</span>${pts(c.pts)}`;
+        return factor(`HRV${share('hrv')}`, `${Math.round(c.value)} ms`, cmp, c.score, 'hrv');
       }
       if (c.key === 'rhr') {
         const delta = c.value - c.ref;
-        return factor('Ruhepuls', `${Math.round(c.value)} bpm`, `normal ${de1(c.ref)} bpm · <span class="${delta <= 0 ? 'up' : 'down'}">${sign(delta, 1)}</span>`, c.score);
+        return factor(`Ruhepuls${share('rhr')}`, `${Math.round(c.value)} bpm`, `normal ${de1(c.ref)} bpm · <span class="${delta <= 0 ? 'up' : 'down'}">${sign(delta, 1)}</span>${pts(c.pts)}`, c.score);
       }
-      return factor('Schlaf', `${Math.round(d.perf)} %`, `${E.fmtDur(c.value)} von ${E.fmtDur(c.ref)} Std.`, c.score);
+      return factor(`Schlaf${share('sleep')}`, `${Math.round(d.perf)} %`, `${E.fmtDur(c.value)} von ${E.fmtDur(c.ref)} Std. Bedarf${pts(c.pts)}`, c.score);
     })
     .join('');
   const hrvLearning = d.hrv != null && !d.comps.some((c) => c.key === 'hrv')
-    ? factor('HRV', `${Math.round(d.hrv)} ms`, `lernt noch – zählt ab 5 Nächten (bisher ${d.base.hrvDays})`, null, 'hrv')
+    ? factor('HRV', `${Math.round(d.hrv)} ms`, `lernt noch – zählt ab ${E.RECOVERY.minNights} Nächten (bisher ${d.base.hrvDays})`, null, 'hrv')
     : '';
   const pens = d.penalties
-    .map((p) => (p.key === 'resp' ? factor('Atemfrequenz', `${de1(d.resp)} /Min.`, `<span class="down">${sign(p.delta, 1)} über normal · −${Math.round(p.points)} Punkte</span>`, null) : factor('Hauttemperatur', `${sign(p.delta, 1)} °C`, `<span class="down">erhöht · −${Math.round(p.points)} Punkte</span>`, null)))
+    .map((p) => (p.key === 'resp' ? factor(`Atemfrequenz${share('vitals')}`, `${de1(d.resp)} /Min.`, `<span class="down">${sign(p.delta, 1)} über normal · −${Math.round(p.points)} Punkte</span>`, null) : factor(`Hauttemperatur${share('vitals')}`, `${sign(p.delta, 1)} °C`, `<span class="down">erhöht · −${Math.round(p.points)} Punkte</span>`, null)))
     .join('');
-  return card('Woraus sie sich ergibt', `${hrvLearning}${rows}${pens}${d.base.calibrating ? `<p class="muted small" style="margin-top:8px">Lernt noch: ${d.base.hrvDays} von 14 Nächten.</p>` : ''}`);
+  const neutral = Math.round(E.recNeutral());
+  const foot = kalman
+    ? `Punkte = Abstand zu einem ganz normalen Tag (${neutral} %).${sh ? ` Die Prozente zeigen, wie viel jeder Wert in den letzten ${sh.n} Tagen ohne Infekt zu deinen Recovery-Schwankungen beigetragen hat.` : ''}${isNum(d.recUnc) ? ` Genauigkeit heute ± ${d.recUnc} Punkte.` : ''}`
+    : `${d.base.hrvDays < E.RECOVERY.calibNights ? `Lernt noch: ${d.base.hrvDays} von ${E.RECOVERY.calibNights} Nächten` : 'Für den HRV-Filter fehlen noch Nächte direkt hintereinander'} – bis dahin rechnet Puls einfacher (HRV 50 %, Ruhepuls 20 %, Schlaf 30 %, nur diese Nacht).${isNum(d.recUnc) ? ` Genauigkeit heute ± ${d.recUnc} Punkte.` : ''}`;
+  return card('Woraus sie sich ergibt', `${hrvLearning}${rows}${pens}<p class="muted small" style="margin-top:8px">${foot}</p>`);
 }
 
 function factor(name, val, cmp, score, info = '') {
@@ -4821,7 +4853,7 @@ function viewSettings() {
   </section>
 
   <section class="card"><h2>So rechnet Puls</h2>
-    <details><summary>Recovery</summary><p>HRV 50 %, Ruhepuls 20 %, Schlaf 30 % – jeweils verglichen mit deinen letzten 30 Tagen. HRV und Ruhepuls zählen ab 5 eigenen Nächten, vorher „lernt noch“ (kein Garmin-Normalbereich als Ersatz). Abzüge bei erhöhter Atemfrequenz oder Hauttemperatur. Grün ab 67 %, Gelb ab 34 %.</p></details>
+    <details><summary>Recovery</summary><p>${recoveryMethod()}</p></details>
     <details><summary>Strain</summary><p>Herz-Kreislauf-Belastung aus deinem Tagespuls (Banister-TRIMP), logarithmisch von 0 bis 21. Ruhetag 4–8, Training 10–14, sehr hart ab 17.</p></details>
     <details><summary>Training heute</summary><p>Puls schaut sich deine Garmin-Aktivitäten der letzten 6 Wochen an: was du trainierst (Gym, Rad …), wie oft, wie lange deine Fahrten sind und mit welchem Puls. Gym oder Rad hängt davon ab, was länger her ist als üblich und ob die Muskeln vom Vortag noch Ruhe brauchen (rund 48 Std.); bei Push/Pull kommt der jeweils andere Split. Die Dosis: Recovery unter 34 % locker, unter 50 % moderat, ab 80 % hart – eine Stufe weniger bei kurzer Nacht, HRV-Wochenschnitt unter normal oder stark gestiegener Last. Rad: Dauer aus deiner typischen Fahrt, passend zum Ziel-Strain, Puls aus deinen eigenen lockeren, normalen und zügigen Fahrten. Gym: −40 %, −20 %, volles Volumen oder +1 Satz, mit Wiederholungen in Reserve (HRV-gesteuertes Training, Autoregulation über RIR).</p></details>
     <details><summary>Infekt-Frühwarnung</summary><p>Ein lernendes Modell (Bayes). <b>Basis:</b> Für Ruhepuls, HRV, Atemfrequenz, Hauttemperatur und Sauerstoff rechnet Puls deinen Normalwert aus den Tagen −60 bis −3 – Median und MAD (robust gegen Ausreißer), ohne Krankheitstage, ab 10 Nächten. Jede Nacht zählt die Abweichung davon, zwei Nächte geglättet. <b>Störfaktoren:</b> Alkohol, unterwegs schlafen und harte Trainingstage verschieben die Werte auch ohne Infekt – wie stark bei dir, misst Puls an deinen Tagen und zieht es ab. <b>Gelernte Verschiebungen:</b> Startwerte aus Studien (wie weit ein Signal vor einem Infekt abweicht) zählen wie 2 Infekte; jeder echte Infekt rückt sie zu deinem Muster. Daraus, aus der Grundrate (Studien: 2,5 Infekte im Jahr, plus deine eigene Häufigkeit) und Risikofaktoren (wenig Schlaf, Lastspitze) entsteht die Wahrscheinlichkeit, dass in den nächsten 3 Tagen ein Infekt beginnt. „Angeschlagen“ oder „krank“ im Morgen-Check zählt stark (Chance × 6). <b>Persönliche Schwelle:</b> Standard 15 %; ab 2 Infekten stellt der Rückblick sie so ein, dass möglichst viele Infekte vorher erkannt werden und Fehlalarme selten sind. Ab der halben Schwelle „beobachten“, ab der Schwelle „erhöht“ (Recovery höchstens 55 %, nur lockeres Training), ab dem 2,5-Fachen (mind. 40 %) „hoch“ (Recovery höchstens 33 %, Pause).</p></details>
@@ -4844,6 +4876,19 @@ function viewSettings() {
     <button class="btn danger" data-act="logout">Abmelden</button>
     <p class="muted small" style="margin-top:10px">Puls ${VERSION}${cardErrors.n ? ` · ${cardErrors.n === 1 ? 'eine Karte' : `${cardErrors.n} Karten`} wegen eines Fehlers ausgeblendet – <button class="linkbtn inline" data-act="diag">Diagnose senden</button>` : ''}</p>
   </section>`;
+}
+
+/** „So rechnet Puls“ – Recovery, direkt aus den Konstanten der Engine. */
+function recoveryMethod() {
+  const R = E.RECOVERY;
+  const n = (v) => String(v).replace('.', ',');
+  const pct = (v) => Math.round(v * 100);
+  return `<b>Normalwerte:</b> Für HRV, Ruhepuls, Atemfrequenz und Hauttemperatur nimmt Puls Median und Streuung (1,4826 × MAD, robust gegen Ausreißer) deiner letzten ${R.baseNights} gültigen Nächte, höchstens ${R.baseSpan} Tage zurück. Krankheitsphasen zählen nicht mit: ${Inf.MASK_BEFORE} Tage vor bis ${Inf.MASK_AFTER} Tage nach einem markierten Infekt und Tage, an denen die Infekt-Frühwarnung mindestens „erhöht“ zeigt – dieselbe Maske wie im Infekt-Modell. So hebt ein Infekt deine Recovery danach nicht künstlich an. `
+    + `<b>HRV-Filter:</b> Eine einzelne Nacht schwankt stark. Ein Kalman-Filter schätzt dein HRV-Niveau (ln RMSSD) aus allen Nächten. Wie viel eine Nacht zählt, lernt er aus deinen Schwankungen von Tag zu Tag: Messrauschen r = (1,4826 × MAD der Tagesdifferenzen)² ÷ 2, Niveau-Rauschen q = ${n(R.q)} × r. Liegt eine Nacht – oder zwei Nächte zusammen, jede für sich deutlich darunter – mehr als ${n(R.innov)} Standardabweichungen unter dem erwarteten Niveau, zeigt Puls einen akuten Einbruch (z. B. nach Alkohol), und das Niveau folgt deutlich schneller – der Filter glättet echte Einbrüche nicht weg. `
+    + `<b>Zusammensetzung:</b> Drei z-Werte (Abstand zum Normalwert in eigenen Streuungen): HRV-Niveau, Ruhepuls (niedriger ist besser) und Schlaf gegen deinen Bedarf ((Schlaf − Bedarf) ÷ deine Streuung davon, ${R.sleepSd[0]}–${R.sleepSd[1]} Min.). S = ${n(R.w.hrv.toFixed(2))} × z HRV + ${n(R.w.rhr.toFixed(2))} × z Ruhepuls + ${n(R.w.sleep.toFixed(2))} × z Schlaf – korrigiert um die Korrelation der z-Werte (letzte ${R.corrDays} Tage, zur Einheitsmatrix geschrumpft mit λ = ${n(R.lambda)}), damit zwei Werte, die dasselbe sagen, nicht doppelt zählen. Atemfrequenz und Hauttemperatur ziehen ab, wenn sie mehr als ${n(R.pen.resp.from)} Streuungen über normal liegen. Recovery = 100 × Φ(S + ${n(R.offset)}): Ein ganz normaler Tag ergibt ${Math.round(E.recNeutral())} %, im Schnitt landen echte Tage bei 55–60 %. Die Punkte in „Woraus sie sich ergibt“ zeigen den Abstand zu diesem normalen Tag, die Prozente den echten Anteil an deinen Schwankungen. `
+    + `<b>Genauigkeit:</b> Das ± kommt aus Messfehler (HRV-Filter, ±${R.noise.sleep} Min. Schlaf am Handgelenk) und der Zahl deiner Nächte. Änderungen unter der kleinsten bedeutsamen Änderung (${pct(R.swc)} % deiner eigenen Streuung, mindestens ${R.swcMin} Punkte) heißen „unverändert“. `
+    + `<b>Wenig Daten:</b> In den ersten ${R.calibNights} Nächten rechnet Puls wie bisher (HRV ${pct(R.oldWeights.hrv)} %, Ruhepuls ${pct(R.oldWeights.rhr)} %, Schlaf ${pct(R.oldWeights.sleep)} %, nur die einzelne Nacht). HRV und Ruhepuls zählen ab ${R.minNights} eigenen Nächten, vorher „lernt noch“ (kein Garmin-Normalbereich als Ersatz). `
+    + `<b>Warnsignale:</b> Es gibt nur ein Alarmsystem – die Infekt-Frühwarnung plus deine Trainingslast. Ab „erhöht“ höchstens ${R.cap.ill} % und nur locker, ab „hoch“ (oder „erhöht“ zusammen mit einer Lastspitze: 7 zu 28 Tage über ${n(R.loadSpike)}) höchstens ${R.cap.alarm} % und Pause. Grün ab ${E.ZONE_LIMITS.green} %, Gelb ab ${E.ZONE_LIMITS.yellow} %.`;
 }
 
 function saveSetting(el) {
@@ -5075,6 +5120,10 @@ app.addEventListener('click', async (e) => {
       break;
     case 'need-hint':
       ls.set(LS.needHint, true);
+      render();
+      break;
+    case 'rec-hint':
+      ls.set(LS.recHint, true);
       render();
       break;
     case 'setup-hide':
