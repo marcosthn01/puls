@@ -984,3 +984,50 @@ test('P18: Abendbericht nennt den wichtigsten Rückblick-Satz (Rekord vor Jubil�
     else assert.ok(!lines.some((l) => /Rekord|Jubiläum|bei gleicher Leistung/i.test(l)));
   }
 });
+
+// --- P19: Anstrengung aus dem Zustandsblock für den Abendbericht ---
+
+test('P19: Anstrengung kommt verschlüsselt mit dem Zustand, steht im Abendbericht und zählt für die Last', async () => {
+  const { mergeRpe, withRpe } = await import('../sync/notify.mjs');
+  const data = { ...structuredClone(store), settings: {} };
+  const dates = Object.keys(data.days).sort();
+  const last = dates.at(-1);
+  data.days[last].acts = [{ id: 'p19', type: 'strength_training', name: 'Pull', start: '17:00', dur: 3600, avgHr: 92, maxHr: 120, sets: 18, reps: 160 }];
+  const gymOld = dates.slice(-20).flatMap((d) => (data.days[d].acts || []).filter((a) => a.type === 'strength_training').map((a) => String(a.id)))[0];
+  // Zusammenführen: neue Angaben ergänzen, unbekannte Einheiten und Unsinn fallen weg
+  const merged = mergeRpe({ [gymOld]: 6, weg: 5 }, { p19: 8, kaputt: 12 }, data);
+  assert.deepEqual(merged, { [gymOld]: 6, p19: 8 });
+  assert.deepEqual(mergeRpe(null, { a: 3 }), { a: 3 });
+  // Abendbericht: „Anstrengung 8/10“ hinter der Einheit; die Last liegt über dem Puls-TRIMP
+  const server = modelFrom(withRpe(data, { rpe: merged }), settingsFor(data, {}));
+  const i = server.days.length - 1;
+  const a = server.days[i].acts[0];
+  assert.equal(a.rpe, 8);
+  assert.ok(a.trainLoad > a.trimp);
+  assert.match(eveningReport(server, i, { ...at(20), date: server.days[i].date }).body.split('\n')[0], /^Training: Krafttraining 60 Min\..* · Anstrengung 8\/10$/);
+  const plain = modelFrom(data, settingsFor(data, {}));
+  assert.doesNotMatch(eveningReport(plain, i, { ...at(20), date: plain.days[i].date }).body, /Anstrengung/);
+  assert.equal(withRpe(data, {}), data);
+
+  // Ganzer Lauf: Block mit Anstrengung → im (verschlüsselten) Push-Zustand, nichts davon im Log
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'puls-p19-'));
+  try {
+    await writeData(dir, data);
+    const inputs = { illness: await block({ set: { settings: SETTINGS, prefs: {} }, rpe: { p19: 8, x: 'acht' } }, { set: 'aaaa1111bbbb2222' }) };
+    const r = await notifyIn(dir, 'send', { inputs });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /Anstrengung|rpe|p19|\b8\b/i);
+    const st = await unseal(readJson(cacheFile(dir, 'push.enc.json')), PASS);
+    assert.deepEqual(st.rpe, { p19: 8 });
+    assert.ok(!fs.readFileSync(cacheFile(dir, 'push.enc.json'), 'utf8').includes('p19'), 'verschlüsselt');
+    // nächster Lauf ohne Angabe im Block: bleibt
+    const r2 = await notifyIn(dir, 'send', { inputs: { illness: await block({ set: { settings: SETTINGS, prefs: {} } }, { set: 'aaaa1111bbbb2222' }) } });
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.deepEqual((await unseal(readJson(cacheFile(dir, 'push.enc.json')), PASS)).rpe, { p19: 8 });
+    // die Daten selbst bekommen keine Anstrengung (Tagebuch bleibt auf dem Gerät; nur die verschlüsselte Push-Sicherung)
+    const saved = await readData(dir);
+    assert.equal(saved.rpe, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

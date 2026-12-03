@@ -2140,3 +2140,31 @@ h3 + .cardsub, h4 + .cardsub { margin-top: 2px; }
   .fd-drink { grid-template-columns: 1fr 1fr; }
   .fd-drink .fd-wb { width: 100%; }
 }
+
+/* ---------- Anstrengung nach der Einheit, Morgen-Skalen, Gefühl vs. Recovery (P19) */
+.rpeq .rpe-t { margin: 0 0 2px; font-size: var(--t-lg); text-transform: none; letter-spacing: 0; color: var(--text); }
+.rpe-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 12px 0 6px; }
+.rpe-b, .feel-b { min-height: 44px; padding: 0; border: 1.5px solid var(--line); border-radius: 12px; background: var(--card2); color: var(--text); font-size: var(--t-base); font-weight: 650; font-variant-numeric: tabular-nums; cursor: pointer; }
+.rpe-b.sugg { border-color: var(--strain); box-shadow: inset 0 0 0 1px var(--strain); }
+.rpe-b:active, .feel-b:active { transform: scale(0.96); }
+.feel-b.on { background: rgba(154, 134, 255, 0.24); border-color: var(--sleep); color: #fff; font-weight: 750; }
+.rpe-ends { display: flex; justify-content: space-between; gap: 8px; font-size: var(--t-xs); color: var(--muted); }
+.rpe-skip { display: block; margin: 4px 0 -4px auto; font-size: var(--t-sm); color: var(--muted); }
+@media (min-width: 520px) { .rpe-row { grid-template-columns: repeat(10, 1fr); } }
+.feel { margin: 4px 0 16px; padding: 12px; border-radius: 14px; background: var(--card); }
+.feel-h { margin: 0 0 4px; font-weight: 650; }
+.feel-row + .feel-row { margin-top: 10px; }
+.feel-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.feel-top small { color: var(--muted); font-size: var(--t-xs); text-align: right; }
+.feel-dots { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.feel-where { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.feel-r { min-height: 36px; padding: 6px 12px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--card2); color: var(--text); font-size: var(--t-sm); cursor: pointer; }
+.feel-r.on { background: rgba(154, 134, 255, 0.24); border-color: var(--sleep); color: #fff; font-weight: 650; }
+.fvr { display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 4px; }
+.fvr-c { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; background: color-mix(in srgb, var(--z) 22%, transparent); border: 1.5px solid transparent; color: var(--text); font-size: var(--t-xs); font-weight: 700; font-variant-numeric: tabular-nums; }
+.fvr-c.ok { border-color: var(--z); }
+[data-theme="hud"] :is(.rpe-b, .feel-b, .feel-r) { border-radius: 2px; border: 1px solid var(--hud-c); background: rgba(95, 240, 255, 0.045); font-family: var(--mono); }
+[data-theme="hud"] .rpe-b.sugg { border-color: var(--hud); box-shadow: inset 0 0 0 1px rgba(95, 240, 255, 0.5); }
+[data-theme="hud"] :is(.feel-b, .feel-r).on { background: rgba(95, 240, 255, 0.16); border-color: var(--hud); color: var(--hud); }
+[data-theme="hud"] .feel { border-radius: 2px; border: 1px solid var(--hud-c); background: rgba(5, 16, 23, 0.6); }
+[data-theme="hud"] .fvr-c { border-radius: 2px; }

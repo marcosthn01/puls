@@ -155,3 +155,50 @@ test('Ältere Einträge: Kaffee um 00:40 ohne Ja-Feld zählt in der Auswertung a
   assert.equal(caf.nn, 10);
   assert.ok(caf.diff < 0);
 });
+
+test('P19 Anstrengung je Einheit: speichern, überspringen (0), nur gültige Werte zählen', () => {
+  let e = L.setRpe(undefined, 4711, 8);
+  e = L.setRpe(e, 'x9', 0);
+  e = L.setRpe(e, 'bad', 11);
+  assert.deepEqual(e._rpe, { 4711: 8, x9: 0 });
+  const j = { '2026-11-01': e, '2026-11-02': { _rpe: { a: 3, b: 'sieben', c: 5.5 } }, '2026-11-03': { _done: true } };
+  assert.deepEqual(L.rpeMap(j), { 4711: 8, a: 3 }); // übersprungen und Unsinn fehlen
+  assert.ok(L.rpeAnswered(j, '2026-11-01', 'x9'), 'übersprungen gilt als beantwortet');
+  assert.ok(!L.rpeAnswered(j, '2026-11-03', 4711));
+  // Uhrzeiten, Anstrengung und Morgen-Skalen bleiben beim Speichern des Morgen-Checks
+  assert.deepEqual(L.keptOf({ _t: { kaffee: ['08:00'] }, _rpe: { 1: 6 }, _feel: { energy: 3 }, alkohol: true, _done: true }), { _t: { kaffee: ['08:00'] }, _rpe: { 1: 6 }, _feel: { energy: 3 } });
+});
+
+test('P19 Morgen-Skalen: 1–5 je Reihe, Region nur bei Muskelkater, ohne Region gilt er überall', () => {
+  let e = L.setFeel({ _done: true }, { energy: 2, sore: 4, where: ['chest', 'nase'] }, '07:10');
+  assert.deepEqual(e._feel, { energy: 2, sore: 4, where: ['chest'], at: '07:10' });
+  assert.equal(e._done, true);
+  const f = L.feelOf({ d: e }, 'd');
+  assert.equal(L.soreAt(f, 'chest'), 4);
+  assert.equal(L.soreAt(f, 'legs'), 1);
+  assert.equal(L.soreAt({ sore: 4, where: [] }, 'legs'), 4);
+  // ungültig bleibt weg, null löscht, ohne Muskelkater keine Region
+  e = L.setFeel(e, { mood: 9, sore: null });
+  assert.deepEqual(L.feelOf({ d: e }, 'd'), { energy: 2, sore: null, mood: null, where: [] });
+  assert.equal(L.feelOf({ d: { _feel: { energy: 0 } } }, 'd'), null);
+  assert.equal(L.feelOf({}, 'd'), null);
+});
+
+test('P19 Gefühl vs. Recovery: Energie 1–2 ↔ rot, 3 ↔ gelb, 4–5 ↔ grün, Übereinstimmung in 30 Tagen', () => {
+  const zone = (r) => (r >= 67 ? 'green' : r >= 34 ? 'yellow' : 'red');
+  const recs = [80, 75, 50, 20, 90, 40, 70, 25];
+  const m = makeModel(40, (i) => (i >= 32 ? { recovery: recs[i - 32], zone: zone(recs[i - 32]) } : { zone: 'green' }));
+  const energy = [5, 2, 3, 1, 4, 5, 4, 3]; // passt: 0, 2, 3, 4, 6 · daneben: 1 (grün, aber leer: 2 Stufen), 5 (gelb/voll), 7 (rot/mittel)
+  const j = Object.fromEntries(energy.map((v, k) => [m.days[32 + k].date, { _feel: { energy: v } }]));
+  j[m.days[2].date] = { _feel: { energy: 1 } }; // außerhalb der 30 Tage
+  const r = L.feelVsRecovery(m, j, 39, 30);
+  assert.equal(r.n, 8);
+  assert.equal(r.agree, 5);
+  assert.equal(r.rate, 5 / 8);
+  assert.equal(r.near, 7 / 8); // höchstens eine Stufe daneben
+  assert.ok(Math.abs(r.lean - (-2 + 1 + 1) / 8) < 1e-12);
+  // nur „leer“ an grünen Tagen: du fühlst dich schlechter, als die Recovery zeigt
+  const low = Object.fromEntries(m.days.slice(32, 40).filter((d) => d.zone === 'green').map((d) => [d.date, { _feel: { energy: 2 } }]));
+  assert.ok(L.feelVsRecovery(m, low, 39).lean < -0.4);
+  assert.equal(L.feelVsRecovery(m, {}, 39), null);
+});

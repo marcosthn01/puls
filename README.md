@@ -125,7 +125,13 @@ und so auswertet wie Whoop:
   - Jede Nachricht hat ein Zeitfenster: Lässt GitHub einen geplanten Lauf aus, holt der nächste Lauf im
     Fenster sie nach (frisch gerechnet, nie veraltet). Ist mehreres auf einmal fällig, kommt **eine**
     Nachricht. Hast du Puls gerade offen, wird nur still abgehakt; Code-Änderungen schicken nichts.
-- **Morgen-Check** (wie das Whoop-Journal) mit gemessenem Effekt, z. B. „Alkohol: −14 % Recovery“.
+- **Morgen-Check** (wie das Whoop-Journal) mit gemessenem Effekt, z. B. „Alkohol: −14 % Recovery“. Oben
+  freiwillig drei Ein-Tipp-Reihen 1–5: Energie, Muskelkater (Brust/Schulter, Rücken, Beine) und Stimmung –
+  sie steuern „Training heute“ (z. B. Muskelkater Brust ab 4 → Pull statt Push) und die Karte
+  **Gefühl vs. Recovery** (30 Tage, wie oft beides übereinstimmt).
+- **Anstrengung nach jeder Einheit** („Wie hart war Pull? 1–10“, bis 36 Std. danach): Beim Gym zählt
+  das Größere aus Puls-TRIMP und Anstrengung × Minuten (geeicht an deinen Radfahrten) – der Puls
+  unterschätzt Krafttraining. Ohne Angabe schätzt Puls sie aus Sätzen und Wiederholungen.
 - **Körperwerte** (HRV, Ruhepuls, Atmung, SpO₂, Hauttemperatur): je Wert die letzten 7 Nächte in deinem
   eigenen Normalbereich; bei Ausreißern nennt Puls, was am Vortag dazu passt (Alkohol, Sauna, spätes Essen,
   Reisen, harter Trainingstag). **Stress** (Uhr-Messung aus der HRV) im Tagesverlauf, **Puls-Alter** (wie
@@ -315,7 +321,9 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
   - GitHub schickt dir eine E-Mail, wenn ein Sync fehlschlägt.
   - Die App zeigt dann oben einen Hinweis und weiter den letzten Stand.
 - **Was nur auf dem iPhone liegt:** Morgen-Check und Lifestyle, Profil, Ziele, Einstellungen,
-  Infekt-Angaben, eigene Fragen und das Essen mit Fotos. Puls bittet das iPhone, diesen Speicher nicht
+  Infekt-Angaben, eigene Fragen und das Essen mit Fotos. Ausnahme: deine Anstrengung je Einheit reist
+  verschlüsselt mit jedem Abruf mit, damit der Abendbericht sie nennen kann (nur im verschlüsselten
+  Push-Zustand gespeichert). Puls bittet das iPhone, diesen Speicher nicht
   von selbst zu räumen (Einstellungen: „Speicher … · dauerhaft ja/nein“). Unter Einstellungen →
   **Komplett-Backup** sicherst du alles in eine Datei, verschlüsselt mit deinem Daten-Passwort (z. B. in
   „Dateien“ oder iCloud Drive). Puls lädt sie nirgends hoch. „Einspielen“ führt zusammen: Was schon auf

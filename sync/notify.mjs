@@ -374,7 +374,7 @@ export function eveningReport(model, i = model.days.length - 1, now = null) {
       `Training: ${acts
         .map((a) => {
           const meta = Sp.sportMeta(a)[0];
-          return `${Sp.sportLabel(a)} ${Math.round(a.dur / 60)} Min.${meta ? ` · ${meta}` : ''}${a.avgHr ? ` · Ø ${a.avgHr} bpm` : ''}`;
+          return `${Sp.sportLabel(a)} ${Math.round(a.dur / 60)} Min.${meta ? ` · ${meta}` : ''}${a.avgHr ? ` · Ø ${a.avgHr} bpm` : ''}${E.isNum(a.rpe) ? ` · Anstrengung ${a.rpe}/10` : ''}`;
         })
         .join('; ')}`,
     );
@@ -396,6 +396,7 @@ export function eveningReport(model, i = model.days.length - 1, now = null) {
   if (E.isNum(st.steps)) lines.push(`${n0(st.steps)} von ${n0(goal)} Schritten${st.steps >= goal ? ' ✓' : ''}${E.isNum(st.stress) ? ` · Stress Ø ${round(st.stress)}` : ''}`);
   const ill = d.ill?.level ?? 0;
   if (ill >= 1) lines.push(`Infekt-Risiko ${E.ILL_LEVELS[ill]} – heute besonders früh schlafen, kein Alkohol.`);
+  else if (d.rpeDrift) lines.push('Dein Training fühlt sich zuletzt härter an, als dein Puls zeigt – heute früh schlafen hilft.');
   const plan = E.bedtimePlan(model, i);
   const bt = E.bedtimeText(plan, now);
   lines.push(bt.key === 'plan' ? `Heute Nacht: ins Bett um ${E.fmtClock(plan.bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf.` : bt.line);
@@ -659,6 +660,23 @@ export function prefsFor(data, state) {
   return p && typeof p === 'object' && !Array.isArray(p) ? cleanPrefs(p) : state?.prefs;
 }
 
+/**
+ * Anstrengung je Einheit aus dem App-Zustand übernehmen: neue Angaben ergänzen die alten (mehrere Geräte),
+ * behalten werden nur Einheiten, die es in den Daten noch gibt. Bleibt verschlüsselt im Push-Zustand.
+ */
+export function mergeRpe(prev, incoming, data = null) {
+  const out = { ...E.cleanRpe(prev), ...E.cleanRpe(incoming) };
+  const days = data?.days && typeof data.days === 'object' ? Object.values(data.days) : null;
+  if (!days) return out;
+  const ids = new Set(days.flatMap((d) => (Array.isArray(d?.acts) ? d.acts : []).map((a) => String(a?.id))));
+  return Object.fromEntries(Object.entries(out).filter(([id]) => ids.has(id)));
+}
+/** Daten fürs Modell – mit deinen Anstrengungen (zählen für die Gym-Last wie in der App). */
+export function withRpe(data, state) {
+  const rpe = E.cleanRpe(state?.rpe);
+  return data && Object.keys(rpe).length ? { ...data, rpe } : data;
+}
+
 /** Auswertung wie in der App – mit denselben Einstellungen. */
 export function modelFrom(data, settings) {
   if (!data) return null;
@@ -796,7 +814,7 @@ async function plan(cacheDir, pass) {
   const { state } = pass ? await loadState(cacheDir, pass, store) : { state: null };
   let model = null;
   try {
-    model = modelFrom(store?.data, settingsFor(store?.data, state));
+    model = modelFrom(withRpe(store?.data, state), settingsFor(store?.data, state));
   } catch {
     model = null;
   }
@@ -872,6 +890,7 @@ async function send(cacheDir, pass) {
     if (app.set.settings && typeof app.set.settings === 'object') state.settings = app.set.settings;
     state.prefs = cleanPrefs(app.set.prefs);
   }
+  if (app?.rpe && typeof app.rpe === 'object' && !Array.isArray(app.rpe)) state.rpe = mergeRpe(state.rpe, app.rpe, store?.data);
   if (app?.sub) {
     if (validSubscription(app.sub)) await subscribe(app.sub, app.h?.sub);
     else log('Benachrichtigungen: übergebenes Abo ist ungültig.');
@@ -897,7 +916,7 @@ async function send(cacheDir, pass) {
   }
 
   try {
-    const model = modelFrom(store?.data, settingsFor(store?.data, state));
+    const model = modelFrom(withRpe(store?.data, state), settingsFor(store?.data, state));
     const prefs = prefsFor(store?.data, state);
     const now = localNow();
     const last = model && !model.empty ? model.days[model.days.length - 1] : null;

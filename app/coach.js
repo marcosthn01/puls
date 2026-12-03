@@ -265,10 +265,10 @@ export function runTool(name, input, app) {
     case 'save_morning_check': {
       const ids = new Set(E.JOURNAL_QUESTIONS.map((q) => q.id));
       if (!isDate(input.date) || !Array.isArray(input.items) || !input.items.every((x) => ids.has(x))) return { error: 'Ungültige Eingabe' };
-      // Mit dem Tageseintrag zusammenführen: Uhrzeiten (_t) und eigene Fragen (c_…) bleiben
+      // Mit dem Tageseintrag zusammenführen: Uhrzeiten (_t), Anstrengung (_rpe), Morgen-Skalen (_feel) und eigene Fragen (c_…) bleiben
       const prev = app.journal()?.[input.date] || {};
       const answers = { _done: true };
-      for (const [k, v] of Object.entries(prev)) if (k === '_t' || k.startsWith('c_')) answers[k] = v;
+      for (const [k, v] of Object.entries(prev)) if (k === '_t' || k === '_rpe' || k === '_feel' || k.startsWith('c_')) answers[k] = v;
       for (const id of input.items) answers[id] = true;
       app.saveJournal(input.date, answers);
       return { saved: true, date: input.date, items: input.items };

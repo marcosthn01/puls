@@ -11,10 +11,15 @@
 // - Trainingslast akut zu chronisch (EWMA, entkoppelt): über 1,3 steigt sie schnell – vorsichtig gelesen, das
 //   Verhältnis sagt Verletzungen nicht sicher voraus (Gabbett 2016, Williams 2017, Impellizzeri 2020).
 // - Infekt-Zeichen: kein intensives Training; „Neck-Check“ – Symptome unterhalb des Halses = Pause.
-// - Dieselbe Muskelgruppe braucht rund 48 Stunden (Schoenfeld 2016).
+// - Dieselbe Muskelgruppe braucht rund 48 Stunden, nach sehr harten Einheiten eher 72 (Schoenfeld 2016,
+//   McLester 2003). Hart heißt: Anstrengung ab 8 von 10 (Session-RPE, Foster 2001; Day 2004) oder deutlich mehr
+//   Last als dein gewohntes Gym.
+// - Muskelkater und Energie am Morgen: Wer sich trotz grüner Recovery leer fühlt, trainiert mit weniger Volumen;
+//   starker Muskelkater in einer Region → der andere Split (Hooper 1995, Saw 2016: Gefühl ergänzt die Messung).
 
 import { activityKind, activityTitle, shortLabel, sportLabel } from './sport.js';
-import { LOAD, clamp, fmtDur, hrZones, illnessRisk, isNum, median, strainFromTrimp, trimpFromStrain, trimpWeight } from './engine.js';
+import { LOAD, RPE, SORE_LABELS, clamp, fmtDur, hrZones, illnessRisk, isNum, median, strainFromTrimp, trimpFromStrain, trimpWeight } from './engine.js';
+import { feelOf, soreAt } from './lifestyle.js';
 
 export const KINDS = { gym: 'Gym', bike: 'Rad', run: 'Laufen', other: 'Sonstiges' };
 export const SPLITS = { push: 'Push', pull: 'Pull', legs: 'Beine', upper: 'Oberkörper', lower: 'Unterkörper', full: 'Ganzkörper' };
@@ -158,13 +163,76 @@ export function trainingProfile(model, i = model.days.length - 1, { labels = {},
   return { gym, bike, run: per('run'), main, streak, today, sessions: past.length, zones: hrZones(model.days[i].rhrRef, S.maxHr) };
 }
 
+/** Reihenfolge der Splits (Push → Pull, mit Beinen Push → Pull → Beine, oder Ober-/Unterkörper). */
+const splitOrder = (gym) => (gym?.splits?.includes('legs') ? ['push', 'pull', 'legs'] : gym?.splits?.includes('upper') ? ['upper', 'lower'] : ['push', 'pull']);
+
 /** Nächster Split im Wechsel (Push → Pull → Push … oder mit Beinen: Push → Pull → Beine). */
 export function nextSplit(gym) {
   if (!gym) return null;
-  const order = gym.splits?.includes('legs') ? ['push', 'pull', 'legs'] : gym.splits?.includes('upper') ? ['upper', 'lower'] : ['push', 'pull'];
+  const order = splitOrder(gym);
   const last = gym.lastSplit;
   if (!last || !order.includes(last)) return null;
   return order[(order.indexOf(last) + 1) % order.length];
+}
+
+/**
+ * Welcher Split heute? Der fällige im Wechsel – außer seine Muskeln haben starken Muskelkater (ab 4 von 5) oder die
+ * letzte Einheit braucht noch Erholung (48–72 Std.). Dann der nächste im Wechsel, der frei ist. Ergebnis:
+ * { split, why } (why nur bei einem Wechsel), { none: true, why } (alle brauchen noch Zeit) oder null (ohne Split).
+ */
+export function pickSplit(gym, rec = {}, feel = null) {
+  const first = nextSplit(gym);
+  if (!first) return null;
+  const order = splitOrder(gym);
+  const at = order.indexOf(first);
+  const cands = [...order.slice(at), ...order.slice(0, at)];
+  const block = (sp) => {
+    const regions = SPLIT_REGIONS[sp] || [];
+    const region = regions.find((r) => (soreAt(feel, r) ?? 0) >= 4);
+    if (region) return { sore: soreAt(feel, region), region };
+    const r = rec[sp];
+    return r && !r.ready ? { rec: r } : null;
+  };
+  const why0 = block(first);
+  if (!why0) return { split: first, why: null };
+  const free = cands.slice(1).find((sp) => !block(sp));
+  // ohne gewählte Region gilt der Muskelkater überall – dann keine Region im Text
+  const reason = why0.region
+    ? `Muskelkater${feel?.where?.length ? ` ${SORE_LABELS[why0.region]}` : ''} (${why0.sore} von 5)`
+    : `${SPLITS[first]} ${why0.rec.days === 1 ? 'gestern' : `vor ${why0.rec.days} Tagen`}${why0.rec.hard ? ` war hart${why0.rec.rpe ? ` (Anstrengung ${why0.rec.rpe}/10)` : ''}` : ''} – die Muskeln brauchen rund ${why0.rec.need} Stunden`;
+  if (free) return { split: free, why: `${reason} – heute ${SPLITS[free]} statt ${SPLITS[first]}.` };
+  const others = cands.slice(1);
+  if (why0.region && others.every((sp) => block(sp)?.region)) return { none: true, split: first, why: `${reason} – heute schont ihn kein Split.` };
+  return { none: true, split: first, why: `${reason}, und ${others.map((x) => SPLITS[x]).join('/')} braucht auch noch Zeit.` };
+}
+
+/** Muskel-Regionen je Split (für Muskelkater). */
+export const SPLIT_REGIONS = { push: ['chest'], pull: ['back'], legs: ['legs'], upper: ['chest', 'back'], lower: ['legs'], full: ['chest', 'back', 'legs'] };
+
+/**
+ * Erholung je Split: letzte Einheit jedes Splits in den letzten 3 Tagen vor Tag i und wie lange sie braucht – 48 Std.,
+ * nach einer harten Einheit 72 Std. (Anstrengung ab 8 bzw. Last ≥ 1,3 × dein übliches Gym). Ohne Uhrzeit des Trainings
+ * heute rechnet Puls in ganzen Tagen. Ergebnis: { push: { days, need, ready, rpe, hard, date }, … }
+ */
+export function splitRecovery(model, i = model.days.length - 1, labels = {}) {
+  const map = effectiveLabels(model, labels).map;
+  const loads = [];
+  for (let k = Math.max(0, i - 42); k < i; k++) for (const a of model.days[k].acts || []) if (activityKind(a) === 'gym' && (a.dur || 0) >= 600 && isNum(a.trainLoad)) loads.push(a.trainLoad);
+  const typical = loads.length >= 3 ? median(loads) : null;
+  const out = {};
+  for (let k = i - 1; k >= Math.max(0, i - 3); k--) {
+    for (const a of model.days[k].acts || []) {
+      if (activityKind(a) !== 'gym' || (a.dur || 0) < 600) continue;
+      const sp = splitOf(a, map);
+      if (!sp || out[sp]) continue;
+      const rpe = isNum(a.rpe) ? a.rpe : null;
+      const hard = (rpe ?? a.rpeEst ?? 0) >= RPE.hard || (typical != null && isNum(a.trainLoad) && a.trainLoad >= 1.3 * typical);
+      const need = hard ? 72 : 48;
+      const days = i - k;
+      out[sp] = { days, need, ready: days * 24 >= need, rpe, hard, date: model.days[k].date };
+    }
+  }
+  return out;
 }
 
 const LEVELS = ['locker', 'moderat', 'normal', 'hart'];
@@ -258,6 +326,12 @@ export function trainingPlan(model, i = model.days.length - 1, { labels = {}, fe
     lv = 2;
     reasons.push('Deine HRV schwankt gerade deutlich mehr als sonst – heute kein Maximaltraining.');
   }
+  // Gefühl am Morgen (Morgen-Check): trotz grüner Recovery leer → 20 % weniger Volumen
+  const am = feelOf(journal, d.date);
+  if (am?.energy != null && am.energy <= 2 && d.zone === 'green' && lv > 1) {
+    lv = 1;
+    reasons.push(`Du fühlst dich heute leer (Energie ${am.energy} von 5) – trotz grüner Recovery 20 % weniger Volumen.`);
+  }
   if (ill.level === 2 && lv > 0) {
     lv = 0;
     reasons.push('Infekt-Frühzeichen – nur locker, kein Gym-Volumen.');
@@ -281,7 +355,19 @@ export function trainingPlan(model, i = model.days.length - 1, { labels = {}, fe
   else kind = due(gym) >= due(bike) ? 'gym' : 'bike';
   if (kind === 'gym' && yesterdayGym && lv < 2 && bike) kind = 'bike';
 
-  let split = kind === 'gym' ? nextSplit(gym) : null;
+  // Erholung je Split (48–72 Std.) und Muskelkater: ist der fällige Split noch nicht so weit, der nächste im Wechsel
+  const pick = gym ? pickSplit(gym, splitRecovery(model, i, labels), am) : null;
+  if (pick?.why && kind === 'gym') {
+    if (pick.none && bike) kind = 'bike';
+    else if (pick.none && lv > 1) lv = 1;
+    reasons.unshift(pick.none ? `${pick.why} ${kind === 'bike' ? 'Heute lieber aufs Rad.' : 'Heute nur leicht.'}` : pick.why);
+  }
+  if (kind === 'gym' && !pick && am && Math.max(...['chest', 'back', 'legs'].map((r) => soreAt(am, r) ?? 0)) >= 4 && lv > 1) {
+    lv = 1;
+    reasons.unshift('Starker Muskelkater – heute weniger Volumen und nicht bis zum Versagen.');
+  }
+
+  let split = kind === 'gym' ? (pick && !pick.none ? pick.split : nextSplit(gym)) : null;
   const level = LEVELS[lv];
   const S = model.settings;
   const zones = prof.zones;
@@ -318,7 +404,7 @@ export function trainingPlan(model, i = model.days.length - 1, { labels = {}, fe
 
   // Gym: Volumen und Intensität (Push/Pull sind bei dir gleich lang – deshalb über Sätze und RIR)
   const gymPlan = () => {
-    const sp = split || nextSplit(gym);
+    const sp = split || (pick && !pick.none ? pick.split : nextSplit(gym));
     const name = sp ? SPLITS[sp] : 'Push oder Pull';
     const dose = [
       { vol: '−40 % Volumen', how: 'Nur die Grundübungen, 2 Sätze statt 3–4, Gewicht −10 %, weit weg vom Versagen (3–4 Wdh. in Reserve).' },
@@ -351,7 +437,7 @@ export function trainingPlan(model, i = model.days.length - 1, { labels = {}, fe
     const b = bikePlan();
     alt = `Lieber aufs Rad? ${b.min} Min. ${b.sub.split(' – ')[0].toLowerCase()} (${b.sub.split(' – ')[1]}).`;
   } else if (kind === 'bike' && gym) {
-    if (lv === 0) alt = 'Gym heute besser auslassen – oder nur leichte Technik und Mobilität.';
+    if (lv === 0 || pick?.none) alt = 'Gym heute besser auslassen – oder nur leichte Technik und Mobilität.';
     else if (!yesterdayGym || nextSplit(gym)) {
       const g = gymPlan();
       alt = `Lieber Gym? ${g.splitName} – ${g.volume}.`;

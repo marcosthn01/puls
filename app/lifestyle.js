@@ -5,6 +5,9 @@
 //   alkohol: true, koffein: true, …          (Ja/Nein wie bisher)
 //   _t: { koffein: ['07:30', '18:05'], … }   (Uhrzeiten aus dem Schnell-Log)
 //   _done: true                               (Morgen-Check ausgefüllt: fehlende Angaben = Nein)
+//   _rpe: { '1234': 8 }                       (Anstrengung 1–10 nach der Einheit mit dieser Id; 0 = übersprungen)
+//   _feel: { energy: 2, sore: 4, where: ['chest'], mood: 3, at: '07:12' }
+//                                             (Morgen-Skalen 1–5 am Tag des Morgens; Muskelkater ohne Region = überall)
 // }
 // Verhalten an Tag D wirkt auf die Nacht D→D+1, also auf die Recovery am Morgen von D+1.
 //
@@ -107,6 +110,93 @@ function derive(e, id) {
 
 /** Uhrzeiten (Minuten) eines Verhaltens an einem Tag. */
 export const timesOf = (entry, id) => (entry?._t?.[id] || []).map(toMin).filter(isNum).sort((a, b) => a - b);
+
+// ---------------------------------------------------------------- Gefühl: Anstrengung nach der Einheit, Morgen-Skalen
+
+/** Was beim Speichern des Morgen-Checks (Ja/Nein neu) erhalten bleibt: Uhrzeiten, Anstrengung, Morgen-Skalen. */
+export const KEEP = ['_t', '_rpe', '_feel'];
+export const keptOf = (entry) => Object.fromEntries(KEEP.filter((k) => entry?.[k] != null).map((k) => [k, entry[k]]));
+
+/** Die drei Morgen-Skalen (je 1–5, ein Tipp). */
+export const FEEL_SCALES = [
+  { id: 'energy', label: 'Energie', lo: 'leer', hi: 'voller Energie' },
+  { id: 'sore', label: 'Muskelkater', lo: 'keiner', hi: 'stark' },
+  { id: 'mood', label: 'Stimmung', lo: 'mies', hi: 'super' },
+];
+/** Regionen für Muskelkater (passend zu den Splits: Brust/Schulter ↔ Push, Rücken ↔ Pull, Beine). */
+export const SORE_REGIONS = [
+  ['chest', 'Brust/Schulter'],
+  ['back', 'Rücken'],
+  ['legs', 'Beine'],
+];
+const REGION_IDS = SORE_REGIONS.map(([id]) => id);
+const scale = (v, hi = 5) => (Number.isInteger(v) && v >= 1 && v <= hi ? v : null);
+
+/** Anstrengung je Einheit aus dem Tagebuch: { Id: 1–10 } (übersprungene fehlen). */
+export function rpeMap(journal = {}) {
+  const out = {};
+  for (const e of Object.values(journal || {})) {
+    const r = e?._rpe;
+    if (!r || typeof r !== 'object') continue;
+    for (const [id, v] of Object.entries(r)) if (scale(v, 10)) out[id] = v;
+  }
+  return out;
+}
+/** Anstrengung einer Einheit eintragen (0 = übersprungen). Gibt den neuen Tageseintrag zurück. */
+export function setRpe(entry, id, value) {
+  const v = Number(value);
+  const ok = Number.isInteger(v) && v >= 0 && v <= 10;
+  return { ...(entry || {}), _rpe: { ...(entry?._rpe || {}), ...(ok ? { [String(id)]: v } : {}) } };
+}
+/** Schon beantwortet (oder übersprungen)? */
+export const rpeAnswered = (journal, date, id) => journal?.[date]?._rpe?.[String(id)] != null;
+
+/** Morgen-Skalen eines Tages, geprüft – oder null. */
+export function feelOf(journal, date) {
+  const f = journal?.[date]?._feel;
+  if (!f || typeof f !== 'object') return null;
+  const out = { energy: scale(f.energy), sore: scale(f.sore), mood: scale(f.mood), where: Array.isArray(f.where) ? f.where.filter((w) => REGION_IDS.includes(w)) : [] };
+  return out.energy || out.sore || out.mood ? out : null;
+}
+/** Morgen-Skala setzen (``patch`` z. B. { energy: 2 } oder { where: ['chest'] }); null löscht einen Wert. */
+export function setFeel(entry, patch = {}, at = null) {
+  const f = { ...(entry?._feel || {}) };
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === 'where') f.where = Array.isArray(v) ? [...new Set(v.filter((w) => REGION_IDS.includes(w)))] : [];
+    else if (FEEL_SCALES.some((x) => x.id === k)) {
+      if (scale(v)) f[k] = v;
+      else delete f[k];
+    }
+  }
+  if (!(f.sore >= 2)) delete f.where; // kein Muskelkater: keine Region
+  if (at) f.at = at;
+  return { ...(entry || {}), _feel: f };
+}
+/** Muskelkater in einer Region (1–5): ohne gewählte Region gilt er überall. */
+export function soreAt(feel, region) {
+  if (!feel?.sore) return null;
+  return !feel.where?.length || feel.where.includes(region) ? feel.sore : 1;
+}
+
+/**
+ * Gefühl gegen Recovery (letzte ``n`` Tage bis Tag i): Energie 1–2 ↔ rot, 3 ↔ gelb, 4–5 ↔ grün. Übereinstimmung =
+ * gleiche Stufe. ``lean`` > 0: du fühlst dich meist besser, als die Recovery zeigt; < 0: schlechter.
+ * Ergebnis: { n, agree, rate, near, lean, pairs: [{ date, energy, recovery, zone, diff }] } – oder null ohne Paare.
+ */
+export function feelVsRecovery(model, journal = {}, i = (model?.days?.length ?? 0) - 1, n = 30) {
+  const pairs = [];
+  const step = { red: 0, yellow: 1, green: 2 };
+  for (let k = Math.max(0, i - n + 1); k <= i; k++) {
+    const d = model.days[k];
+    const f = feelOf(journal, d.date);
+    if (!f?.energy || d.recovery == null || !(d.zone in step)) continue;
+    const e = f.energy <= 2 ? 0 : f.energy === 3 ? 1 : 2;
+    pairs.push({ date: d.date, energy: f.energy, recovery: d.recovery, zone: d.zone, diff: e - step[d.zone] });
+  }
+  if (!pairs.length) return null;
+  const agree = pairs.filter((p) => p.diff === 0).length;
+  return { n: pairs.length, agree, rate: agree / pairs.length, near: pairs.filter((p) => Math.abs(p.diff) <= 1).length / pairs.length, lean: mean(pairs.map((p) => p.diff)), pairs };
+}
 
 // ---------------------------------------------------------------- Auswertung
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { baseMask, fitIllness, illnessEpisodes, LOAD_LIMITS, MASK_AFTER, MASK_BEFORE } from '../app/infekt.js';
+import { baseMask, fitIllness, illnessEpisodes, LOAD_LIMITS, MASK_AFTER, MASK_BEFORE, RPE_OR } from '../app/infekt.js';
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
 
@@ -195,4 +195,27 @@ test('P17-Review: Auslöser „Lastspitze im Training“ heißt wie überall Tra
   const tr = fit.model.triggers.find((x) => x.key === 'load');
   assert.equal(tr.of, 3);
   assert.equal(tr.yes, 1);
+});
+
+test('P19 Anstrengung über dem Puls (3 Einheiten): schwaches Signal fürs Infekt-Modell – nicht nach Alkohol', () => {
+  const days = makeDays(120, { seed: 9 });
+  const drift = { n: 3, delta: 2, items: [] };
+  days[100].rpeDrift = drift;
+  days[110].rpeDrift = drift;
+  const conf = { [days[109].date]: { a: 3 } }; // Abend davor mit Alkohol
+  const fit = fitIllness(days, { conf });
+  const mod = (i) => fit.days[i].modifiers.find((x) => x.key === 'rpe');
+  assert.equal(mod(100)?.or, RPE_OR);
+  assert.match(mod(100).text, /härter an, als dein Puls zeigt/);
+  assert.equal(mod(99), undefined);
+  assert.equal(mod(110), undefined, 'nach Alkohol kein Signal');
+  // schwach: kleiner als Schlafmangel und Lastspitze, hebt die Stufe allein nicht an
+  assert.ok(RPE_OR > 1 && RPE_OR < 1.3);
+  const plain = fitIllness(makeDays(120, { seed: 9 }), { conf });
+  assert.ok(fit.days[100].p > plain.days[100].p);
+  assert.ok(fit.days[100].p < plain.days[100].p * RPE_OR + 1e-12);
+  assert.equal(fit.days[100].level, plain.days[100].level);
+  // in der Engine: ohne Angaben nie
+  const m = E.analyze(makeDemoStore({ now: new Date('2026-12-02T08:00:00'), days: 120 }), {});
+  assert.ok(m.days.every((x) => !x.ill?.modifiers?.some((y) => y.key === 'rpe')));
 });

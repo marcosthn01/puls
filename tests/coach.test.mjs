@@ -92,6 +92,10 @@ test('Morgen-Check über den Coach behält Uhrzeiten aus dem Schnell-Log und eig
   // neuer Tag ohne Eintrag: wie bisher
   Coach.runTool('save_morning_check', { date: '2026-11-06', items: [] }, a);
   assert.deepEqual(j['2026-11-06'], { _done: true });
+  // P19: Anstrengung je Einheit und Morgen-Skalen bleiben
+  j['2026-11-05'] = { _rpe: { 4711: 8 }, _feel: { energy: 2, sore: 4, where: ['chest'] }, stress: true };
+  Coach.runTool('save_morning_check', { date: '2026-11-05', items: ['koffein'] }, a);
+  assert.deepEqual(j['2026-11-05'], { _done: true, _rpe: { 4711: 8 }, _feel: { energy: 2, sore: 4, where: ['chest'] }, koffein: true });
 });
 
 test('Daten-Update im Chat: gleicher Tag bis vor „## Woche“, neuer Tag mit vollem Kontext', () => {

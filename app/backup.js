@@ -66,6 +66,8 @@ export function mergeDay(local, backup) {
     }
     out._t = t;
   }
+  // Anstrengung je Einheit: fehlende Einheiten aus dem Backup, sonst gilt das Gerät
+  if (isObj(local._rpe) && isObj(backup._rpe)) out._rpe = { ...backup._rpe, ...local._rpe };
   return out;
 }
 

@@ -1603,12 +1603,15 @@ test('P17 4×4-Intervall: aus Garmins Zonenminuten etwa 79 statt 68 TRIMP aus de
   assert.ok(withCurve.length && withCurve.every((a) => a.trimpSrc === 'curve'));
 });
 
-test('P17 Monotonie und Wochenbelastung laufen auf Trainings-TRIMP (Demo etwa 1,3)', () => {
+test('P17 Monotonie und Wochenbelastung laufen auf der Trainingslast (Demo etwa 1,55, Gym mit Anstrengung)', () => {
   const n = demo120.days.length - 1;
   const d = demo120.days[n];
-  const w = demo120.days.slice(n - 7, n).map((x) => x.trainTrimp);
+  const w = demo120.days.slice(n - 7, n).map((x) => x.trainLoad);
   assert.ok(Math.abs(d.mono.value - E.mean(w) / E.sd(w)) < 1e-9);
-  assert.ok(Math.abs(d.mono.value - 1.3) < 0.15, String(d.mono.value));
+  // P19: Gym zählt mit der geschätzten Anstrengung – die Woche wird gleichmäßiger (nur Puls: etwa 1,3)
+  assert.ok(Math.abs(d.mono.value - 1.55) < 0.15, String(d.mono.value));
+  const wp = demo120.days.slice(n - 7, n).map((x) => x.trainTrimp);
+  assert.ok(Math.abs(E.mean(wp) / E.sd(wp) - 1.3) < 0.15);
   assert.ok(Math.abs(d.mono.foster - d.mono.value * w.reduce((a, b) => a + b, 0)) < 1e-6);
   // aus dem 24-Std.-TRIMP wäre sie doppelt so hoch – der Alltag ist jeden Tag gleich
   const w24 = demo120.days.slice(n - 7, n).map((x) => x.trimp);
@@ -1629,7 +1632,7 @@ test('P17 Fitness, Ermüdung, Form und Prognose', () => {
   assert.ok(E.mean(step('ctl')) * 3 < E.mean(step('atl')));
   // Prognose: mit dem echten Training von heute kommt genau das Verhältnis von morgen heraus
   for (let i = 40; i < n; i++) {
-    const f = E.loadForecast(demo120, i, [days[i].trainTrimp])?.[0];
+    const f = E.loadForecast(demo120, i, [days[i].trainLoad])?.[0];
     if (f != null && days[i + 1].load) assert.ok(Math.abs(f - days[i + 1].load.ratio) < 1e-6, days[i].date);
   }
   // Pause: das Verhältnis sinkt jeden Tag
@@ -1656,7 +1659,8 @@ test('P17 Ziel-Strain: an Trainingstagen zu mindestens 40 % erreicht, Obergrenze
       assert.match(d.target.why, /Gedeckelt|Pause/);
       if (d.target.notes.includes('capRed')) assert.equal(d.zone, 'red');
       // die Grenze ist das obere Ende des Bereichs
-      assert.ok(Math.abs(d.target.high - E.strainFromTrimp(d.target.base + d.target.trimp)) < 0.11, d.date);
+      // (Last mit Anstrengung → Puls-TRIMP des Rings über deinen gewohnten Anteil)
+      assert.ok(Math.abs(d.target.high - E.strainFromTrimp(d.target.base + d.target.trimp * d.target.share)) < 0.11, d.date);
     });
   }
   assert.ok(caps >= 3, String(caps));
@@ -1727,7 +1731,7 @@ test('P17-Review: Tage ohne Messung sind keine Ruhetage – nach einer Lücke ke
   assert.ok(E.mean(after) < 1.3, String(E.mean(after)));
   // Monotonie nur aus gemessenen Tagen (mind. 4 von 7), die Woche hochgerechnet
   const d = m.days[n - 16];
-  const w = m.days.slice(n - 23, n - 16).filter((x) => !x.loadGap).map((x) => x.trainTrimp);
+  const w = m.days.slice(n - 23, n - 16).filter((x) => !x.loadGap).map((x) => x.trainLoad);
   assert.ok(w.length < 4 ? d.mono === null : Math.abs(d.mono.week - E.mean(w) * 7) < 1e-9);
   assert.equal(m.days[n - 13].mono, null); // nur Lücke in den 7 Tagen davor
   // mehr als 14 Tage ohne Messung: Puls lernt neu (Verhältnis erst wieder nach 4 Wochen)
@@ -1738,4 +1742,131 @@ test('P17-Review: Tage ohne Messung sind keine Ruhetage – nach einer Lücke ke
   assert.equal(m2.days[n - 30].ew.n, 1);
   assert.ok(m2.days.slice(n - 30, n - 2).every((x) => x.load === null));
   assert.ok(m2.days[n].load);
+});
+
+// ---------------------------------------------------------------- P19: Anstrengung (Session-RPE) und Gym-Last
+
+test('P19 Gym mit niedrigem Puls und Anstrengung 8: Last über dem Puls-TRIMP, Eichung a aus Rad-Einheiten', () => {
+  const s = structuredClone(DEMO120);
+  // eine Gym-Einheit ohne Pulskurve (älter als 14 Tage) mit niedrigem Puls: Ø 85 bpm
+  const gymDay = demo120.days.find((d, k) => k > 40 && k < 90 && d.acts.some((a) => a.type === 'strength_training'));
+  const gym = gymDay.acts.find((a) => a.type === 'strength_training');
+  const raw = s.days[gymDay.date].acts.find((a) => a.id === gym.id);
+  raw.avgHr = 85;
+  // Anstrengung 5 für alle Fahrten, 8 für das Gym
+  const rides = demo120.days.flatMap((d) => d.acts).filter((a) => a.type === 'cycling');
+  const rpe = Object.fromEntries(rides.map((a) => [a.id, 5]));
+  rpe[gym.id] = 8;
+  const m = E.analyze({ ...s, rpe }, {});
+  const g = m.days[m.index[gymDay.date]].acts.find((a) => a.id === gym.id);
+  // a = Median(TRIMP ÷ sRPE) der Fahrten (ab 20 Min., letzte 180 Tage, höchstens 30)
+  const q = m.days.flatMap((d) => d.acts).filter((a) => a.type === 'cycling' && a.dur >= 1200).map((a) => a.trimp / (5 * (a.dur / 60)));
+  assert.equal(m.rpe.cal.src, 'rides');
+  assert.ok(Math.abs(m.rpe.cal.a - E.median(q.slice(-30))) < 1e-9, `${m.rpe.cal.a}`);
+  assert.ok(g.trimp < 15, `Puls-TRIMP ${g.trimp}`);
+  assert.equal(g.rpe, 8);
+  assert.equal(g.loadSrc, 'rpe');
+  assert.ok(Math.abs(g.trainLoad - m.rpe.cal.a * 8 * (g.dur / 60)) < 1e-9);
+  assert.ok(g.trainLoad > 5 * g.trimp, `${g.trainLoad} gegen ${g.trimp}`);
+  // die Last fließt in die Trainingslast (P17), der Strain-Ring bleibt beim Puls
+  const d = m.days[m.index[gymDay.date]];
+  assert.ok(Math.abs(d.trainLoad - d.acts.reduce((t, a) => t + a.trainLoad, 0) - d.padTrimp) < 1e-9);
+  assert.ok(d.trainLoad > d.trainTrimp);
+  assert.equal(d.strain, E.analyze(s, {}).days[m.index[gymDay.date]].strain);
+  assert.ok(m.days[m.index[gymDay.date] + 1].load?.acute > E.analyze(s, {}).days[m.index[gymDay.date] + 1].load?.acute);
+  // die Eichung kommt nur aus Fahrten: Gym- und Lauf-Angaben ändern a nicht …
+  const more = E.analyze({ ...s, rpe: { ...rpe, ...Object.fromEntries(demo120.days.flatMap((x) => x.acts).filter((a) => a.type !== 'cycling').map((a) => [a.id, 10])) } }, {});
+  assert.equal(more.rpe.cal.a, m.rpe.cal.a);
+  // … andere Anstrengung auf dem Rad schon (4 statt 5 → a × 5/4)
+  const r4 = E.analyze({ ...s, rpe: { ...Object.fromEntries(rides.map((a) => [a.id, 4])), [gym.id]: 8 } }, {});
+  assert.ok(Math.abs(r4.rpe.cal.a - m.rpe.cal.a * 1.25) < 1e-9);
+  // weniger als 3 Fahrten mit Anstrengung: Startwert
+  const few = E.analyze({ ...s, rpe: { [rides[0].id]: 5, [rides[1].id]: 5, [gym.id]: 8 } }, {});
+  assert.deepEqual(few.rpe.cal, { a: E.RPE.a0, n: 2, src: 'prior' });
+  // Gym mit hohem Puls und niedriger Anstrengung: der Puls zählt (max)
+  assert.equal(E.actLoad({ type: 'strength_training', dur: 3600, trimp: 200 }, 2, { a: 0.2 }).load, 200);
+  // P19-Review: eigene Angabe auf dem Rad ist eine eigene Angabe (nicht „geschätzt“), die Last bleibt beim Puls
+  const rideDay = m.days.findLastIndex((x) => x.acts.some((a) => a.type === 'cycling'));
+  const ride = m.days[rideDay].acts.find((a) => a.type === 'cycling');
+  assert.equal(ride.rpe, 5);
+  assert.equal(ride.rpeEst, null);
+  assert.equal(ride.trainLoad, ride.trimp);
+  assert.match(E.coachContext(m, {}, rideDay), /Anstrengung 5\/10 \(eigene Angabe\)/);
+  // Ungültige Angaben fallen weg
+  assert.deepEqual(E.cleanRpe({ a: 0, b: 11, c: 7.5, d: '6', e: null, f: 3 }), { d: 6, f: 3 });
+});
+
+test('P19 Ohne Eingabe: Anstrengung aus Sätzen, Wiederholungen und Muskel-Belastung geschätzt', () => {
+  const base = { type: 'strength_training', dur: 3600, strain: 6 };
+  const few = E.rpeEstimate({ ...base, sets: 8, reps: 80 });
+  const many = E.rpeEstimate({ ...base, sets: 24, reps: 220 });
+  const heavy = E.rpeEstimate({ ...base, sets: 24, reps: 120 });
+  assert.ok(few < many && many < heavy, `${few} ${many} ${heavy}`);
+  assert.ok(E.rpeEstimate({ ...base, strain: 12 }) > E.rpeEstimate({ ...base, strain: 3 }));
+  for (const x of [few, many, heavy, E.rpeEstimate({ ...base, dur: 600, strain: 0 }), E.rpeEstimate({ ...base, dur: 3 * 3600, sets: 80, reps: 160, strain: 20 })]) {
+    assert.ok(x >= E.RPE.est[0] && x <= E.RPE.est[1] && Number.isInteger(x * 2), String(x));
+  }
+  assert.equal(E.rpeEstimate({ type: 'cycling', dur: 3600 }), null);
+  // in der Demo (keine Angaben): Gym zählt mit der Schätzung, Rad bleibt beim Puls
+  const n = demo120.days.length - 1;
+  const acts = demo120.days.slice(n - 30).flatMap((d) => d.acts);
+  const gyms = acts.filter((a) => a.type === 'strength_training');
+  assert.ok(gyms.length > 5 && gyms.every((a) => a.rpeEst != null && a.rpe == null && a.trainLoad >= a.trimp));
+  assert.ok(gyms.some((a) => a.loadSrc === 'est'));
+  assert.ok(acts.filter((a) => a.type === 'cycling').every((a) => a.trainLoad === a.trimp && a.loadSrc === 'puls'));
+  assert.deepEqual(demo120.rpe.cal, { a: E.RPE.a0, n: 0, src: 'prior' });
+  // Vorschlag für die Frage: Gym aus der Schätzung, sonst aus dem Strain bzw. der Eichung
+  const g = gyms[gyms.length - 1];
+  assert.equal(E.rpeSuggest(demo120, g), Math.round(g.rpeEst));
+  const ride = acts.filter((a) => a.type === 'cycling').pop();
+  assert.equal(E.rpeSuggest(demo120, ride), E.rpeFromStrain(ride.strain));
+  assert.deepEqual([0, 4, 10, 18, 21].map(E.rpeFromStrain), [1, 3, 6, 10, 10]);
+  // keine Garmin-Bewertungen in den neuen Feldern
+  assert.deepEqual(garminScoresIn(E.dayDetails(demo120, demo120.days[n - 1].date).activities), []);
+});
+
+test('P19 Anstrengung dauerhaft über dem Puls-Strain (3 Einheiten): Hinweis – nicht nach Alkohol', () => {
+  const s = structuredClone(DEMO120);
+  const n = demo120.days.length - 1;
+  // sonst: Anstrengung = Erwartung aus dem Strain + 1 (persönlicher Abstand), zuletzt 3 Einheiten deutlich härter
+  const all = demo120.days.flatMap((d) => d.acts.filter((a) => a.dur >= 600).map((a) => ({ a, date: d.date })));
+  const rpe = Object.fromEntries(all.map(({ a }) => [a.id, Math.min(10, E.rpeFromStrain(a.strain) + 1)]));
+  const m0 = E.analyze({ ...s, rpe }, {});
+  assert.ok(m0.days.every((d) => !d.rpeDrift), 'gleichmäßig: kein Hinweis');
+  const last3 = all.slice(-3);
+  const hard = { ...rpe, ...Object.fromEntries(last3.map(({ a }) => [a.id, Math.min(10, E.rpeFromStrain(a.strain) + 4)])) };
+  const m = E.analyze({ ...s, rpe: hard }, {});
+  const d = m.days[n];
+  assert.ok(d.rpeDrift, 'Hinweis nach 3 harten Einheiten');
+  assert.equal(d.rpeDrift.n, 3);
+  assert.ok(d.rpeDrift.delta >= 1.5);
+  assert.deepEqual(d.rpeDrift.items.map((x) => x.id).sort(), last3.map(({ a }) => a.id).sort());
+  const ins = E.buildInsights(m, n).find((x) => x.title === 'Training fühlt sich härter an');
+  assert.ok(ins && ins.tone === 'warn' && ins.topic === 'load');
+  assert.match(E.coachContext(m, {}, n), /fühlten sich härter an, als der Puls zeigt/);
+  // nur 2 harte Einheiten: kein Hinweis
+  const two = E.analyze({ ...s, rpe: { ...rpe, ...Object.fromEntries(last3.slice(1).map(({ a }) => [a.id, hard[a.id]])) } }, {});
+  assert.equal(two.days[n].rpeDrift, null);
+  // Alkohol am Abend vor einer der Einheiten: die zählt nicht – dann fehlt die dritte harte Einheit
+  const conf = { [E.addDays(last3[1].date, -1)]: { a: 2 } };
+  const drunk = E.analyze({ ...s, rpe: hard, illness: { conf } }, {});
+  assert.equal(drunk.days[n].rpeDrift, null);
+  // ohne Anstrengungen: nie
+  assert.ok(demo120.days.every((x) => x.rpeDrift === null));
+});
+
+test('P19 Ziel-Strain: Last mit Anstrengung wird für den Ring auf deinen Puls-Anteil umgerechnet', () => {
+  for (const d of demo120.days) {
+    if (!d.target || d.target.trimp == null) continue;
+    assert.ok(d.target.share > 0.2 && d.target.share <= 1, d.date);
+    if (!d.target.notes.some((x) => x === 'cap' || x === 'capRed') && !d.target.notes.some((x) => x === 'alarm' || x === 'ill')) {
+      const c = E.clamp(E.strainFromTrimp(d.target.base + d.target.trimp * d.target.share), 4, 19);
+      assert.ok(Math.abs((d.target.low + d.target.high) / 2 - c) < 0.11, d.date);
+    }
+  }
+  // ohne Gym (nur Puls): Anteil 1 – alles wie vorher
+  const s = structuredClone(DEMO120);
+  for (const day of Object.values(s.days)) if (day.acts) day.acts = day.acts.filter((a) => a.type !== 'strength_training');
+  const m = E.analyze(s, {});
+  assert.ok(m.days.filter((d) => d.target?.trimp != null).every((d) => Math.abs(d.target.share - 1) < 1e-9));
 });

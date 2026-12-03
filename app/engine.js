@@ -229,12 +229,159 @@ export function padTrimp(pad, { rhr, hrMax, sex, series = null, acts = [] } = {}
   return t;
 }
 
+// ---------------------------------------------------------------- Anstrengung (Session-RPE) und Gym-Last
+
+/**
+ * Session-RPE (Foster 2001; für Kraft Day 2004): Anstrengung 1–10 × Minuten. Beim Krafttraining unterschätzt der Puls
+ * die Last – die Gym-Last ist deshalb max(Puls-TRIMP, a · sRPE). a (TRIMP je RPE-Minute) lernt Puls aus deinen
+ * Rad-Einheiten mit Anstrengung (Median von TRIMP ÷ sRPE, ab 3 Fahrten), bis dahin gilt ein Startwert. Ohne Eingabe
+ * schätzt Puls die Anstrengung einer Gym-Einheit aus Sätzen, Wiederholungen und der Muskel-Belastung.
+ */
+export const RPE = {
+  a0: 0.2, // Startwert: TRIMP je RPE-Minute (Rad um 60 % der Herzfrequenzreserve fühlt sich wie 5–6 an)
+  calibMin: 3, // so viele Fahrten mit Anstrengung braucht die Kalibrierung
+  calibDays: 180, // … aus den letzten 180 Tagen
+  calibN: 30, // … höchstens die letzten 30
+  minMin: 20, // Fahrten ab 20 Min. (kürzer: der Puls hinkt hinterher)
+  ratio: [0.03, 1.5], // plausibles TRIMP ÷ sRPE einer Fahrt (sonst Tippfehler oder Messfehler)
+  est: [3, 8], // Schätzung ohne Eingabe bleibt in diesem Bereich
+  hard: 8, // ab dieser Anstrengung braucht ein Split eher 72 als 48 Std.
+  drift: { n: 3, days: 10, delta: 1.5, hist: 3, histDays: 180 }, // „fühlt sich härter an“: 3 Einheiten je ≥ 1,5 über deinem Üblichen
+  expire: 36, // Stunden: so lange fragt Puls nach einer Einheit
+};
+
+/** Regionen für Muskelkater im Morgen-Check (Brust/Schulter ↔ Push, Rücken ↔ Pull, Beine). */
+export const SORE_LABELS = { chest: 'Brust/Schulter', back: 'Rücken', legs: 'Beine' };
+
+/** Gültige Anstrengungen { Aktivitäts-Id: 1–10 } (alles andere fällt weg). */
+export function cleanRpe(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [id, v] of Object.entries(raw)) {
+    const n = Number(v);
+    if (Number.isInteger(n) && n >= 1 && n <= 10) out[String(id)] = n;
+  }
+  return out;
+}
+
+/** Anstrengung, die der Puls-Strain einer Einheit nahelegt (allgemein: Strain 4 ≈ 3, 10 ≈ 6, 18 ≈ 10). */
+export const rpeFromStrain = (strain) => (isNum(strain) ? clamp(Math.round(1 + strain / 2), 1, 10) : null);
+
+/**
+ * Geschätzte Anstrengung einer Gym-Einheit ohne Eingabe: Sätze (gegen 12 als Mitte), Wiederholungen je Satz
+ * (schwer bei wenigen) und die Muskel-Belastung aus Dauer und Puls. Ergebnis 3–8 in halben Schritten oder null.
+ */
+export function rpeEstimate(a) {
+  if (Sp.activityKind(a) !== 'gym' || !(a?.dur > 0)) return null;
+  const ml = muscleLoad(a)?.score ?? 5;
+  const { sets, reps } = Sp.gymVolume(a);
+  let r = 4 + (ml - 5) * 0.3;
+  if (isNum(sets) && sets > 0) {
+    r += clamp((sets - 12) / 8, -1, 1.5);
+    const rps = isNum(reps) && reps > 0 ? reps / sets : null;
+    if (rps != null) r += rps <= 6 ? 0.5 : rps >= 15 ? -0.3 : 0;
+  }
+  return Math.round(clamp(r, RPE.est[0], RPE.est[1]) * 2) / 2;
+}
+
+/** a = Median(TRIMP ÷ sRPE) aus Rad-Einheiten mit Anstrengung (letzte 180 Tage), sonst der Startwert. */
+export function rpeCalibration(days, rpe = {}) {
+  const ratios = [];
+  const lastDate = days[days.length - 1]?.date;
+  const from = lastDate ? addDays(lastDate, -RPE.calibDays) : null;
+  for (const d of days) {
+    if (from && d.date < from) continue;
+    for (const a of d.acts || []) {
+      const r = rpe[String(a.id)];
+      const min = (a.dur || 0) / 60;
+      if (!r || Sp.activityKind(a) !== 'bike' || min < RPE.minMin || !(a.trimp > 0) || !a.trimpSrc) continue;
+      const q = a.trimp / (r * min);
+      if (q >= RPE.ratio[0] && q <= RPE.ratio[1]) ratios.push(q);
+    }
+  }
+  const use = ratios.slice(-RPE.calibN);
+  return use.length >= RPE.calibMin ? { a: median(use), n: use.length, src: 'rides' } : { a: RPE.a0, n: use.length, src: 'prior' };
+}
+
+/**
+ * Last einer Einheit (TRIMP-Einheiten). Gym: max(Puls-TRIMP, a · sRPE) mit deiner Anstrengung, sonst der Schätzung.
+ * Alle anderen Sportarten: das Puls-TRIMP (Rad ist die Eichung). Ergebnis: { load, src: 'puls'|'rpe'|'est', rpe, srpe }.
+ */
+export function actLoad(a, rpe = null, cal = { a: RPE.a0 }) {
+  const trimp = isNum(a?.trimp) ? a.trimp : 0;
+  const own = isNum(rpe) && rpe >= 1 && rpe <= 10 ? rpe : null;
+  if (Sp.activityKind(a) !== 'gym') return { load: trimp, src: 'puls', rpe: own, own: own != null, srpe: own != null ? own * ((a?.dur || 0) / 60) : null };
+  const r = own ?? rpeEstimate(a);
+  if (r == null) return { load: trimp, src: 'puls', rpe: null, own: false, srpe: null };
+  const srpe = r * ((a.dur || 0) / 60);
+  const felt = cal.a * srpe;
+  return { load: Math.max(trimp, felt), src: felt > trimp ? (own != null ? 'rpe' : 'est') : 'puls', rpe: r, own: own != null, srpe };
+}
+
+/**
+ * Vorschlag für die Frage „Wie hart war …?“: Gym aus der Schätzung (der Puls unterschätzt Kraft), Rad mit Eichung aus
+ * deinem TRIMP je Minute, sonst aus dem Strain. 1–10.
+ */
+export function rpeSuggest(model, a) {
+  if (!a) return null;
+  if (Sp.activityKind(a) === 'gym') {
+    const e = rpeEstimate(a);
+    return e != null ? clamp(Math.round(e), 1, 10) : rpeFromStrain(a.strain);
+  }
+  const cal = model?.rpe?.cal;
+  const min = (a.dur || 0) / 60;
+  if (Sp.activityKind(a) === 'bike' && cal?.src === 'rides' && min >= RPE.minMin && a.trimp > 0) return clamp(Math.round(a.trimp / (cal.a * min)), 1, 10);
+  return rpeFromStrain(a.strain);
+}
+
+/**
+ * Fühlen sich die letzten Einheiten härter an, als der Puls zeigt? Je Einheit mit Anstrengung: Abstand zur Erwartung
+ * aus dem Strain, verglichen mit deinem üblichen Abstand bei dieser Sportart (mind. 3 frühere Einheiten). Liegen die
+ * letzten 3 Einheiten (in 10 Tagen) alle ≥ 1,5 darüber, ist das ein Hinweis – Einheiten nach Alkohol zählen nicht.
+ * ``conf`` = Störfaktoren { Datum: { a: Gläser } } (Alkohol am Vorabend). Ergebnis: { n, delta, items } oder null.
+ */
+function rpeDriftAt(days, i, rpe, conf = {}) {
+  const D = RPE.drift;
+  const from = addDays(days[i].date, -(D.days - 1));
+  const recent = [];
+  for (let k = i; k >= 0 && days[k].date >= from && recent.length < D.n; k--) {
+    if ((conf[addDays(days[k].date, -1)]?.a || 0) > 0) continue; // nach Alkohol fühlt sich alles härter an
+    const acts = [...(days[k].acts || [])].reverse();
+    for (const a of acts) {
+      if (recent.length >= D.n) break;
+      if (rpe[String(a.id)] && (a.dur || 0) >= 600) recent.push({ k, a });
+    }
+  }
+  if (recent.length < D.n) return null;
+  const items = [];
+  for (const { k, a } of recent) {
+    const kind = Sp.activityKind(a);
+    const res = (x) => rpe[String(x.id)] - rpeFromStrain(x.strain);
+    const hist = [];
+    const histFrom = addDays(days[k].date, -D.histDays);
+    for (let j = k; j >= 0 && days[j].date >= histFrom; j--) {
+      for (const x of days[j].acts || []) {
+        if (x === a || !rpe[String(x.id)] || (x.dur || 0) < 600 || Sp.activityKind(x) !== kind || !isNum(x.strain)) continue;
+        if (j === k && parseClock(x.start) >= parseClock(a.start)) continue; // nur frühere Einheiten
+        if (recent.some((y) => y.a === x)) continue;
+        hist.push(res(x));
+      }
+    }
+    if (hist.length < D.hist || !isNum(a.strain)) return null;
+    const delta = res(a) - median(hist);
+    if (delta < D.delta) return null;
+    items.push({ date: days[k].date, id: a.id, rpe: rpe[String(a.id)], delta });
+  }
+  return { n: items.length, delta: mean(items.map((x) => x.delta)), items };
+}
+
 /** Ein Tag weiter in den gleitenden Schnitten (ohne Startwert; ``val`` korrigiert die fehlende Vorgeschichte). */
-const ewLam = { a: LOAD.acute, c: LOAD.chronic, ctl: 1 - Math.exp(-1 / LOAD.ctl), atl: 1 - Math.exp(-1 / LOAD.atl) };
-function ewStep(prev, x) {
-  const p = prev || { a: 0, c: 0, ctl: 0, atl: 0, n: 0 };
+const ewLam = { a: LOAD.acute, c: LOAD.chronic, ctl: 1 - Math.exp(-1 / LOAD.ctl), atl: 1 - Math.exp(-1 / LOAD.atl), cp: LOAD.chronic };
+/** ``x`` = Trainingslast (mit Anstrengung), ``xp`` = nur Puls-TRIMP (chronisch, für den Ziel-Strain auf dem Ring). */
+function ewStep(prev, x, xp = x) {
+  const p = prev || { a: 0, c: 0, ctl: 0, atl: 0, cp: 0, n: 0 };
   const out = { n: p.n + 1 };
-  for (const k of Object.keys(ewLam)) out[k] = p[k] + ewLam[k] * (x - p[k]);
+  for (const k of Object.keys(ewLam)) out[k] = (p[k] ?? 0) + ewLam[k] * ((k === 'cp' ? xp : x) - (p[k] ?? 0));
   return out;
 }
 /** Gleitender Schnitt mit Korrektur für die ersten Tage (wie ein Mittel über die vorhandenen Tage). */
@@ -275,7 +422,7 @@ function trainingLoadDay(d, i, days) {
   } else d.pmc = null;
   d.mono = null;
   // Tage ohne Messung zählen nicht als Ruhetag; die Woche wird aus den gemessenen Tagen hochgerechnet
-  const w = i >= 7 ? days.slice(i - 7, i).filter((x) => !x.loadGap).map((x) => x.trainTrimp ?? 0) : [];
+  const w = i >= 7 ? days.slice(i - 7, i).filter((x) => !x.loadGap).map((x) => x.trainLoad ?? x.trainTrimp ?? 0) : [];
   if (w.length >= 4) {
     const s = sd(w);
     const value = s > 1e-6 ? mean(w) / s : null;
@@ -875,8 +1022,12 @@ function setTarget(d, i, days) {
   let trimp = null;
   let lo = null;
   let hi = null;
+  let share = 1;
   if (L && base != null && y && isNum(c7) && c7 >= LOAD.minChronic) {
     const C = L.chronicNow;
+    // Last mit Anstrengung (Gym) → Puls-TRIMP für den Ring: mit deinem gewohnten Anteil (Puls ÷ Last, chronisch)
+    const Cp = ewVal(y, 'cp');
+    share = isNum(Cp) && C > 0 ? clamp(Cp / C, 0.2, 1) : 1;
     const f = 1 + (LOAD.target.k * (R - 50)) / 50;
     trimp = C * f;
     const red = d.zone === 'red';
@@ -893,11 +1044,11 @@ function setTarget(d, i, days) {
           ? 'Gedeckelt: An einem roten Tag soll deine Last nicht über dein gewohntes Niveau steigen.'
           : `Gedeckelt: Mehr würde deine Last über das ${r}-Fache deines gewohnten Niveaus heben.`;
       // gedeckelt: die Grenze ist das obere Ende des Bereichs
-      hi = strainFromTrimp(base + max);
+      hi = strainFromTrimp(base + max * share);
       lo = Math.max(0, hi - 2 * W);
       c = hi - W;
     } else {
-      c = strainFromTrimp(base + trimp);
+      c = strainFromTrimp(base + trimp * share);
       if (L.ratio < LOAD.tiers[0] && R >= 50) notes.push('low');
     }
   } else {
@@ -924,7 +1075,7 @@ function setTarget(d, i, days) {
   c = clamp(c, 4, 19);
   const low = round1(lo != null ? clamp(lo, 0, 21) : c - W);
   const high = round1(hi != null ? clamp(hi, low, 21) : c + W);
-  d.target = { low, high, notes, why, trimp: isNum(trimp) ? Math.round(trimp) : null, base: base != null ? Math.round(base) : null };
+  d.target = { low, high, notes, why, trimp: isNum(trimp) ? Math.round(trimp) : null, base: base != null ? Math.round(base) : null, share };
 }
 
 /** Erster Durchlauf je Tag: Messwerte, Belastung, Schlaf, Trends – alles, was das Infekt-Modell braucht (ohne Recovery). */
@@ -988,7 +1139,7 @@ function computeDay(i, date, raw, days, S) {
   d.sri14 = sriWindow(days, i, 14, d);
   d.stageBase = stageBaseline(days, i);
 
-  // Trainingslast: nur Training (Aktivitäten + Walking-Pad), der Alltag läuft getrennt mit
+  // Trainings-TRIMP: nur Training (Aktivitäten + Walking-Pad), der Alltag läuft getrennt mit
   d.padTrimp = padTrimp(d.pad, { rhr: d.rhrRef, hrMax: S.maxHr, sex: S.sex, series, acts: d.acts });
   d.trainTrimp = d.acts.reduce((s, a) => s + a.trimp, 0) + d.padTrimp;
   d.lifeTrimp = d.trimp != null ? Math.max(0, d.trimp - d.trainTrimp) : null;
@@ -996,9 +1147,8 @@ function computeDay(i, date, raw, days, S) {
   // Schnitte bleiben stehen, sonst sähe das erste Training danach wie eine Lastspitze aus. Nach mehr als 14 Tagen
   // ohne Messung beginnt Puls neu (wie am Anfang: Verhältnis erst nach 4 Wochen).
   d.loadGap = d.trimp == null && !d.pad ? (days[i - 1]?.loadGap ?? 0) + 1 : 0;
-  const prevEw = days[i - 1]?.ew ?? null;
-  d.ew = !d.loadGap ? ewStep(prevEw, d.trainTrimp) : d.loadGap <= LOAD.maxGap ? prevEw : null; // Stand am Abend (inkl. heute)
-  trainingLoadDay(d, i, days);
+  // Trainingslast (mit Anstrengung) und gleitende Schnitte folgen in loadDay – die Gym-Last braucht die Eichung aus
+  // allen Rad-Einheiten
 
   // Trends inkl. heute
   const span = (n, f) => {
@@ -1025,6 +1175,23 @@ function computeDay(i, date, raw, days, S) {
   d.sleepDebt = counted >= 3 ? Math.max(0, Math.round(d.debtRaw)) : null;
 
   return d;
+}
+
+/**
+ * Trainingslast je Tag (nach computeDay, der Reihe nach): Last jeder Einheit (Gym mit Anstrengung, siehe actLoad),
+ * gleitende Schnitte, Verhältnis, Fitness/Form, Monotonie – und ob sich die letzten Einheiten härter anfühlen als sonst.
+ * ``ctx`` = { rpe: { Id: 1–10 }, cal: Eichung, conf: Störfaktoren }.
+ */
+function loadDay(d, i, days, ctx) {
+  d.acts = d.acts.map((a) => {
+    const L = actLoad(a, ctx.rpe[String(a.id)] ?? null, ctx.cal);
+    return { ...a, trainLoad: L.load, loadSrc: L.src, rpe: L.own ? L.rpe : null, rpeEst: L.own || L.rpe == null ? null : L.rpe };
+  });
+  d.trainLoad = d.acts.reduce((s, a) => s + a.trainLoad, 0) + d.padTrimp;
+  const prevEw = days[i - 1]?.ew ?? null;
+  d.ew = !d.loadGap ? ewStep(prevEw, d.trainLoad, d.trainTrimp) : d.loadGap <= LOAD.maxGap ? prevEw : null; // Stand am Abend (inkl. heute)
+  trainingLoadDay(d, i, days);
+  d.rpeDrift = Object.keys(ctx.rpe).length ? rpeDriftAt(days, i, ctx.rpe, ctx.conf) : null;
 }
 
 // ---------------------------------------------------------------- Recovery-Kern
@@ -1550,6 +1717,11 @@ export function analyze(store, userSettings = {}) {
   S.sleepBase = { ...learned, base: S.sleepNeed, learned: learned.base, manual: S.sleepBase.manual };
   const days = [];
   dates.forEach((date, i) => days.push(computeDay(i, date, raws[i], days, S)));
+  // Trainingslast mit deiner Anstrengung (bleibt auf dem Gerät bzw. kommt verschlüsselt mit dem Zustand der App)
+  const rpe = cleanRpe(store.rpe);
+  const cal = rpeCalibration(days, rpe);
+  const conf = isObj(store.illness?.conf) ? store.illness.conf : {};
+  days.forEach((d, i) => loadDay(d, i, days, { rpe, cal, conf }));
   // Infekt-Modell braucht keine Recovery – es läuft vorher, damit die Recovery-Basis Infekt-Tage auslassen kann
   const fit = Infekt.fitIllness(days, store.illness || {});
   const mask = Infekt.baseMask(days, store.illness || {}, { levels: fit.days.map((x) => x.level) });
@@ -1569,6 +1741,7 @@ export function analyze(store, userSettings = {}) {
     status: store.status || null,
     profile: store.profile || {},
     influences: computeInfluences(days),
+    rpe: { cal, n: Object.keys(rpe).length },
   };
 }
 
@@ -1797,6 +1970,10 @@ export function buildInsights(model, i, journal = null) {
     add('info', 'HRV schwankt stark', 'Deine HRV schwankt diese Woche deutlich mehr als sonst – oft Stress, wenig Schlaf oder viel Training. Heute kein Maximaltraining.', 4, 'hrv');
   }
 
+  // Anstrengung über dem, was der Puls zeigt – 3 Einheiten in Folge (ohne Einheiten nach Alkohol)
+  if (d.rpeDrift) {
+    add('warn', 'Training fühlt sich härter an', `Deine letzten ${d.rpeDrift.n} Einheiten waren für dich härter, als dein Puls zeigt (Ø ${signed(d.rpeDrift.delta, 1)} Punkte gegenüber sonst). Oft steckt Müdigkeit, Stress, Hitze oder ein beginnender Infekt dahinter – nimm heute etwas raus und schlaf genug.`, 2, 'load');
+  }
   if (d.load) {
     const t = loadTier(ratio);
     // vorsichtig formuliert: das Verhältnis sagt Verletzungen nicht sicher voraus (Impellizzeri 2020)
@@ -2726,7 +2903,8 @@ export function loadLine(d) {
   } else parts.push('Verhältnis akut/chronisch: noch zu wenig Daten (ab 4 Wochen)');
   if (d.pmc) parts.push(`Fitness ${fmtN(d.pmc.ctl)}, Ermüdung ${fmtN(d.pmc.atl)}, Form ${signed(d.pmc.tsb)} (TRIMP am Tag, 42 bzw. 7 Tage)`);
   if (d.mono && isNum(d.mono.value)) parts.push(`Monotonie ${fmtN(d.mono.value, 1)}, Wochenbelastung ${fmtN(d.mono.foster)}${isNum(d.mono.p90) ? ` (persönliche Schwelle ${fmtN(d.mono.p90)}${d.mono.high ? ', darüber' : ''})` : ''}`);
-  if (isNum(d.trainTrimp)) parts.push(`Training heute bisher ${fmtN(d.trainTrimp)} TRIMP, Alltag ${fmtN(d.lifeTrimp)} TRIMP`);
+  if (isNum(d.trainTrimp)) parts.push(`Training heute bisher ${fmtN(d.trainTrimp)} TRIMP${isNum(d.trainLoad) && Math.round(d.trainLoad) !== Math.round(d.trainTrimp) ? ` (als Last ${fmtN(d.trainLoad)}: Gym zählt mit max(Puls-TRIMP, Anstrengung × Minuten × Eichung))` : ''}, Alltag ${fmtN(d.lifeTrimp)} TRIMP`);
+  if (d.rpeDrift) parts.push(`die letzten ${d.rpeDrift.n} Einheiten fühlten sich härter an, als der Puls zeigt (Ø ${signed(d.rpeDrift.delta, 1)} Punkte Anstrengung gegenüber sonst)`);
   return `Trainingslast (nur Training): ${parts.join('; ')}.`;
 }
 
@@ -2770,11 +2948,19 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
     if (d.hrvAcute) L('- HRV heute deutlich unter dem erwarteten Niveau (akuter Einbruch, z. B. Alkohol oder Infekt-Beginn).');
     for (const p of d.penalties) L(`- Abzug ${p.key === 'resp' ? 'Atemfrequenz' : 'Hauttemperatur'}: −${fmtN(p.points)} Punkte (${signed(p.delta, 1)}).`);
     if (d.alarm) L(`- WARNSIGNALE aktiv (Infekt-Modell und Last): ${Object.entries(d.flags).filter(([, v]) => v).map(([k]) => k).join(', ')}.`);
-    L(`Ziel-Strain heute ${fmtN(d.target.low, 1)}–${fmtN(d.target.high, 1)}${isNum(d.target.trimp) ? ` (Training ≈ ${d.target.trimp} TRIMP über dem Alltag)` : ''}${d.target.notes.length ? ` – Anpassung: ${d.target.notes.join(', ')}` : ''}. Grund: ${d.target.why}`);
+    L(`Ziel-Strain heute ${fmtN(d.target.low, 1)}–${fmtN(d.target.high, 1)}${isNum(d.target.trimp) ? ` (Training ≈ ${Math.round(d.target.trimp * (d.target.share ?? 1))} TRIMP über dem Alltag${(d.target.share ?? 1) < 0.99 ? `, als Trainingslast mit Anstrengung ≈ ${d.target.trimp}` : ''})` : ''}${d.target.notes.length ? ` – Anpassung: ${d.target.notes.join(', ')}` : ''}. Grund: ${d.target.why}`);
   } else {
     L('Recovery: noch keine Schlafdaten für heute.');
   }
-  L(`Strain bisher ${fmtN(d.strain, 1)} von 21${d.acts.length ? `; Aktivitäten (Sportart laut Garmin): ${d.acts.map((a) => `${Sp.sportLine(a)}, ${a.start} ${Math.round(a.dur / 60)} Min. Ø${a.avgHr || '–'} bpm (Strain ${fmtN(a.strain, 1)})`).join('; ')}` : ''}.`);
+  const effort = (a) => (isNum(a.rpe) ? `, Anstrengung ${a.rpe}/10 (eigene Angabe)` : isNum(a.rpeEst) ? `, Anstrengung geschätzt ${fmtN(a.rpeEst, 1)}/10` : '');
+  L(`Strain bisher ${fmtN(d.strain, 1)} von 21${d.acts.length ? `; Aktivitäten (Sportart laut Garmin): ${d.acts.map((a) => `${Sp.sportLine(a)}, ${a.start} ${Math.round(a.dur / 60)} Min. Ø${a.avgHr || '–'} bpm (Strain ${fmtN(a.strain, 1)}${effort(a)})`).join('; ')}` : ''}.`);
+  // Gefühl am Morgen (Morgen-Check, nur auf dem Gerät)
+  const am = journal?.[d.date]?._feel;
+  if (am && typeof am === 'object') {
+    const sore = isNum(am.sore) && am.sore >= 2 ? `Muskelkater ${am.sore}/5${Array.isArray(am.where) && am.where.length ? ` (${am.where.map((w) => SORE_LABELS[w] || w).join(', ')})` : ''}` : isNum(am.sore) ? 'kein Muskelkater' : null;
+    const parts = [isNum(am.energy) ? `Energie ${am.energy}/5` : null, sore, isNum(am.mood) ? `Stimmung ${am.mood}/5` : null].filter(Boolean);
+    if (parts.length) L(`Gefühl heute Morgen (eigene Angabe): ${parts.join(', ')}.`);
+  }
   // Rückblick der Einheiten von heute und gestern (Vergleich, Rekorde, Effizienz, Nacht danach)
   const recaps = [];
   for (let k = Math.max(0, i - 1); k <= i; k++)
@@ -2916,7 +3102,7 @@ export function dayDetails(model, date, journal = {}) {
           spo2: d.sleep.spo2 ?? null,
         }
       : null,
-    activities: d.acts.map((a) => ({ name: a.name, sport: Sp.sportLabel(a), type: a.type, start: a.start, minutes: Math.round(a.dur / 60), km: a.dist ? Math.round(a.dist / 100) / 10 : null, avgHr: a.avgHr, maxHr: a.maxHr, strain: Math.round(a.strain * 10) / 10, facts: Object.fromEntries(Sp.sportFacts(a).map((f) => [f.k, `${f.v}${f.u ? ` ${f.u}` : ''}`])), exercises: Sp.exercises(a) })),
+    activities: d.acts.map((a) => ({ name: a.name, sport: Sp.sportLabel(a), type: a.type, start: a.start, minutes: Math.round(a.dur / 60), km: a.dist ? Math.round(a.dist / 100) / 10 : null, avgHr: a.avgHr, maxHr: a.maxHr, strain: Math.round(a.strain * 10) / 10, effort: isNum(a.rpe) ? a.rpe : null, effortEstimated: isNum(a.rpeEst) ? a.rpeEst : null, loadTrimp: isNum(a.trainLoad) ? Math.round(a.trainLoad) : null, facts: Object.fromEntries(Sp.sportFacts(a).map((f) => [f.k, `${f.v}${f.u ? ` ${f.u}` : ''}`])), exercises: Sp.exercises(a) })),
     hrZoneMinutes: d.zoneMin,
     stats: d.stats,
     walkingPad: d.pad ? { steps: d.pad.total, addedToWatch: d.pad.added, minutes: d.pad.minutes, sessions: d.pad.units.map(([s, e, n]) => `${fmtClock(s)}–${fmtClock(e)}: ${n} Schritte`) } : null,

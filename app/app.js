@@ -468,7 +468,8 @@ const illnessUpload = () => ({ ...illnessLabels(), ics: icsUrl() });
 function analyzeStore(store, settings) {
   // Von dir korrigierte Sportarten (z. B. Krafttraining → Indoor-Rad) gelten sofort, nicht erst nach dem Abruf
   const fixed = Sp.applySportLabels(store, { ...(store.labels || {}), ...ownSplits() });
-  state.model = E.analyze({ ...fixed, illness: illnessForModel(store) }, settings);
+  // Anstrengung je Einheit (Tagebuch, nur auf dem Gerät) fließt in die Gym-Last
+  state.model = E.analyze({ ...fixed, illness: illnessForModel(store), rpe: Life.rpeMap(journal()) }, settings);
 }
 function refreshModel() {
   if (state.store) analyzeStore(state.store, ls.get(LS.settings, {}));
@@ -815,7 +816,18 @@ async function stateBlock(ack = serverAck()) {
     block.mfa = mfa.code;
     block.h.mfa = mfa.h;
   }
+  // Anstrengung je Einheit (letzte 180 Tage) für den Abend-Push – nur verschlüsselt, der Abruf speichert sie nicht
+  const rpe = recentRpe();
+  if (Object.keys(rpe).length) block.rpe = rpe;
   return block;
+}
+/** Anstrengungen der letzten 180 Tage: { Id: 1–10 } – höchstens die neuesten 400 (der Block muss klein bleiben). */
+function recentRpe() {
+  const since = E.addDays(todayIso(), -E.RPE.calibDays);
+  const j = journal();
+  const all = Life.rpeMap(Object.fromEntries(Object.keys(j).filter((d) => d >= since).sort().map((d) => [d, j[d]])));
+  const ids = Object.keys(all);
+  return ids.length > 400 ? Object.fromEntries(ids.slice(-400).map((id) => [id, all[id]])) : all;
 }
 
 /** Was der Abruf bestätigt hat, gilt als erledigt. Merkt sich außerdem, ob die Einstellungen noch offen sind. */
@@ -1735,6 +1747,19 @@ function journalRow(m, i, slot) {
     : `<section class="card slim journal-cta" data-card="journal">${rowLink(I.journal, 'var(--sleep)', 'Morgen-Check', `Was war ${dayTitle(date) === 'Gestern' ? 'gestern' : 'am Vortag'}? · 10 Sek.`, `data-act="journal" data-date="${date}"`)}</section>`;
 }
 
+/** Morgen-Skalen: Energie, Muskelkater (mit Region), Stimmung – je 1–5, ein Tipp, sofort gespeichert. */
+function feelBlock(date) {
+  const f = Life.feelOf(journal(), date) || {};
+  const row = (sc) => {
+    const dots = [1, 2, 3, 4, 5].map((v) => `<button class="feel-b${f[sc.id] === v ? ' on' : ''}" data-act="feel" data-k="${sc.id}" data-v="${v}" data-date="${date}" aria-pressed="${f[sc.id] === v}" aria-label="${esc(sc.label)} ${v} von 5">${v}</button>`).join('');
+    const where = sc.id === 'sore' && f.sore >= 2
+      ? `<div class="feel-where"><span class="muted small">Wo?</span>${Life.SORE_REGIONS.map(([id, label]) => `<button class="feel-r${f.where?.includes(id) ? ' on' : ''}" data-act="feel-where" data-r="${id}" data-date="${date}" aria-pressed="${!!f.where?.includes(id)}">${esc(label)}</button>`).join('')}</div>`
+      : '';
+    return `<div class="feel-row" data-feel="${sc.id}"><div class="feel-top"><b>${esc(sc.label)}</b><small>1 ${esc(sc.lo)} · 5 ${esc(sc.hi)}</small></div><div class="feel-dots" role="group" aria-label="${esc(sc.label)}">${dots}</div>${where}</div>`;
+  };
+  return `<div class="feel"><p class="feel-h">Wie fühlst du dich heute Morgen? <span class="muted small">freiwillig</span></p>${Life.FEEL_SCALES.map(row).join('')}</div>`;
+}
+
 /** Schlafenszeit als eigene Karte (am Nachmittag und Abend). */
 function bedCard(m, i) {
   const h = new Date().getHours();
@@ -1773,6 +1798,7 @@ function viewToday(anim) {
 
   const cards = {
     journal: () => journalRow(m, i, slot),
+    rpe: () => (isLatest ? rpeCard(m) : ''),
     report: () => (!isLatest || rep.fresh || (setupShown && !Coach.coachConfig().apiKey) ? '' : reportCard(m, i)),
     training: () => trainingCard(m, i, slot),
     life: () => (isLatest ? lifestyleCard() : ''),
@@ -2273,6 +2299,57 @@ function sportQuestionCard(m) {
     }
   }
   return '';
+}
+
+// ------------------------------------------------------------------ Anstrengung (RPE) nach der Einheit
+
+/** Ohne Anstrengung: Atmen, Meditation, Gehen. */
+const NO_RPE = /breath|medit|walking/;
+/**
+ * Offene Frage nach der Anstrengung: die jüngste Einheit (ab 10 Min.) ohne Antwort, die vor höchstens
+ * 36 Stunden zu Ende war – oder null. Ältere fragt Puls nicht mehr (Erinnerung wird ungenau).
+ */
+function rpeOpen(m) {
+  const j = journal();
+  const now = Date.now();
+  for (const d of m.days.slice(-3).reverse()) {
+    const acts = [...(d.acts || [])].sort((a, b) => (E.parseClock(b.start) ?? 0) - (E.parseClock(a.start) ?? 0));
+    for (const a of acts) {
+      if (a.id == null || (a.dur || 0) < 600 || NO_RPE.test(String(a.type || ''))) continue;
+      const end = new Date(`${d.date}T00:00:00`).getTime() + ((E.parseClock(a.start) ?? 0) * 60 + a.dur) * 1000;
+      if (now - end > E.RPE.expire * 3600e3) return null;
+      if (end > now) continue; // läuft noch
+      if (!Life.rpeAnswered(j, d.date, a.id)) return { d, a };
+    }
+  }
+  return null;
+}
+
+/** „Wie hart war Pull?“ – 1 bis 10, ein Tipp. Der Vorschlag kommt aus deinem Puls (bzw. Sätzen und Wiederholungen). */
+function rpeCard(m) {
+  const q = rpeOpen(m);
+  if (!q) return '';
+  const { d, a } = q;
+  const split = safe(() => T.splitNamer(m, splitLabels())(a), null);
+  const what = split || Sp.sportLabel(a);
+  const when = d.date === todayIso() ? 'heute' : d.date === E.addDays(todayIso(), -1) ? 'gestern' : longDate(d.date);
+  const sug = safe(() => E.rpeSuggest(m, a), null);
+  const id = esc(String(a.id));
+  const btn = (v) => `<button class="rpe-b${v === sug ? ' sugg' : ''}" data-act="rpe" data-id="${id}" data-date="${d.date}" data-v="${v}" aria-label="${v} von 10${v === sug ? ' (Vorschlag)' : ''}">${v}</button>`;
+  return `<section class="card illq rpeq" data-card="rpe"><span class="illq-k">Anstrengung</span><h2 class="rpe-t">Wie hart war ${esc(what)}?</h2>
+    <p class="muted small">${esc(Sp.activityTitle(a) !== what ? `${Sp.activityTitle(a)} · ` : '')}${esc(when)}${a.start ? ` um ${esc(a.start)}` : ''} · ${Math.round(a.dur / 60)} Min.</p>
+    <div class="rpe-row" role="group" aria-label="Anstrengung 1 bis 10">${Array.from({ length: 10 }, (_, k) => btn(k + 1)).join('')}</div>
+    <div class="rpe-ends"><span>1 ganz locker</span><span>5 fordernd</span><span>10 maximal</span></div>
+    ${sug ? `<p class="note">Umrandet: Vorschlag aus ${a.rpeEst != null ? 'Sätzen, Wiederholungen und deinem Puls' : 'deinem Puls'}. Tipp, was sich für dich richtig anfühlt.</p>` : ''}
+    <button class="linkbtn rpe-skip" data-act="rpe" data-id="${id}" data-date="${d.date}" data-v="0">Überspringen</button></section>`;
+}
+
+/** Antwort speichern (0 = übersprungen) – zählt sofort für die Last; der Abend-Push bekommt sie verschlüsselt mit dem nächsten Abruf. */
+function saveRpe(date, id, v) {
+  saveJournal(date, Life.setRpe(journal()[date], id, v));
+  refreshModel();
+  if (v > 0) queueStateSync(4000);
+  toast(v > 0 ? `Gespeichert: Anstrengung ${v} von 10.` : 'Okay – Puls fragt dazu nicht mehr.');
 }
 
 // ------------------------------------------------------------------ Tagesrückblick, Wochenziele
@@ -3538,7 +3615,7 @@ function actSheet(d, a, idx) {
   const parts = [];
 
   // Kopf: Strain-Ring, Sportart, Uhrzeit von–bis
-  const meta = [a.dur ? E.fmtDurLong(a.dur / 60) : '', a.avgHr ? `Ø ${a.avgHr} bpm` : ''].filter(Boolean).join(' · ');
+  const meta = [a.dur ? E.fmtDurLong(a.dur / 60) : '', a.avgHr ? `Ø ${a.avgHr} bpm` : '', isNum(a.rpe) ? `Anstrengung ${a.rpe}/10` : ''].filter(Boolean).join(' · ');
   parts.push(`<div class="ax-hero">${ring({ value: a.strain, max: 21, color: 'var(--strain)', size: 104, stroke: 9, label: de1(a.strain), sub: 'Strain', labelSize: 30 })}
     <div class="ax-head"><span class="ax-sport">${actIcon(a)}${esc(label)}</span><h3>${esc(title)}</h3>
     <p class="muted small">${esc(longDate(d.date))}${time ? ` · ${time}` : ''}</p>${meta ? `<p class="ax-meta">${meta}</p>` : ''}</div></div>`);
@@ -3658,12 +3735,31 @@ function viewRecovery(anim) {
   parts.push(safe(() => factorsCard(m, i)));
   parts.push(safe(() => illnessCard(m, i)));
   parts.push(safe(() => bodyValuesCard(m, i)));
+  parts.push(safe(() => feelRecCard(m, i)));
   parts.push(safe(() => recTiles(m, i)));
   parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
   parts.push(safe(() => recTrendCard(m, i)));
   parts.push(safe(() => influencesCard(m, 3)));
   parts.push(safe(() => `<section class="card slim">${rowLink(I.trends, 'var(--text)', 'Trends & Wochenbericht', 'Kalender, Einflüsse, lange Verläufe', 'data-tab="trends"')}</section>`));
   return parts.join('');
+}
+
+/** Gefühl vs. Recovery (30 Tage): deine Energie am Morgen gegen die gemessene Recovery – erst ab einer Angabe sichtbar. */
+function feelRecCard(m, i) {
+  const r = Life.feelVsRecovery(m, journal(), i, 30);
+  if (!r) return '';
+  const cells = r.pairs
+    .map((p) => `<span class="fvr-c${p.diff === 0 ? ' ok' : ''}" style="--z:${zoneColor(p.zone)}" title="${esc(shortDate(p.date))}: Energie ${p.energy} von 5 · Recovery ${p.recovery} %">${p.energy}</span>`)
+    .join('');
+  const few = r.n < 5;
+  const lean = r.lean > 0.4
+    ? 'Du fühlst dich oft fitter, als deine Recovery zeigt. An roten Tagen trotzdem vorsichtig sein – der Körper zeigt Belastung oft, bevor du sie spürst.'
+    : r.lean < -0.4
+      ? 'Du fühlst dich oft schlechter, als deine Recovery zeigt. Stress, Stimmung oder Dinge, die die Uhr nicht sieht, können das erklären – hör auch auf dein Gefühl.'
+      : 'Dein Gefühl und deine Recovery passen meist zusammen.';
+  return card('Gefühl vs. Recovery', `<div class="row between"><div class="bignum">${Math.round(r.rate * 100)}<small> %</small></div><div class="muted small" style="text-align:right">stimmen überein<br>${r.n} Morgen in 30 Tagen</div></div>
+    <div class="fvr">${cells}</div>
+    ${note(`${few ? `Noch wenige Angaben – ab 5 Morgen wird es aussagekräftig. ` : `${lean} `}Energie 1–2 zählt wie rot, 3 wie gelb, 4–5 wie grün. Die Zahl im Feld ist deine Energie, die Farbe die Recovery.`)}`, 'fvr-card');
 }
 
 /** Verlauf auf Recovery: eine Karte, umschaltbar zwischen HRV, Ruhepuls und Recovery. */
@@ -4157,7 +4253,7 @@ function loadCard(m, i, isToday) {
   let pause = null;
   let plan = null;
   if (ahead) {
-    const now = d.trainTrimp ?? 0;
+    const now = d.trainLoad ?? d.trainTrimp ?? 0;
     const lead = [...Array(span.length - 1).fill(null), r];
     const rest = E.loadForecast(m, i, [now, 0, 0, 0]);
     if (rest?.every(isNum)) pause = [...lead, ...rest];
@@ -4645,7 +4741,9 @@ function renderSheet(force = false) {
     const answers = journal()[sh.date] || {};
     const dayName = dayTitle(sh.date) === 'Gestern' ? 'gestern' : `am ${longDate(sh.date)}`;
     const t = answers._t || {};
-    body = `<h3>Morgen-Check</h3><p class="muted">Was war ${dayName}? Antippen, was passt.</p>
+    // Gefühl heute Morgen (freiwillig) steht oben – nur, wenn der Check zu heute Morgen gehört
+    const fd = E.addDays(sh.date, 1);
+    body = `<h3>Morgen-Check</h3>${fd === todayIso() ? feelBlock(fd) : ''}<p class="muted">Was war ${dayName}? Antippen, was passt.</p>
       <div class="lf-grid big">${questions().map((q) => `<button class="lf-btn qchip ${answers[q.id] ? 'on' : ''}" data-q="${q.id}"><span class="lf-ic">${lifeIcon(q.id)}${t[q.id]?.length ? `<b>${t[q.id].length}</b>` : ''}</span><span class="lf-l">${esc(Life.byId[q.id]?.ask || q.label)}</span>${t[q.id]?.length ? `<small>${t[q.id].join(' · ')}</small>` : ''}</button>`).join('')}<button class="lf-btn add" data-act="q-add"><span class="lf-ic">${I.plus}</span><span class="lf-l">Eigene Frage</span></button></div>
       <button class="btn" data-act="sheet-save">Speichern</button>
       <button class="btn ghost" data-act="sheet-none">Nichts davon</button>`;
@@ -5079,6 +5177,17 @@ sheetEl.addEventListener('click', async (e) => {
   if (!t) return;
   const act = t.dataset.act;
   if (act === 'sheet-close') closeSheet();
+  if (act === 'feel' || act === 'feel-where') {
+    const date = t.dataset.date;
+    const cur = Life.feelOf(journal(), date) || {};
+    const w = cur.where || [];
+    const r = t.dataset.r;
+    const patch = act === 'feel' ? { [t.dataset.k]: cur[t.dataset.k] === Number(t.dataset.v) ? null : Number(t.dataset.v) } : { where: w.includes(r) ? w.filter((x) => x !== r) : [...w, r] };
+    const now = new Date();
+    saveJournal(date, Life.setFeel(journal()[date], patch, `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`));
+    renderSheet(true); // Häkchen im Check bleiben (snapFields)
+    return render(); // Training heute richtet sich nach Muskelkater und Energie
+  }
   if (['setup-sync', 'setup-coach', 'setup-push'].includes(act) && state.sheet?.type === 'setup-list') return openSheet({ type: act });
   if (act.startsWith('lo-')) return layoutAction(act, t);
   if (act === 'sport-pick') return openSheet({ type: 'sport-pick', id: t.dataset.id, date: t.dataset.date });
@@ -5254,7 +5363,7 @@ sheetEl.addEventListener('click', async (e) => {
   }
   if (act === 'sheet-save' || act === 'sheet-none') {
     const prev = journal()[state.sheet.date] || {};
-    const answers = { _done: true, ...(prev._t ? { _t: prev._t } : {}) };
+    const answers = { _done: true, ...Life.keptOf(prev) }; // Uhrzeiten, Anstrengung und Morgen-Skalen bleiben
     if (act === 'sheet-save') sheetEl.querySelectorAll('.qchip.on').forEach((c) => (answers[c.dataset.q] = true));
     saveJournal(state.sheet.date, answers);
     closeSheet();
@@ -5701,7 +5810,7 @@ function viewSettings() {
   <section class="card"><h2>So rechnet Puls</h2>
     <details><summary>Recovery</summary><p>${recoveryMethod()}</p></details>
     <details><summary>Strain</summary><p>Herz-Kreislauf-Belastung aus deinem Tagespuls (Banister-TRIMP), logarithmisch von 0 bis 21. Ruhetag 4–8, Training 10–14, sehr hart ab 17.</p></details>
-    <details><summary>Training heute</summary><p>Puls schaut sich deine Garmin-Aktivitäten der letzten 6 Wochen an: was du trainierst (Gym, Rad …), wie oft, wie lange deine Fahrten sind und mit welchem Puls. Gym oder Rad hängt davon ab, was länger her ist als üblich und ob die Muskeln vom Vortag noch Ruhe brauchen (rund 48 Std.); bei Push/Pull kommt der jeweils andere Split. Die Dosis: Recovery unter 34 % locker, unter 50 % moderat, ab 80 % hart – eine Stufe weniger bei kurzer Nacht oder deutlich gestiegener Last (über 1,5), nicht hart bei Last über 1,3. HRV-Status nach der SWC-Regel (Javaloyes 2019): HRV-Niveau unter deinem Normalbereich höchstens moderat; darüber bei Last über 1,3 locker (kann Ermüdung sein); stark schwankende HRV (CV deutlich über deinem Normalband) kein Maximaltraining. Rad: Dauer aus deiner typischen Fahrt, passend zum Ziel-Strain, Puls aus deinen eigenen lockeren, normalen und zügigen Fahrten. Gym: −40 %, −20 %, volles Volumen oder +1 Satz, mit Wiederholungen in Reserve (HRV-gesteuertes Training, Autoregulation über RIR).</p></details>
+    <details><summary>Training heute</summary><p>Puls schaut sich deine Garmin-Aktivitäten der letzten 6 Wochen an: was du trainierst (Gym, Rad …), wie oft, wie lange deine Fahrten sind und mit welchem Puls. Gym oder Rad hängt davon ab, was länger her ist als üblich und ob die Muskeln vom Vortag noch Ruhe brauchen (rund 48 Std.); bei Push/Pull kommt der jeweils andere Split. Die Dosis: Recovery unter 34 % locker, unter 50 % moderat, ab 80 % hart – eine Stufe weniger bei kurzer Nacht oder deutlich gestiegener Last (über 1,5), nicht hart bei Last über 1,3. HRV-Status nach der SWC-Regel (Javaloyes 2019): HRV-Niveau unter deinem Normalbereich höchstens moderat; darüber bei Last über 1,3 locker (kann Ermüdung sein); stark schwankende HRV (CV deutlich über deinem Normalband) kein Maximaltraining. Rad: Dauer aus deiner typischen Fahrt, passend zum Ziel-Strain, Puls aus deinen eigenen lockeren, normalen und zügigen Fahrten. Gym: −40 %, −20 %, volles Volumen oder +1 Satz, mit Wiederholungen in Reserve (HRV-gesteuertes Training, Autoregulation über RIR). Erholung je Split: nach einer harten Einheit (Anstrengung ab ${E.RPE.hard} oder deutlich mehr Last als sonst) 72 Std., sonst 48 Std. Dein Gefühl am Morgen zählt mit: Muskelkater ab 4 von 5 in einer Region heißt ein Split, der sie schont (Brust/Schulter: Pull statt Push), Energie 1–2 trotz grüner Recovery heißt 20 % weniger Volumen.</p></details>
     <details><summary>Infekt-Frühwarnung</summary><p>Ein lernendes Modell (Bayes). <b>Basis:</b> Für Ruhepuls, HRV, Atemfrequenz, Hauttemperatur und Sauerstoff rechnet Puls deinen Normalwert aus den Tagen −60 bis −3 – Median und MAD (robust gegen Ausreißer), ohne Krankheitstage, ab 10 Nächten. Jede Nacht zählt die Abweichung davon, zwei Nächte geglättet. <b>Störfaktoren:</b> Alkohol, unterwegs schlafen und harte Trainingstage verschieben die Werte auch ohne Infekt – wie stark bei dir, misst Puls an deinen Tagen und zieht es ab. <b>Gelernte Verschiebungen:</b> Startwerte aus Studien (wie weit ein Signal vor einem Infekt abweicht) zählen wie 2 Infekte; jeder echte Infekt rückt sie zu deinem Muster. Daraus, aus der Grundrate (Studien: 2,5 Infekte im Jahr, plus deine eigene Häufigkeit) und Risikofaktoren (wenig Schlaf, Lastspitze) entsteht die Wahrscheinlichkeit, dass in den nächsten 3 Tagen ein Infekt beginnt. „Angeschlagen“ oder „krank“ im Morgen-Check zählt stark (Chance × 6). <b>Persönliche Schwelle:</b> Standard 15 %; ab 2 Infekten stellt der Rückblick sie so ein, dass möglichst viele Infekte vorher erkannt werden und Fehlalarme selten sind. Ab der halben Schwelle „beobachten“, ab der Schwelle „erhöht“ (Recovery höchstens 55 %, nur lockeres Training), ab dem 2,5-Fachen (mind. 40 %) „hoch“ (Recovery höchstens 33 %, Pause).</p></details>
     <details><summary>Trainingslast</summary><p>${loadMethod()}</p></details>
     <details><summary>Ziel-Strain</summary><p>Training heute = dein gewohntes Training (chronische Last) × (1 + 0,5 × (Recovery − 50) ÷ 50): bei 50 % so viel wie gewohnt, bei 100 % das 1,5-Fache, bei 0 % die Hälfte. Höchstens so viel, dass deine Trainingslast danach 1,3 nicht übersteigt – an roten Tagen 1,0. Dazu kommt dein normaler Alltag (Median der letzten 4 Wochen), denn der Strain-Ring zählt den ganzen Tag; der Ring selbst bleibt, wie er ist. Bereich ±1,5 (gedeckelt: die Grenze ist das obere Ende). In den ersten 4 Wochen: Mitte = 5,5 + 0,125 × Recovery. Warnsignale deckeln das Ziel (Alarm 7, Infekt-Zeichen 9). Den Grund nennt die Strain-Karte.</p></details>
@@ -5733,6 +5842,7 @@ function loadMethod() {
   const H = E.HRV_STATUS;
   return `<b>Nur Training:</b> Die Last zählt Garmin-Aktivitäten und das Walking-Pad – nicht den Alltag. Im 24-Std.-Puls steckt fast die Hälfte Alltag; der würde jede Trainingsspitze verwässern. Der Strain-Ring zählt weiter den ganzen Tag. `
     + `<b>TRIMP je Aktivität</b> (Banister) aus der Form deines Pulses statt nur aus dem Ø-Puls: aus deiner eigenen Pulskurve im Zeitfenster der Aktivität, sonst aus Garmins Minuten je Pulszone (Zonenmitte nach Karvonen), beides aufs Niveau deines Ø-Pulses geschoben (höchstens ±${n(L.shift)}) – so zählen harte Intervalle so viel, wie sie wirklich kosten. Walking-Pad: deine Pulskurve in der Lauf-Zeit, sonst Gehen mit ${Math.round(L.padHrr * 100)} % der Herzfrequenzreserve. `
+    + `<b>Anstrengung</b> (Session-RPE, Foster 2001): Nach jeder Einheit fragt Puls „Wie hart war es? 1–10“ (bis ${E.RPE.expire} Std. danach). sRPE = Anstrengung × Minuten. Beim Gym unterschätzt der Puls die Last – dort zählt das Größere aus Puls-TRIMP und a × sRPE. Den Faktor a eicht Puls an deinen Radfahrten (Median von TRIMP ÷ sRPE, ab ${E.RPE.calibMin} Fahrten mit Angabe, sonst ${n(E.RPE.a0)}). Ohne Angabe schätzt Puls die Anstrengung aus Sätzen, Wiederholungen und der Muskel-Belastung (${E.RPE.est[0]}–${E.RPE.est[1]}). Der Strain-Ring bleibt beim Puls. Liegt deine Anstrengung bei ${E.RPE.drift.n} Einheiten in Folge deutlich über dem, was dein Puls zeigt (gegen deinen eigenen üblichen Abstand), gibt es einen Hinweis und ein schwaches Signal fürs Infekt-Modell – nicht nach Alkohol. `
     + `<b>Verhältnis</b> akut zu chronisch als gleitende Schnitte (EWMA, Williams 2017): akut λ = ${n(L.acute)}, chronisch λ = 2 ÷ 29; entkoppelt – akut von gestern gegen chronisch von vor ${L.lag} Tagen, damit die letzte Woche nicht in beiden steckt. Ab ${L.minDays} Tagen Daten. Tage ohne Messung (Uhr nicht getragen) zählen nicht als Ruhetag – die Schnitte bleiben stehen; nach mehr als ${L.maxGap} Tagen ohne Messung lernt Puls neu.Unter ${n1(L.tiers[0])} Erholen, bis ${n1(L.tiers[1])} Erhalten, bis ${n1(L.tiers[2])} Aufbauen, darüber Überlastung, ab ${n1(L.spike)} eine Lastspitze. Das Verhältnis ist ein grober Hinweis, keine Vorhersage von Verletzungen (Impellizzeri 2020). Die Prognose rechnet 4 Tage weiter: „Plan heute“ = heute dein Ziel, danach wie gewohnt; „Pause“ = ab jetzt kein Training. `
     + `<b>Fitness, Ermüdung, Form</b> (Banister): gleitende Schnitte mit ${L.ctl} bzw. ${L.atl} Tagen, Form = Fitness − Ermüdung; frisch ab +10 % der Fitness, „im Training“ ab −10 %, sehr müde ab −30 %. `
     + `<b>Monotonie</b> (Foster 1998) = Ø ÷ Streuung der Trainingslast der letzten 7 Tage (Ruhetage zählen mit 0, Tage ohne Messung nicht); Wochenbelastung = Wochenlast × Monotonie. Deine Schwelle ist dein eigenes ${Math.round(L.pctl * 100)}. Perzentil der letzten ${L.pctlDays} Tage. `
@@ -6016,6 +6126,9 @@ app.addEventListener('click', async (e) => {
       break;
     case 'sport-q':
       setSport(t.dataset.id, t.dataset.sport);
+      break;
+    case 'rpe':
+      saveRpe(t.dataset.date, t.dataset.id, Number(t.dataset.v));
       break;
     case 'sport-ok':
       addSportAsked(t.dataset.id);

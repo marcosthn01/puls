@@ -17,11 +17,11 @@ test('Tageszeit: morgens bis 11, tagsüber bis 18, sonst abends', () => {
 
 test('Reihenfolge nach Tageszeit: Morgen-Check → Bericht → Training, abends Rückblick → Schlafenszeit', () => {
   const morgen = H.todayOrder(null, 'morgen');
-  assert.deepEqual(morgen.slice(0, 3), ['journal', 'report', 'training']);
+  assert.deepEqual(morgen.slice(0, 4), ['journal', 'rpe', 'report', 'training']);
   const tag = H.todayOrder(null, 'tag');
-  assert.deepEqual(tag.slice(0, 2), ['training', 'life']);
+  assert.deepEqual(tag.slice(0, 3), ['rpe', 'training', 'life']);
   const abend = H.todayOrder(null, 'abend');
-  assert.deepEqual(abend.slice(0, 2), ['review', 'bed']);
+  assert.deepEqual(abend.slice(0, 3), ['rpe', 'review', 'bed']);
   // jede Karte genau einmal
   for (const o of [morgen, tag, abend]) {
     assert.equal(new Set(o).size, o.length);
@@ -47,6 +47,9 @@ test('Anordnung: kaputte oder alte Werte ergeben den Standard, neue Karten komme
   assert.equal(L.order.indexOf('goals'), L.order.indexOf('week') + 1, 'Wochenziele nach der Trainingswoche eingefügt');
   assert.deepEqual(L.hidden, ['acts']);
   assert.deepEqual(L.open, ['week'], 'nur zuklappbare Karten merken sich „offen“');
+  // P19: gespeicherte Anordnung von vorher – die Anstrengungs-Frage kommt direkt nach dem Morgen-Check
+  const old = H.normLayout({ order: ['metrics', 'journal', 'report', 'training'] });
+  assert.equal(old.order.indexOf('rpe'), old.order.indexOf('journal') + 1);
 });
 
 test('Karten ein-/ausblenden und verschieben', () => {

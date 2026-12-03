@@ -166,3 +166,85 @@ test('P17 Last vorsichtig formuliert: keine Verletzungs-Vorhersage in Empfehlung
     }
   }
 });
+
+// ---------------------------------------------------------------- P19: Gefühl (Muskelkater, Energie, Anstrengung)
+
+/** Freitag (fällig: Push nach dem Pull vom Mittwoch) ohne Rad im Profil, morgens vor dem Training. */
+function fridayGym(m) {
+  const noBike = { ...m, days: m.days.map((x) => ({ ...x, acts: x.acts.filter((a) => T.activityKind(a) === 'gym') })) };
+  const k = noBike.days.findIndex((d, idx) => idx > 30 && d.wd === 5 && d.recovery != null && (d.ill?.level ?? 0) === 0 && T.trainingPlan(noBike, idx).kind === 'done');
+  assert.ok(k > 0, 'Freitag gefunden');
+  const days = noBike.days.map((x, j) => (j === k ? { ...x, acts: [] } : x));
+  return { m: { ...noBike, days }, k, date: days[k].date };
+}
+
+test('P19 Muskelkater-Regel: Brust ab 4 von 5 → Pull statt Push, sonst bleibt Push', () => {
+  const { m, k, date } = fridayGym(model);
+  const base = T.trainingPlan(m, k, {});
+  assert.equal(base.kind, 'gym');
+  assert.equal(base.split, 'push');
+  const sore = (feel) => T.trainingPlan(m, k, { journal: { [date]: { _feel: feel } } });
+  const p = sore({ sore: 4, where: ['chest'] });
+  assert.equal(p.kind, 'gym');
+  assert.equal(p.split, 'pull');
+  assert.match(p.title, /Pull/);
+  assert.match(p.bullets.join(' '), /Muskelkater Brust\/Schulter \(4 von 5\) – heute Pull statt Push/);
+  // Muskelkater woanders oder schwächer: Push bleibt
+  assert.equal(sore({ sore: 4, where: ['legs'] }).split, 'push');
+  assert.equal(sore({ sore: 3, where: ['chest'] }).split, 'push');
+  // ohne Region gilt er überall – dann ist auch Pull verkatert: heute nur leicht
+  const all = sore({ sore: 5 });
+  assert.equal(all.kind, 'gym');
+  assert.match(all.bullets.join(' '), /Muskelkater \(5 von 5\) – heute schont ihn kein Split\. Heute nur leicht\./);
+  assert.ok(['locker', 'moderat'].includes(all.level));
+  // reine Funktion: Wechsel nur bei Muskelkater ≥ 4 in der Region des fälligen Splits
+  const gym = { splits: ['push', 'pull'], lastSplit: 'pull' };
+  assert.equal(T.pickSplit(gym, {}, { sore: 4, where: ['chest'] }).split, 'pull');
+  assert.equal(T.pickSplit(gym, {}, { sore: 4, where: ['back'] }).split, 'push');
+  assert.equal(T.pickSplit(gym, {}, null).why, null);
+});
+
+test('P19 Erholung je Split: nach hartem Pull (Anstrengung 9) braucht der Rücken 72 statt 48 Std.', () => {
+  const { m, k } = fridayGym(model);
+  const wed = m.days[k - 2].acts.find((a) => T.activityKind(a) === 'gym');
+  assert.equal(T.splitOf(wed, T.effectiveLabels(m).map), 'pull');
+  const rec = T.splitRecovery(m, k);
+  assert.equal(rec.pull.days, 2);
+  assert.equal(rec.pull.need, 48);
+  assert.equal(rec.pull.ready, true);
+  // dieselbe Einheit mit Anstrengung 9: 72 Std. – am Freitag noch nicht erholt
+  const hard = E.analyze({ ...store, rpe: { [wed.id]: 9 } }, {});
+  const { m: m2, k: k2 } = fridayGym(hard);
+  const r2 = T.splitRecovery(m2, k2);
+  assert.equal(r2.pull.need, 72);
+  assert.equal(r2.pull.ready, false);
+  assert.equal(r2.pull.rpe, 9);
+  // Muskelkater in der Brust und Pull noch müde: heute kein schweres Gym (ohne Rad: nur leicht)
+  const p = T.trainingPlan(m2, k2, { journal: { [m2.days[k2].date]: { _feel: { sore: 4, where: ['chest'] } } } });
+  assert.match(p.bullets.join(' '), /Muskelkater Brust\/Schulter \(4 von 5\), und Pull braucht auch noch Zeit\. Heute nur leicht\./);
+  assert.ok(['locker', 'moderat'].includes(p.level));
+  // mit Rad im Profil: dann lieber aufs Rad
+  const withBike = { ...hard, days: hard.days.map((x, j) => (j === k2 ? { ...x, acts: [] } : x)) };
+  const pb = T.trainingPlan(withBike, k2, { journal: { [withBike.days[k2].date]: { _feel: { sore: 4, where: ['chest'] } } } });
+  assert.equal(pb.kind, 'bike');
+  assert.match(pb.alt, /Gym heute besser auslassen/);
+});
+
+test('P19 Energie 1–2 bei grüner Recovery: −20 % Volumen, bei Gelb und mit Energie 3 nicht', () => {
+  const { m, k, date } = fridayGym(model);
+  const d = m.days[k];
+  const great = { recovery: 88, zone: 'green', comps: d.comps.map((c) => (c.key === 'hrv' ? { ...c, z: 0.8 } : c)), load: d.load ? { ...d.load, ratio: 1.0 } : null, hrvStatus: d.hrvStatus ? { ...d.hrvStatus, state: 'normal', cvHigh: false } : null, hrvTrend: 'normal', hrvAcute: false, sleepMin: 470, perf: 95 };
+  const g = { ...m, days: m.days.map((x, j) => (j === k ? { ...x, ...great } : x)) };
+  const full = T.trainingPlan(g, k, {});
+  assert.equal(full.kind, 'gym');
+  assert.match(full.volume, /Volles Volumen/);
+  const tired = T.trainingPlan(g, k, { journal: { [date]: { _feel: { energy: 2 } } } });
+  assert.equal(tired.volume, '−20 % Volumen');
+  assert.equal(tired.level, 'moderat');
+  assert.match(tired.bullets.join(' '), /Energie 2 von 5\) – trotz grüner Recovery 20 % weniger Volumen/);
+  assert.equal(T.trainingPlan(g, k, { journal: { [date]: { _feel: { energy: 1 } } } }).volume, '−20 % Volumen');
+  assert.match(T.trainingPlan(g, k, { journal: { [date]: { _feel: { energy: 3 } } } }).volume, /Volles Volumen/);
+  // gelbe Recovery: die Regel greift nicht (dort entscheidet schon die Recovery)
+  const y = { ...m, days: m.days.map((x, j) => (j === k ? { ...x, ...great, recovery: 60, zone: 'yellow' } : x)) };
+  assert.equal(T.trainingPlan(y, k, { journal: { [date]: { _feel: { energy: 2 } } } }).volume, T.trainingPlan(y, k, {}).volume);
+});

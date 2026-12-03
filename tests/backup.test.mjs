@@ -30,6 +30,10 @@ test('Morgen-Check: ein Tag wird vereinigt – Häkchen und Uhrzeiten aus beiden
   assert.deepEqual(d._t, { alkohol: ['20:10', '22:00'], sauna: ['18:00'], kaffee: ['08:00'] });
   assert.deepEqual(B.mergeDay(undefined, backup), backup);
   assert.deepEqual(B.mergeDay(local, null), local);
+  // P19: Anstrengung je Einheit – fehlende Einheiten aus dem Backup, sonst gilt das Gerät
+  const r = B.mergeDay({ _rpe: { 1: 7 }, _feel: { energy: 2 } }, { _rpe: { 1: 4, 2: 8 }, _feel: { energy: 5, mood: 3 } });
+  assert.deepEqual(r._rpe, { 1: 7, 2: 8 });
+  assert.deepEqual(r._feel, { energy: 2 });
 });
 
 test('Backup ins leere Gerät: alles kommt genau so zurück', () => {

@@ -39,6 +39,12 @@ const signed = (v, digits = 0) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(
 
 /** Grenzen der Trainingslast (wie LOAD in engine.js): über 1,3 mehr als gewohnt, über 1,5 eine Lastspitze. */
 export const LOAD_LIMITS = { high: 1.3, spike: 1.5 };
+/**
+ * Training fühlt sich 3 Einheiten lang härter an, als der Puls zeigt (engine: rpeDrift): ein schwaches Zeichen
+ * (Chance × 1,2) – Müdigkeit und Infekte zeigen sich oft zuerst im Gefühl, aber allein soll es nie warnen.
+ * Nach Alkohol am Vorabend zählt es nicht (dann ist die Erklärung klar).
+ */
+export const RPE_OR = 1.2;
 
 /** Signale: Richtung zum Infekt (dir), Studien-Verschiebung in Standardabweichungen (prior), Mindest-Streuung. */
 export const FEATURES = [
@@ -250,6 +256,7 @@ export function fitIllness(days, illness = {}) {
     const ratio = days[i].load?.ratio;
     if (ratio > LOAD_LIMITS.spike) out.push({ key: 'load', or: 1.8, text: 'Lastspitze: deutlich mehr Training als gewohnt' });
     else if (ratio > LOAD_LIMITS.high) out.push({ key: 'load', or: 1.3, text: 'Mehr Training als gewohnt' });
+    if (days[i].rpeDrift && !((L.conf[addDays(days[i].date, -1)]?.a || 0) > 0)) out.push({ key: 'rpe', or: RPE_OR, text: 'Training fühlt sich härter an, als dein Puls zeigt' });
     return out;
   };
 

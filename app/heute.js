@@ -4,6 +4,7 @@
 /** Karten, die du auf „Heute“ ein- und ausblenden und sortieren kannst: [id, Name]. */
 export const CARDS = [
   ['journal', 'Morgen-Check'],
+  ['rpe', 'Anstrengung nach dem Training'],
   ['report', 'Bericht vom Coach'],
   ['training', 'Training heute'],
   ['life', 'Lifestyle'],
@@ -44,11 +45,12 @@ export function daySlot(hour) {
   return hour >= 4 && hour < 11 ? 'morgen' : hour >= 11 && hour < 18 ? 'tag' : 'abend';
 }
 
-/** Was zur Tageszeit oben steht: morgens Morgen-Check → Bericht → Training, tagsüber Training → Lifestyle, abends Rückblick → Schlafenszeit. */
+/** Was zur Tageszeit oben steht: morgens Morgen-Check → Bericht → Training, tagsüber Training → Lifestyle, abends Rückblick → Schlafenszeit.
+ *  Die Frage nach der Anstrengung (nur nach einer neuen Einheit) steht morgens nach dem Morgen-Check, sonst ganz oben. */
 export const SLOT_ORDER = {
-  morgen: ['journal', 'report', 'training'],
-  tag: ['training', 'life'],
-  abend: ['review', 'bed'],
+  morgen: ['journal', 'rpe', 'report', 'training'],
+  tag: ['rpe', 'training', 'life'],
+  abend: ['rpe', 'review', 'bed'],
 };
 
 const uniq = (xs) => [...new Set(xs)];
