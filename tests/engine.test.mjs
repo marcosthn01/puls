@@ -2872,3 +2872,227 @@ test('P23: Rückblick im Krankheitsmodus ohne Strain- und Schrittziel', () => {
   assert.ok(r.items.includes('2.000 Schritte'));
   assert.ok(r.tonight);
 });
+
+// ---------------------------------------------------------------- P24: Rückblicke (Highlights, Langzeit-Trends, Monat, Jahr)
+
+const P24S = { birthYear: 1990, sleepNeed: 480 };
+/** Stabile Person (400 Tage ab 2025-01-01) mit Änderung ``f(day)`` an den letzten ``n`` Tagen. */
+function changed(seed, n, f) {
+  const st = stablePerson(seed);
+  for (const k of Object.keys(st.days).sort().slice(-n)) f(st.days[k]);
+  return E.analyze(st, P24S);
+}
+
+test('P24: Highlights – höchstens 3, höchstens einer negativ (auch wenn alles schlechter wird)', () => {
+  for (const seed of [7, 11, 23]) {
+    const plain = E.highlights(E.analyze(stablePerson(seed), P24S));
+    assert.ok(plain.length <= 3);
+    assert.ok(plain.filter((h) => h.tone === 'bad').length <= 1);
+    // die letzten 10 Tage: Ruhepuls +6, HRV −30 %, 90 Min. weniger Schlaf, 3.000 Schritte
+    const worse = changed(seed, 10, (d) => {
+      d.sleep.rhr += 6;
+      d.hrv.avg *= 0.7;
+      d.sleep.dur -= 90 * 60;
+      d.stats.steps = 3000;
+    });
+    const hl = E.highlights(worse);
+    assert.ok(hl.length >= 1 && hl.length <= 3);
+    assert.equal(hl.filter((h) => h.tone === 'bad').length, 1, `seed ${seed}: genau ein negativer Eintrag`);
+    for (const h of hl) {
+      assert.equal(h.bars.length, 2);
+      assert.ok(h.text && h.title && h.tab);
+      assert.ok(h.bars.every((b) => b.label && b.text));
+    }
+    // je Messgröße nur einmal
+    assert.equal(new Set(hl.map((h) => h.metric)).size, hl.length);
+  }
+});
+
+test('P24: Highlights – eine Verbesserung steht vor einer etwas stärkeren Verschlechterung', () => {
+  // HRV +30 % (z ≈ 6) gegen 2.400 Schritte weniger (z = −8): negativ zählt nur 70 %
+  const m = changed(11, 7, (d) => {
+    d.hrv.avg *= 1.3;
+    d.stats.steps = 5600;
+  });
+  const hl = E.highlights(m);
+  assert.ok(hl.some((h) => h.metric === 'hrv' && h.tone === 'good'));
+  assert.equal(hl[0].tone, 'good');
+  // kurze Historie (unter 2 Wochen): nichts
+  assert.deepEqual(E.highlights(E.analyze(stablePerson(7, 10), P24S)), []);
+});
+
+test('P24: Langzeit-Trends – erkennt einen eingebauten Ruhepuls-Abfall um 3 bpm, stabile Person ohne Ausschlag', () => {
+  for (const seed of [7, 11, 23]) {
+    const stable = E.longTrends(E.analyze(stablePerson(seed), P24S));
+    assert.equal(stable.ready, true);
+    const r0 = stable.items.find((x) => x.key === 'rhr');
+    assert.equal(r0.sig, false, `seed ${seed}: stabiler Ruhepuls ist nicht „deutlich“`);
+    // die letzten 90 Tage 3 bpm niedriger
+    const lt = E.longTrends(changed(seed, 90, (d) => (d.sleep.rhr -= 3)));
+    const r = lt.items.find((x) => x.key === 'rhr');
+    assert.equal(r.sig, true);
+    assert.equal(r.tone, 'good');
+    assert.ok(r.delta < -1.8 && r.delta > -2.6, `Δ ${r.delta}`); // 90 von 365 Tagen: −3 · (1 − 90/365) ≈ −2,3
+    assert.ok(r.z <= -0.5);
+    assert.match(r.deltaText, /^−\d/);
+  }
+  // unter 180 Tagen: noch nicht bereit, mit Rest-Tagen
+  const short = E.longTrends(E.analyze(stablePerson(7, 120), P24S));
+  assert.deepEqual([short.ready, short.have, short.need, short.items.length], [false, 120, 60, 0]);
+});
+
+test('P24: Monatsrückblick stimmt mit der Handrechnung', () => {
+  const st = stablePerson(7);
+  const act = (date, a) => (st.days[date].acts = [...(st.days[date].acts || []), { id: date, start: '17:00', ...a }]);
+  act('2025-11-03', { name: 'Rennrad', type: 'road_biking', dur: 7200, dist: 60000, elev: 800 });
+  act('2025-11-10', { name: 'Rolle', type: 'indoor_cycling', dur: 3600, dist: 25000, elev: 0 });
+  act('2025-11-15', { name: 'Kraft', type: 'strength_training', dur: 3000 });
+  act('2025-11-20', { name: 'Lauf', type: 'running', dur: 2700, dist: 8000, elev: 50 });
+  act('2025-10-05', { name: 'Rennrad', type: 'road_biking', dur: 3600, dist: 30000, elev: 300 });
+  const m = E.analyze(st, P24S);
+  assert.deepEqual(['road_biking', 'indoor_cycling', 'strength_training', 'running'].map((type) => Sp.activityKind({ type })), ['bike', 'bike', 'gym', 'run']);
+  const r = E.monthRecap(m, '2025-11');
+  const nov = m.days.filter((d) => d.date.startsWith('2025-11'));
+  assert.equal(nov.length, 30);
+  assert.equal(r.label, 'November 2025');
+  assert.equal(r.partial, false);
+  // Zonen und Mittel von Hand
+  assert.equal(r.green, nov.filter((d) => d.zone === 'green').length);
+  assert.equal(r.yellow, nov.filter((d) => d.zone === 'yellow').length);
+  assert.equal(r.red, nov.filter((d) => d.zone === 'red').length);
+  const avg = (f) => nov.reduce((s, d) => s + f(d), 0) / nov.length;
+  assert.ok(Math.abs(r.rhr - avg((d) => d.rhr)) < 1e-9);
+  assert.ok(Math.abs(r.sleep - avg((d) => d.sleepMin)) < 1e-9);
+  // Training: 4 Einheiten, 16.500 s = 4,583 Std.; km nur draußen (60 + 8), Höhenmeter 800 + 50
+  assert.equal(r.sessions, 4);
+  assert.ok(Math.abs(r.hours - 16500 / 3600) < 1e-9);
+  assert.ok(Math.abs(r.km - 68) < 1e-9);
+  assert.equal(r.elev, 850);
+  const by = Object.fromEntries(r.sports.map((s) => [s.kind, s]));
+  assert.deepEqual([by.bike.n, by.bike.hours, by.bike.km, by.bike.elev], [2, 3, 60, 800]);
+  assert.deepEqual([by.gym.n, by.run.n, by.run.km, by.run.elev], [1, 1, 8, 50]);
+  assert.equal(r.sports[0].kind, 'bike'); // nach Stunden sortiert
+  // beste Nacht (höchster Schlaf-Score, bei Gleichstand die frühere) und härtester Tag (höchster Strain)
+  const best = nov.reduce((a, b) => (b.sleepScore.value > a.sleepScore.value ? b : a));
+  assert.deepEqual(r.bestNight, { date: best.date, score: best.sleepScore.value, sleepMin: best.sleepMin });
+  const hard = nov.reduce((a, b) => (b.strain > a.strain ? b : a));
+  assert.deepEqual(r.hardest, { date: hard.date, strain: hard.strain });
+  // Vormonat: 1 Einheit, 30 km
+  assert.equal(r.prev.ym, '2025-10');
+  assert.deepEqual([r.prev.sessions, r.prev.km, r.prev.elev], [1, 30, 300]);
+  const oct = m.days.filter((d) => d.date.startsWith('2025-10'));
+  const row = r.rows.find((x) => x.key === 'rhr');
+  assert.ok(Math.abs(row.prev - oct.reduce((s, d) => s + d.rhr, 0) / oct.length) < 1e-9);
+  assert.ok(Math.abs(row.delta - (row.cur - row.prev)) < 1e-9);
+  assert.equal(r.rows.find((x) => x.key === 'hours').tone, 'flat'); // Training: neutral bewertet
+  // Text für die Mitteilung
+  const t = E.monthRecapText(r);
+  assert.equal(t.title, 'Dein November 📅');
+  assert.match(t.body, new RegExp(`^${r.green} grüne Tage · 4 Trainings, 4:35 Std\\. \\(60 km Rad, 800 Hm\\)\\.`));
+  assert.match(t.body, /Gegenüber Oktober|ähnlich wie im Oktober/);
+  // Monat ohne Daten: null · Monatsliste neueste zuerst
+  assert.equal(E.monthRecap(m, '2024-06'), null);
+  assert.deepEqual(E.recapMonths(m).slice(0, 3), ['2026-02', '2026-01', '2025-12']);
+  // laufender Monat
+  assert.equal(E.monthRecap(m, '2026-02').partial, true);
+  assert.equal(E.prevMonth('2026-01'), '2025-12');
+});
+
+test('P24: Monatsrückblick – Lifestyle-Highlight nur mit Tagebuch', () => {
+  const m = E.analyze(stablePerson(7), P24S);
+  assert.equal(E.monthRecap(m, '2025-11').lifestyle, null);
+  const journal = {};
+  for (const d of m.days) if (d.date.startsWith('2025-11') && Number(d.date.slice(8)) % 3 === 0) journal[d.date] = { _done: true, meditation: true };
+  const life = E.monthRecap(m, '2025-11', { journal }).lifestyle;
+  assert.ok(life && life.n >= 3);
+  assert.match(life.text, /Meditation|stärkster Hebel|Am häufigsten/);
+});
+
+/** Store um ``n`` Tage verschieben (anderer Datenbeginn). */
+const shiftStore = (st, n) => ({ ...st, days: Object.fromEntries(Object.entries(st.days).map(([k, v]) => [E.addDays(k, n), v])) });
+
+test('P24: Jahresrückblick – Karten, ehrlich „seit <Monat>“ und Jahr-Wahl', () => {
+  // ganzes Jahr 2025
+  const full = E.yearReview(E.analyze(stablePerson(7), P24S), 2025);
+  assert.equal(full.title, 'Dein 2025');
+  assert.equal(full.since, null);
+  assert.equal(full.sub, 'das ganze Jahr');
+  assert.ok(full.cards.length >= 3 && full.cards.length <= 8);
+  assert.equal(new Set(full.cards.map((c) => c.key)).size, full.cards.length);
+  const sleep = full.cards.find((c) => c.key === 'sleep');
+  assert.ok(sleep);
+  // Nächte mit vollem Bedarf: als Zahl – oder, wenn es kaum welche gab, ehrlich im Satz (dann nicht im geteilten Bild)
+  if (sleep.title === 'Genug geschlafen') assert.ok(Number(sleep.big) <= 365 && /^\d+ % /.test(sleep.share));
+  else assert.ok(/^(Nur [1-9]\d* von \d+ Nächten deckten|Keine deiner \d+ Nächte deckte) /.test(sleep.sub) && sleep.share === null);
+  // Veränderungen, die gerundet null sind: „±0“ statt „−0“
+  const [rhrM, sleepM, trainM] = ['rhr', 'sleep', 'train'].map((k) => E.TREND_METRICS.find((x) => x.key === k));
+  assert.deepEqual([E.metricDelta(rhrM, -0.02), E.metricDelta(rhrM, -0.3), E.metricDelta(sleepM, -0.2), E.metricDelta(sleepM, 75), E.metricDelta(trainM, 0.25 / 7)], ['±0,0 bpm', '−0,3 bpm', '±0 Min.', '+1 Std. 15 Min.', '+15 Min./Woche']);
+  assert.ok(full.cards.some((c) => c.key === 'heart'));
+  assert.equal(full.cards.find((c) => c.key === 'ill')?.big, '0');
+  // Daten erst ab 14. Mai: „seit Mai“
+  const part = E.yearReview(E.analyze(shiftStore(stablePerson(7, 230), 133), P24S), 2025);
+  assert.equal(part.since, 'Mai');
+  assert.equal(part.sub, 'seit Mai');
+  assert.ok(E.shareLines(part).includes('seit Mai'));
+  assert.equal(E.yearReview(E.analyze(stablePerson(7), P24S), 2023), null);
+  // ab 1. Dezember das laufende Jahr, sonst das vorige; Hinweis im Dezember und Januar
+  assert.deepEqual(['2026-12-01', '2026-11-30', '2027-01-15'].map(E.reviewYear), [2026, 2025, 2026]);
+  assert.deepEqual(['2026-12-01', '2027-01-31', '2027-02-01', '2026-11-30'].map(E.reviewFresh), [true, true, false, false]);
+});
+
+test('P24: Jahresrückblick der Demo mit Trainings, Infekt und Teilen-Text ohne Rohwerte', () => {
+  const st = makeDemoStore({ now: new Date('2026-12-03T08:00:00'), history: 120 });
+  // wie in der App: „krank“ aus dem Morgen-Check wird zum Infekt-Label
+  const pos = Object.entries(st.journal).filter(([, e]) => e?.krank).map(([s]) => ({ s, src: 'journal' }));
+  const m = E.analyze({ ...st, illness: { pos } }, {});
+  const profile = { birthYear: 1988, sex: 'male', weight: 78, height: 182 };
+  const rv = E.yearReview(m, 2026, { journal: st.journal, profile });
+  assert.ok(rv.cards.length >= 6 && rv.cards.length <= 8, `${rv.cards.length} Karten`);
+  assert.equal(rv.since, MONTHS_DE[Number(m.days[0].date.slice(5, 7)) - 1]);
+  for (const key of ['train', 'bike', 'sleep', 'heart', 'green']) assert.ok(rv.cards.some((c) => c.key === key), key);
+  const ill = rv.cards.find((c) => c.key === 'ill');
+  assert.ok(ill && Number(ill.big) >= 1, `Infekte: ${ill?.big}`);
+  assert.match(ill.sub, /bemerkt|ersten Krankheitstag/);
+  // nie „Nur 0 von …“
+  assert.doesNotMatch(rv.cards.find((c) => c.key === 'sleep').sub, /Nur 0 /);
+  const lines = E.shareLines(rv);
+  assert.equal(lines[0], 'Dein 2026');
+  const text = lines.join('\n');
+  // keine Gesundheits-Rohwerte: kein bpm/ms, kein Puls-Alter, keine Infekte, kein Tagebuch
+  assert.doesNotMatch(text, /bpm|\bms\b|Puls-Alter|Infekt|Jahre|%\s*(Recovery|HRV)/);
+  for (const c of rv.cards.filter((x) => ['heart', 'age', 'ill', 'life'].includes(x.key))) {
+    assert.ok(!text.includes(c.sub), `${c.key}: Satz nicht im Bild`);
+    if (c.key !== 'heart') assert.equal(c.share, null);
+  }
+  const heart = rv.cards.find((c) => c.key === 'heart');
+  assert.doesNotMatch(heart.share, /\d/); // nur Worte: gesunken, gestiegen, stabil
+  assert.ok(lines.length <= 2 + rv.cards.length);
+});
+const MONTHS_DE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+
+test('P24: Demo-Vorgeschichte ändert die letzten 90 Tage nicht', () => {
+  const a = makeDemoStore({ now: NOW });
+  const b = makeDemoStore({ now: NOW, history: 120 });
+  assert.equal(Object.keys(b.days).length, Object.keys(a.days).length + 120);
+  for (const [date, day] of Object.entries(a.days)) assert.deepEqual(b.days[date], day, date);
+});
+
+test('P24 Review: Teilen-Text nur mit Erfolgen, kein „0 Hm“, Einzahl im Monats-Push', () => {
+  // Ruhepuls steigt im Jahr um 4 bpm: kein „Ruhepuls gestiegen“ im geteilten Bild
+  const st = stablePerson(11);
+  for (const k of Object.keys(st.days)) if (k >= '2025-10-01') st.days[k].sleep.rhr += 4;
+  // eine Radfahrt ohne Höhenmeter
+  st.days['2025-06-10'].acts = [{ id: 'r1', start: '17:00', name: 'Rad', type: 'road_biking', dur: 3600, dist: 30000, elev: 0 }];
+  const rv = E.yearReview(E.analyze(st, P24S), 2025);
+  const heart = rv.cards.find((c) => c.key === 'heart');
+  assert.ok(heart && heart.tone === 'bad', 'Ruhepuls gestiegen');
+  assert.ok(heart.share === null || !/gestiegen.*Ruhepuls|Ruhepuls gestiegen|HRV gesunken|stabil/.test(heart.share), heart.share);
+  const lines = E.shareLines(rv).join('\n');
+  assert.doesNotMatch(lines, /Ruhepuls gestiegen|HRV gesunken/);
+  const bike = rv.cards.find((c) => c.key === 'bike');
+  assert.equal(bike.share, '30 km Rad');
+  assert.equal(bike.sub, '1 Fahrt');
+  // genau ein grüner Tag im Monat: Einzahl
+  const t = E.monthRecapText({ ym: '2026-11', green: 1, sessions: 0, hours: 0, sports: [], records: [], bests: [], bestNight: null, hardest: null, prev: null, rows: [] });
+  assert.match(t.body, /^1 grüner Tag · kein Training\./);
+});

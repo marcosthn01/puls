@@ -4278,3 +4278,666 @@ export function watchSyncState(store, now = new Date(), { nightMissing = false }
   const stale = gap >= 2 && (hours >= 12 || (nightMissing && hours >= 3));
   return { at: new Date(t).toISOString(), hours, stale, ago: agoText(hours), text: `Uhr zuletzt synchronisiert vor ${agoText(hours)} – Garmin Connect kurz öffnen` };
 }
+
+// ---------------------------------------------------------------- Rückblicke: Highlights, Langzeit-Trends, Monat, Jahr
+
+export const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+/** „November 2026“ (bzw. „November“) aus „2026-11“. */
+export const monthLabel = (ym, year = true) => `${MONTHS[Number(String(ym).slice(5, 7)) - 1] || ''}${year ? ` ${String(ym).slice(0, 4)}` : ''}`;
+/** Vormonat: „2026-10“ zu „2026-11“. */
+export function prevMonth(ym) {
+  const y = Number(ym.slice(0, 4));
+  const m = Number(ym.slice(5, 7));
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+/** „14. November“ aus „2026-11-14“. */
+export const dayLabel = (iso) => `${Number(iso.slice(8, 10))}. ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
+
+const actHours = (d) => (d.acts || []).reduce((t, a) => t + (isNum(a.dur) && a.dur > 0 ? a.dur : 0), 0) / 3600;
+const imOf = (d) => (isNum(d.stats?.imMod) || isNum(d.stats?.imVig) ? (d.stats.imMod || 0) + 2 * (d.stats.imVig || 0) : null);
+/** Tag mit Messung (Uhr getragen): Schlaf, Schritte oder Puls. */
+const measured = (d) => d.sleepMin != null || isNum(d.stats?.steps) || d.trimp != null;
+const deN = (v, digits = 0) => (digits ? de(v, digits) : Math.round(v).toLocaleString('de-DE'));
+
+/**
+ * Messgrößen für Highlights und Langzeit-Trends. ``better``: +1 höher ist besser, −1 niedriger, null neutral.
+ * ``floor``: Mindest-Streuung der Wochenmittel (sehr ruhige Werte werden nicht gleich „signifikant“).
+ * ``day``: zählt erst am Abend (Schritte, Training) – ein laufender Tag bleibt draußen. ``week``: als Wochensumme zeigen.
+ */
+export const TREND_METRICS = [
+  { key: 'rhr', label: 'Ruhepuls', get: (d) => d.rhr, better: -1, floor: 0.5, unit: 'bpm', digits: 1, tab: 'recovery' },
+  { key: 'hrv', label: 'HRV', get: (d) => d.hrv, better: 1, floor: 1.5, unit: 'ms', digits: 0, tab: 'recovery' },
+  { key: 'recovery', label: 'Recovery', get: (d) => d.recovery, better: 1, floor: 2, unit: '%', digits: 0, tab: 'recovery', long: false },
+  { key: 'sleep', label: 'Schlafdauer', get: (d) => d.sleepMin, better: 1, floor: 8, dur: true, tab: 'schlaf' },
+  { key: 'bed', label: 'Einschlafzeit', get: (d) => (isNum(d.sleep?.bed) ? d.sleep.bed : null), better: null, floor: 8, clock: true, tab: 'schlaf' },
+  { key: 'steps', label: 'Schritte', get: (d) => d.stats?.steps, better: 1, floor: 300, unit: '', digits: 0, day: true, tab: 'belastung' },
+  { key: 'im', label: 'Intensitätsminuten', get: imOf, better: 1, floor: 2, week: true, unit: 'Min./Woche', digits: 0, day: true, tab: 'belastung' },
+  { key: 'train', label: 'Training', get: (d) => (measured(d) ? actHours(d) : null), better: 1, floor: 0.04, week: true, hours: true, day: true, tab: 'belastung' },
+  { key: 'strain', label: 'Strain', get: (d) => d.strain, better: null, floor: 0.3, unit: '', digits: 1, day: true, tab: 'belastung' },
+];
+const metricOf = (key) => TREND_METRICS.find((m) => m.key === key);
+
+/** Wert einer Messgröße als Text („52,1 bpm“, „7:12 Std.“, „3:30 Std./Woche“, „23:10 Uhr“). */
+export function metricText(m, v) {
+  if (!isNum(v)) return '–';
+  if (m.dur) return `${fmtDur(v)} Std.`;
+  if (m.hours) return `${fmtDur(v * 7 * 60)} Std./Woche`;
+  if (m.clock) return `${fmtClock(v)} Uhr`;
+  const x = m.week ? v * 7 : v;
+  return `${deN(x, m.digits)}${m.unit ? ` ${m.unit}` : ''}`;
+}
+/** Unterschied als Text mit Vorzeichen („−1,8 bpm“, „+24 Min.“, „18 Min. später“). */
+export function metricDelta(m, d) {
+  if (!isNum(d)) return '';
+  if (m.clock) return Math.round(Math.abs(d)) < 1 ? 'gleich' : `${fmtDurLong(Math.abs(d))} ${d > 0 ? 'später' : 'früher'}`;
+  // gerundet null: „±0“ statt „−0“
+  const a = Math.abs(m.hours ? d * 7 * 60 : m.week ? d * 7 : d);
+  const zero = m.dur || m.hours ? Math.round(a) < 1 : Number(a.toFixed(m.digits || 0)) === 0;
+  const s = zero ? '±' : d > 0 ? '+' : '−';
+  if (m.dur) return `${s}${fmtDurLong(a)}`;
+  if (m.hours) return `${s}${fmtDurLong(a)}/Woche`;
+  return `${s}${deN(a, m.digits || 0)}${m.unit ? ` ${m.unit}` : ''}`;
+}
+
+/** Mittel von ``get`` über die Tage end−len+1 … end (mind. ``minN`` Werte, sonst null). */
+function blockMean(days, end, len, get, minN) {
+  let s = 0;
+  let n = 0;
+  for (let k = Math.max(0, end - len + 1); k <= end; k++) {
+    const v = days[k] ? get(days[k]) : null;
+    if (isNum(v)) {
+      s += v;
+      n++;
+    }
+  }
+  return end >= 0 && n >= minN ? s / n : null;
+}
+/** Mittel aufeinanderfolgender Blöcke (je ``len`` Tage), rückwärts ab ``end`` – höchstens ``count`` Blöcke mit genug Werten. */
+function blockMeans(days, end, len, count, get, minN) {
+  const out = [];
+  for (let e = end; e >= len - 1 && out.length < count; e -= len) {
+    const v = blockMean(days, e, len, get, minN);
+    if (v != null) out.push(v);
+  }
+  return out;
+}
+
+/** Highlights: Schwellen und Gewichte (für „So rechnet Puls“). */
+export const HL = { minZ: 0.8, negW: 0.7, weekMin: 4, monthMin: 15, sdWeeks: 26, sdMonths: 12, minWeeks: 6, minMonths: 3, record: 2.2, best: 1.8, bestWeeks: 8, streakMin: 7, max: 3, maxBad: 1 };
+const HL_WORDS = {
+  rhr: ['Ruhepuls niedriger', 'Ruhepuls höher'],
+  hrv: ['HRV höher', 'HRV niedriger'],
+  recovery: ['Bessere Recovery', 'Schwächere Recovery'],
+  sleep: ['Mehr Schlaf', 'Weniger Schlaf'],
+  steps: ['Mehr Schritte', 'Weniger Schritte'],
+  im: ['Mehr intensive Minuten', 'Weniger intensive Minuten'],
+  train: ['Mehr Training', 'Weniger Training'],
+};
+const HL_TIP = {
+  rhr: 'Mehr Schlaf und ein, zwei lockere Tage bringen ihn zurück.',
+  hrv: 'Mehr Schlaf und ein, zwei lockere Tage helfen am meisten.',
+  recovery: 'Mehr Schlaf und ein, zwei lockere Tage helfen am meisten.',
+  sleep: 'Eine feste Schlafenszeit hilft am meisten.',
+  steps: 'Schon 20 Minuten Spazieren am Tag machen viel aus.',
+  im: 'Zweimal 20 Minuten zügig Radfahren reichen schon.',
+  train: 'Plane die nächsten Einheiten fest im Kalender ein.',
+};
+const STREAK_TAB = { target: 'belastung', bed: 'schlaf', check: 'heute' };
+
+/** Bester 7-Tage-Schnitt vor ``end − 7`` (gleitend, mind. 4 Werte) – für „neuer Bestwert“. */
+function bestWeekBefore(days, end, get, better) {
+  let best = null;
+  let windows = 0;
+  for (let e = 6; e <= end - 7; e++) {
+    const v = blockMean(days, e, 7, get, 4);
+    if (v == null) continue;
+    windows++;
+    if (best == null || (better > 0 ? v > best : v < best)) best = v;
+  }
+  return { best, weeks: Math.floor(windows / 7) };
+}
+
+/** Bisheriger Bestwert einer Rekord-Art vor dem Tag ``i`` (Einheiten ab 10 Min. wie in sport.js). */
+function recordBefore(model, key, i) {
+  const r = Sp.RECORDS.find((x) => x.key === key);
+  if (!r) return null;
+  let best = null;
+  for (let k = 0; k < i; k++) {
+    for (const a of model.days[k].acts || []) {
+      if (!isNum(a.dur) || a.dur < Sp.RECAP.minDur || Sp.activityKind(a) !== r.kind) continue;
+      const v = r.get(a);
+      if (isNum(v) && (best == null || r.cmp(v) > r.cmp(best))) best = v;
+    }
+  }
+  return best == null ? null : { v: best, text: r.fmt(best) };
+}
+
+/**
+ * Highlights für „Heute“: Woche gegen Vorwoche, 30 Tage gegen die 30 davor, neue Bestwerte (Rekorde der Einheiten, bester
+ * 7-Tage-Schnitt) und laufende Serien. Gewicht = |Δ| ÷ Streuung der Wochen- bzw. Monatsmittel; positive zählen voll,
+ * negative mit 0,7 – höchstens einer der drei ist negativ. ``partial``: der letzte Tag läuft noch (Schritte, Training
+ * zählen erst ab gestern). Ergebnis: bis zu 3 × { key, kind, metric, tone, score, title, text, tab, bars: [vorher, jetzt] }.
+ */
+export function highlights(model, i = (model?.days?.length ?? 0) - 1, { journal = null, pauses = [], conf = null, partial = false } = {}) {
+  const days = model?.days;
+  if (!days?.length || i < 13) return [];
+  const cands = [];
+  const firstDate = days[0].date;
+  for (const m of TREND_METRICS) {
+    if (m.better == null || !HL_WORDS[m.key]) continue;
+    const end = partial && m.day ? i - 1 : i;
+    for (const [kind, len, minN, count, minBlocks] of [
+      ['week', 7, HL.weekMin, HL.sdWeeks, HL.minWeeks],
+      ['month', 30, HL.monthMin, HL.sdMonths, HL.minMonths],
+    ]) {
+      const cur = blockMean(days, end, len, m.get, minN);
+      const prev = blockMean(days, end - len, len, m.get, minN);
+      if (cur == null || prev == null) continue;
+      // Streuung: Wochen aus Wochenmitteln; Monate aus Monatsmitteln – zu wenige Monate: die der Wochen (vorsichtiger)
+      let hist = blockMeans(days, end - len, len, count, m.get, minN);
+      let need = minBlocks;
+      if (kind === 'month' && hist.length < minBlocks) {
+        hist = blockMeans(days, end - 7, 7, HL.sdWeeks, m.get, HL.weekMin);
+        need = HL.minWeeks;
+      }
+      if (hist.length < need) continue;
+      const diff = cur - prev;
+      const z = diff / Math.max(m.floor, sd(hist) ?? 0);
+      if (Math.abs(z) < HL.minZ) continue;
+      const good = Math.sign(diff) === m.better;
+      const [period, before] = kind === 'week' ? ['Diese Woche', 'der Vorwoche'] : ['In den letzten 30 Tagen', 'den 30 Tagen davor'];
+      const amount = m.key === 'recovery' ? `${Math.round(Math.abs(diff))} Punkte` : metricDelta(m, Math.abs(diff)).replace(/^[+±]/, '');
+      const text = `${period} im Schnitt ${metricText(m, cur)} – ${amount} ${diff > 0 ? 'mehr' : 'weniger'} als in ${before}.${good ? '' : ` ${HL_TIP[m.key]}`}`;
+      cands.push({
+        key: `${kind}-${m.key}`,
+        kind,
+        metric: m.key,
+        tone: good ? 'good' : 'bad',
+        z: round1(z),
+        score: Math.abs(z) * (good ? 1 : HL.negW),
+        title: HL_WORDS[m.key][good ? 0 : 1],
+        text,
+        tab: m.tab,
+        bars: [
+          { label: kind === 'week' ? 'Vorwoche' : '30 Tage davor', v: m.week ? prev * 7 : prev, text: metricText(m, prev) },
+          { label: kind === 'week' ? 'diese Woche' : 'letzte 30 Tage', v: m.week ? cur * 7 : cur, text: metricText(m, cur) },
+        ],
+      });
+    }
+    // Neuer Bestwert: bester 7-Tage-Schnitt seit Beginn (mind. 8 Wochen davor)
+    if (['rhr', 'hrv', 'steps', 'sleep'].includes(m.key)) {
+      const cur = blockMean(days, end, 7, m.get, HL.weekMin);
+      const { best, weeks } = cur == null ? { best: null, weeks: 0 } : bestWeekBefore(days, end, m.get, m.better);
+      if (best != null && weeks >= HL.bestWeeks && (m.better > 0 ? cur > best : cur < best) && Math.abs(cur - best) >= m.floor / 2) {
+        cands.push({
+          key: `best-${m.key}`,
+          kind: 'best',
+          metric: m.key,
+          tone: 'good',
+          score: HL.best,
+          title: `Bestwert: ${m.label}`,
+          text: `Mit ${metricText(m, cur)} im Schnitt war das deine beste Woche seit ${monthLabel(firstDate.slice(0, 7))} – bisher ${metricText(m, best)}.`,
+          tab: m.tab,
+          bars: [
+            { label: 'bisher bestes', v: best, text: metricText(m, best) },
+            { label: 'diese Woche', v: cur, text: metricText(m, cur) },
+          ],
+        });
+      }
+    }
+  }
+  // Rekorde der letzten 7 Tage (nur, wenn es schon einen Vergleich gab)
+  for (const r of safeCall(() => Sp.personalRecords(model), [])) {
+    if (r.i < i - 6 || r.i > i || r.n < 3) continue;
+    const before = recordBefore(model, r.key, r.i);
+    if (!before) continue;
+    cands.push({
+      key: `rec-${r.key}`,
+      kind: 'record',
+      metric: `rec-${r.key}`,
+      tone: 'good',
+      score: HL.record,
+      title: `Neuer Rekord: ${r.label}`,
+      text: `${r.title} am ${dayLabel(r.date)}: ${r.text} – bisher ${before.text}${before.text.endsWith('.') ? '' : '.'}`,
+      tab: 'belastung',
+      bars: [
+        { label: 'bisher', v: before.v, text: before.text },
+        { label: 'neu', v: r.value, text: r.text },
+      ],
+    });
+  }
+  // Laufende Serie (die längste, ab 7 Tagen)
+  const st = safeCall(() => streaks(model, i, { journal, pauses, conf }), null);
+  const s = st ? [st.target, st.bed, st.check].filter((x) => x && x.n >= HL.streakMin && x.today !== 'miss').sort((a, b) => b.n - a.n)[0] : null;
+  if (s) {
+    const next = STREAK_MILESTONES.find((x) => x > s.n) ?? s.n;
+    cands.push({
+      key: `streak-${s.key}`,
+      kind: 'streak',
+      metric: `streak-${s.key}`,
+      tone: 'good',
+      score: 1 + Math.min(1.2, 0.4 * Math.log2(s.n / HL.streakMin)),
+      title: `${s.n} Tage: ${s.label}`,
+      text: next > s.n ? `Deine Serie läuft – noch ${next - s.n} ${next - s.n === 1 ? 'Tag' : 'Tage'} bis ${next}.` : `Deine Serie läuft seit ${s.n} Tagen – stark.`,
+      tab: STREAK_TAB[s.key] || 'heute',
+      bars: [
+        { label: 'nächstes Ziel', v: next, text: `${next} Tage` },
+        { label: 'jetzt', v: s.n, text: `${s.n} Tage` },
+      ],
+    });
+  }
+  // Je Messgröße nur der stärkste; dann die besten drei, höchstens einer negativ
+  cands.sort((a, b) => b.score - a.score);
+  const out = [];
+  const seen = new Set();
+  let bad = 0;
+  for (const c of cands) {
+    if (seen.has(c.metric)) continue;
+    if (c.tone === 'bad' && bad >= HL.maxBad) continue;
+    seen.add(c.metric);
+    if (c.tone === 'bad') bad++;
+    out.push({ ...c, score: Math.round(c.score * 100) / 100 });
+    if (out.length >= HL.max) break;
+  }
+  return out;
+}
+
+function safeCall(fn, fallback) {
+  try {
+    return fn();
+  } catch {
+    return fallback;
+  }
+}
+
+/** Langzeit-Trends: Schwellen (für „So rechnet Puls“). */
+export const LONG = { minDays: 180, recent: 90, year: 365, sig: 0.5, minRecent: 30, minYear: 90, minWeeks: 20, vo2Step: 14, vo2Recent: 3, vo2Min: 8 };
+
+/**
+ * Langsame Veränderungen: Schnitt der letzten 90 Tage gegen die letzten 365 Tage (ab 180 Tagen Daten) für Ruhepuls, HRV,
+ * Schlafdauer, Einschlafzeit, Schritte, Intensitätsminuten, Trainingsstunden, Strain und Cardio-Fitness (Puls' eigene
+ * Schätzung, alle 14 Tage). Deutlich („sig“) ab einem halben Streuungsmaß der Wochenmittel im Jahr.
+ * Ergebnis: { ready, have, need, from, items: [{ key, label, now, base, delta, z, sig, tone, text, … }], sig }.
+ */
+export function longTrends(model, i = (model?.days?.length ?? 0) - 1, { profile = {}, partial = false } = {}) {
+  const days = model?.days || [];
+  const have = i + 1;
+  if (!days.length || have < LONG.minDays) return { ready: false, have: Math.max(0, have), need: Math.max(0, LONG.minDays - have), items: [], sig: 0 };
+  const items = [];
+  const push = (m, now, base, spread) => {
+    const delta = now - base;
+    const z = spread > 0 ? delta / spread : 0;
+    const sig = Math.abs(z) >= LONG.sig;
+    const tone = !sig || m.better == null ? 'flat' : Math.sign(delta) === m.better ? 'good' : 'bad';
+    items.push({ key: m.key, label: m.label, now, base, delta, spread, z: round1(z), sig, tone, better: m.better, nowText: metricText(m, now), baseText: metricText(m, base), deltaText: metricDelta(m, delta), tab: m.tab });
+  };
+  for (const m of TREND_METRICS) {
+    if (m.long === false) continue;
+    const end = partial && m.day ? i - 1 : i;
+    const vals = (from) => {
+      const out = [];
+      for (let k = Math.max(0, from); k <= end; k++) {
+        const v = m.get(days[k]);
+        if (isNum(v)) out.push(v);
+      }
+      return out;
+    };
+    const recent = vals(end - LONG.recent + 1);
+    const year = vals(end - LONG.year + 1);
+    if (recent.length < LONG.minRecent || year.length < LONG.minYear) continue;
+    const weeks = blockMeans(days, end, 7, 52, m.get, 4);
+    if (weeks.length < LONG.minWeeks) continue;
+    push(m, mean(recent), mean(year), Math.max(m.floor, sd(weeks)));
+  }
+  // Cardio-Fitness: Puls' eigene Schätzung (ohne grobe Rückfall-Schätzung) alle 14 Tage
+  const vo2 = [];
+  for (let k = i; k >= Math.max(0, i - LONG.year + 1); k -= LONG.vo2Step) {
+    const e = safeCall(() => vo2maxEstimate(model, k, profile, { trend: false }), null);
+    if (isNum(e?.value) && !e.rough) vo2.push({ k, v: e.value });
+  }
+  const vRecent = vo2.filter((x) => x.k > i - LONG.recent).map((x) => x.v);
+  if (vRecent.length >= LONG.vo2Recent && vo2.length >= LONG.vo2Min) {
+    const m = { key: 'vo2', label: 'Cardio-Fitness', better: 1, unit: 'ml/kg/min', digits: 1, tab: 'belastung' };
+    push(m, mean(vRecent), mean(vo2.map((x) => x.v)), Math.max(0.5, sd(vo2.map((x) => x.v))));
+  }
+  return { ready: true, have, need: 0, from: days[Math.max(0, i - LONG.year + 1)].date, items, sig: items.filter((x) => x.sig).length };
+}
+
+// --- Monatsrückblick
+
+const KIND_LABEL = { bike: 'Rad', gym: 'Gym', run: 'Laufen', other: 'Sonstiges' };
+const INDOOR = /indoor|virtual|spinning|treadmill|trainer/i;
+/** Strecke (km) und Höhenmeter einer Einheit – nur draußen und plausibel (wie die Rekorde). */
+function actDistance(a) {
+  if (INDOOR.test(a?.type || '')) return { km: 0, elev: 0 };
+  const km = isNum(a.dist) && a.dist > 0 && a.dist <= Sp.PLAUSIBLE.bikeKm * 1000 ? a.dist / 1000 : 0;
+  const elev = isNum(a.elev) && a.elev > 0 && a.elev <= Sp.PLAUSIBLE.elevMax ? a.elev : 0;
+  return { km, elev };
+}
+
+/** Kennzahlen einer Tagesliste (Monat oder Jahr): Zonen, Mittel, Training nach Art. */
+function periodStats(list) {
+  const avg = (f, min = 1) => {
+    const v = list.map(f).filter(isNum);
+    return v.length >= min ? mean(v) : null;
+  };
+  const sports = {};
+  let sessions = 0;
+  let hours = 0;
+  let km = 0;
+  let elev = 0;
+  for (const d of list) {
+    for (const a of d.acts || []) {
+      if (!isNum(a.dur) || a.dur <= 0) continue;
+      const kind = Sp.activityKind(a);
+      const s = (sports[kind] ||= { kind, label: KIND_LABEL[kind] || 'Sonstiges', n: 0, hours: 0, km: 0, elev: 0 });
+      const dist = actDistance(a);
+      s.n++;
+      s.hours += a.dur / 3600;
+      s.km += dist.km;
+      s.elev += dist.elev;
+      sessions++;
+      hours += a.dur / 3600;
+      km += dist.km;
+      elev += dist.elev;
+    }
+  }
+  return {
+    n: list.length,
+    nights: list.filter((d) => d.recovery != null).length,
+    green: list.filter((d) => d.zone === 'green').length,
+    yellow: list.filter((d) => d.zone === 'yellow').length,
+    red: list.filter((d) => d.zone === 'red').length,
+    recovery: avg((d) => d.recovery),
+    hrv: avg((d) => d.hrv),
+    rhr: avg((d) => d.rhr),
+    sleep: avg((d) => d.sleepMin),
+    steps: avg((d) => d.stats?.steps),
+    strain: avg((d) => d.strain),
+    sessions,
+    hours,
+    km,
+    elev,
+    sports: Object.values(sports).sort((a, b) => b.hours - a.hours),
+  };
+}
+
+/** Monate mit Daten (neueste zuerst): ['2026-12', '2026-11', …]. */
+export function recapMonths(model) {
+  const set = new Set((model?.days || []).filter(measured).map((d) => d.date.slice(0, 7)));
+  return [...set].sort().reverse();
+}
+
+const MONTH_ROWS = [
+  { key: 'recovery', label: 'Recovery', better: true, fmt: (v) => `${Math.round(v)} %` },
+  { key: 'hrv', label: 'HRV', better: true, fmt: (v) => `${Math.round(v)} ms` },
+  { key: 'rhr', label: 'Ruhepuls', better: false, fmt: (v) => `${de(v, 1)} bpm` },
+  { key: 'sleep', label: 'Schlaf', better: true, fmt: (v) => `${fmtDur(v)} Std.` },
+  { key: 'green', label: 'Grüne Tage', better: true, fmt: (v) => `${Math.round(v)}` },
+  { key: 'hours', label: 'Training', better: null, fmt: (v) => `${fmtDur(v * 60)} Std.` },
+  { key: 'steps', label: 'Schritte', better: true, fmt: (v) => Math.round(v).toLocaleString('de-DE') },
+];
+// Monats-Bestwerte: nur ganze Monate (ab 20 Tagen mit Wert) gegen mindestens 2 frühere
+const MONTH_BESTS = [
+  { key: 'rhr', better: -1, text: 'Niedrigster Ruhepuls' },
+  { key: 'hrv', better: 1, text: 'Höchste HRV' },
+  { key: 'sleep', better: 1, text: 'Längste Nächte' },
+  { key: 'green', better: 1, text: 'Meiste grüne Tage' },
+];
+const LEVER_SKIP = new Set(['krank', 'unterwegs']);
+
+/** Wie oft ein Verhalten in einem Monat im Tagebuch steht (Morgen-Check oder Lifestyle-Log). */
+function behaviorCount(journal, ym, id) {
+  let n = 0;
+  for (const [date, e] of Object.entries(journal || {})) if (date.slice(0, 7) === ym && behaved(e, id)) n++;
+  return n;
+}
+
+/**
+ * Monatsrückblick zum Kalendermonat ``ym`` („2026-11“): grüne Tage, Training nach Art (Stunden, km, Höhenmeter),
+ * beste Nacht (Schlaf-Score), härtester Tag (Strain), Rekorde und Monats-Bestwerte, Vergleich mit dem Vormonat und – mit
+ * Tagebuch – ein Lifestyle-Highlight. Ohne Daten im Monat: null.
+ */
+export function monthRecap(model, ym, { journal = null } = {}) {
+  const days = (model?.days || []).filter((d) => d.date.slice(0, 7) === ym);
+  if (!days.some(measured)) return null;
+  const cur = periodStats(days);
+  const pm = prevMonth(ym);
+  const prevDays = model.days.filter((d) => d.date.slice(0, 7) === pm);
+  const prev = prevDays.some(measured) ? periodStats(prevDays) : null;
+  // Monat läuft noch: der letzte Datentag liegt im Monat und ist nicht sein letzter Tag
+  const lastDate = model.days[model.days.length - 1].date;
+  const partial = lastDate.slice(0, 7) === ym && addDays(lastDate, 1).slice(0, 7) === ym;
+  // beste Nacht: höchster Schlaf-Score (bei Gleichstand die frühere), sonst die längste
+  const scored = days.filter((d) => isNum(d.sleepScore?.value));
+  const bestNight = scored.length
+    ? scored.reduce((a, b) => (b.sleepScore.value > a.sleepScore.value ? b : a))
+    : days.filter((d) => d.sleepMin != null).reduce((a, b) => (!a || b.sleepMin > a.sleepMin ? b : a), null);
+  const hard = days.filter((d) => isNum(d.strain)).reduce((a, b) => (!a || b.strain > a.strain ? b : a), null);
+  const records = safeCall(() => Sp.personalRecords(model), [])
+    .filter((r) => r.date.slice(0, 7) === ym && r.n >= 3)
+    .map((r) => ({ key: r.key, label: r.label, text: r.text, date: r.date }));
+  // Monats-Bestwerte gegen alle früheren ganzen Monate
+  const bests = [];
+  const full = (s) => s && s.nights >= 20;
+  if (full(cur)) {
+    const earlier = recapMonths(model)
+      .filter((x) => x < ym)
+      .map((x) => periodStats(model.days.filter((d) => d.date.slice(0, 7) === x)))
+      .filter(full);
+    if (earlier.length >= 2) {
+      for (const b of MONTH_BESTS) {
+        const v = cur[b.key];
+        const others = earlier.map((s) => s[b.key]).filter(isNum);
+        if (!isNum(v) || others.length < 2) continue;
+        if (b.better > 0 ? v > Math.max(...others) : v < Math.min(...others)) bests.push({ key: b.key, text: `${b.text} seit ${monthLabel(model.days[0].date.slice(0, 7))}` });
+      }
+    }
+  }
+  const rows = MONTH_ROWS.map((r) => {
+    const c = isNum(cur[r.key]) ? cur[r.key] : null;
+    const p = prev && isNum(prev[r.key]) ? prev[r.key] : null;
+    return { key: r.key, label: r.label, cur: c, prev: p, delta: c != null && p != null ? c - p : null, tone: changeTone(c, p, r.better), curText: c == null ? '–' : r.fmt(c), prevText: p == null ? '–' : r.fmt(p) };
+  });
+  // Lifestyle: der stärkste Hebel im Monat gegen den Vormonat – sonst das häufigste Verhalten
+  let lifestyle = null;
+  if (journal && Object.keys(journal).length) {
+    const lever = safeCall(() => strongestLever(model, journal), null);
+    if (lever && !LEVER_SKIP.has(lever.id)) {
+      const n = behaviorCount(journal, ym, lever.id);
+      const before = behaviorCount(journal, pm, lever.id);
+      const hurts = (lever.main?.value ?? 0) < 0;
+      const better = hurts ? n < before : n > before;
+      lifestyle = { id: lever.id, label: lever.label, n, prev: before, good: better, text: `${lever.label}: ${n}× (${monthLabel(pm, false)} ${before}×) – dein stärkster Hebel${better ? ', gut so' : ''}.` };
+    }
+    if (!lifestyle) {
+      const top = JOURNAL_QUESTIONS.filter((q) => !LEVER_SKIP.has(q.id))
+        .map((q) => ({ ...q, n: behaviorCount(journal, ym, q.id) }))
+        .sort((a, b) => b.n - a.n)[0];
+      if (top && top.n >= 3) lifestyle = { id: top.id, label: top.label, n: top.n, prev: behaviorCount(journal, pm, top.id), good: null, text: `Am häufigsten im Log: ${top.label} (${top.n}×).` };
+    }
+  }
+  return {
+    ym,
+    label: monthLabel(ym),
+    partial,
+    from: days.find(measured).date, // erster Tag mit Daten (Monat, in dem die Daten beginnen: nicht der 1.)
+    ...cur,
+    bestNight: bestNight ? { date: bestNight.date, score: bestNight.sleepScore?.value ?? null, sleepMin: bestNight.sleepMin } : null,
+    hardest: hard ? { date: hard.date, strain: hard.strain } : null,
+    records,
+    bests,
+    prev: prev ? { ym: pm, label: monthLabel(pm), ...prev } : null,
+    rows,
+    lifestyle,
+  };
+}
+
+/** Monatsrückblick als kurzer Text (für die Mitteilung am Monatsersten). */
+export function monthRecapText(r) {
+  if (!r) return null;
+  const lines = [];
+  const train = r.sessions ? `${r.sessions} ${r.sessions === 1 ? 'Training' : 'Trainings'}, ${fmtDur(r.hours * 60)} Std.` : 'kein Training';
+  const bike = r.sports.find((s) => s.kind === 'bike' && s.km >= 1);
+  lines.push(`${r.green} ${r.green === 1 ? 'grüner Tag' : 'grüne Tage'} · ${train}${bike ? ` (${deN(bike.km)} km Rad${bike.elev >= 1 ? `, ${deN(bike.elev)} Hm` : ''})` : ''}.`);
+  const best = [];
+  if (r.bestNight) best.push(`beste Nacht am ${dayLabel(r.bestNight.date)}${isNum(r.bestNight.score) ? ` (Schlaf-Score ${r.bestNight.score})` : ''}`);
+  if (r.hardest) best.push(`härtester Tag am ${dayLabel(r.hardest.date)} (Strain ${de(r.hardest.strain, 1)})`);
+  if (best.length) lines.push(`${best.join(', ').replace(/^./, (c) => c.toUpperCase())}.`);
+  const rec = [...r.records.map((x) => `${x.label} ${x.text}`), ...r.bests.map((x) => x.text)];
+  if (rec.length) lines.push(`Bestwerte: ${rec.slice(0, 2).join(' · ')}.`);
+  if (r.prev) {
+    const parts = r.rows.filter((x) => ['rhr', 'hrv', 'sleep'].includes(x.key) && x.delta != null && x.tone !== 'flat').map((x) => `${x.label} ${x.tone === 'up' ? 'besser' : 'schlechter'} (${x.curText})`);
+    lines.push(parts.length ? `Gegenüber ${monthLabel(r.prev.ym, false)}: ${parts.join(', ')}.` : `Ruhepuls, HRV und Schlaf ähnlich wie im ${monthLabel(r.prev.ym, false)}.`);
+  }
+  return { title: `Dein ${monthLabel(r.ym, false)} 📅`, body: lines.join('\n') };
+}
+
+// --- Jahresrückblick „Dein 2026“
+
+/** Welcher Jahresrückblick gerade dran ist: ab 1. Dezember das laufende Jahr, sonst das vorige. */
+export const reviewYear = (date) => Number(date.slice(0, 4)) - (date.slice(5, 7) === '12' ? 0 : 1);
+/** Frisch (Hinweis auf „Heute“): im Dezember und Januar. */
+export const reviewFresh = (date) => ['12', '01'].includes(date.slice(5, 7));
+
+/** „1 Tag“, „1,5 Tage“, „2 Tage“. */
+const leadText = (v) => `${Number.isInteger(Math.round(v * 10) / 10) ? Math.round(v) : de(v, 1)} ${Math.round(v * 10) === 10 ? 'Tag' : 'Tage'}`;
+
+/** Längste Serie grüner Tage in einer Tagesliste: { n, from, to }. */
+function greenRun(list) {
+  let best = { n: 0, from: null, to: null };
+  let run = 0;
+  let from = null;
+  for (const d of list) {
+    if (d.zone === 'green') {
+      if (!run) from = d.date;
+      run++;
+      if (run > best.n) best = { n: run, from, to: d.date };
+    } else run = 0;
+  }
+  return best;
+}
+
+/**
+ * Jahresrückblick: bis zu 8 Karten – Trainingsstunden, Rad-km und Höhenmeter, Nächte mit genug Schlaf, Ruhepuls und HRV
+ * am Anfang gegen jetzt, Veränderung des Puls-Alters, Infekte (und wie früh Puls sie im Rückblick gesehen hat), längste
+ * grüne Serie und – mit Tagebuch – der stärkste Lifestyle-Effekt. Beginnen die Daten erst im Laufe des Jahres, steht
+ * ehrlich „seit <Monat>“ dabei. Ergebnis: { year, title, since, sub, days, cards: [{ key, title, big, unit, sub, share }] }.
+ */
+export function yearReview(model, year, { journal = null, profile = {} } = {}) {
+  const y = String(year);
+  const all = model?.days || [];
+  const idx = [];
+  all.forEach((d, k) => d.date.slice(0, 4) === y && idx.push(k));
+  const list = idx.map((k) => all[k]);
+  const data = list.filter(measured);
+  if (!data.length) return null;
+  const first = data[0].date;
+  const since = first > `${y}-01-07` ? MONTHS[Number(first.slice(5, 7)) - 1] : null;
+  const st = periodStats(list);
+  const cards = [];
+  // Training
+  if (st.sessions) {
+    const top = st.sports[0];
+    cards.push({ key: 'train', title: 'Training', big: deN(st.hours), unit: 'Stunden Training', sub: `${st.sessions} Einheiten · am meisten ${top.label} (${deN(top.hours)} Std.)`, share: `${deN(st.hours)} Std. Training` });
+  }
+  // Rad: Kilometer und Höhenmeter (draußen); nur drinnen: Stunden auf dem Rad
+  const bike = st.sports.find((s) => s.kind === 'bike');
+  if (bike) {
+    // Höhenmeter nur, wenn es nennenswert welche gab (sonst kein „0 Hm“)
+    const hm = Math.round(bike.elev / 100) * 100;
+    if (bike.km >= 1) cards.push({ key: 'bike', title: 'Auf dem Rad', big: deN(bike.km), unit: 'Kilometer', sub: `${hm ? `${deN(Math.round(bike.elev / 10) * 10)} Höhenmeter · ` : ''}${bike.n} ${bike.n === 1 ? 'Fahrt' : 'Fahrten'}`, share: `${deN(bike.km)} km Rad${hm ? ` · ${deN(hm)} Hm` : ''}` });
+    else cards.push({ key: 'bike', title: 'Auf dem Rad', big: deN(bike.hours), unit: 'Stunden', sub: `${bike.n} Fahrten drinnen`, share: `${deN(bike.hours)} Std. Rad` });
+  }
+  // Schlaf: Nächte mit mindestens deinem Bedarf
+  const nights = list.filter((d) => d.sleepMin != null && isNum(d.need?.total));
+  if (nights.length >= 7) {
+    const enough = nights.filter((d) => d.sleepMin >= d.need.total).length;
+    const pctN = Math.round((100 * enough) / nights.length);
+    const avgSleep = fmtDur(mean(nights.map((d) => d.sleepMin)));
+    if (pctN >= 20) cards.push({ key: 'sleep', title: 'Genug geschlafen', big: String(enough), unit: `von ${nights.length} Nächten`, sub: `${pctN} % deiner Nächte deckten deinen Bedarf · Ø ${avgSleep} Std.`, share: `${pctN} % der Nächte genug Schlaf` });
+    // Kaum eine Nacht mit vollem Bedarf: der Schnitt als Zahl, der Anteil ehrlich im Satz (nicht im geteilten Bild)
+    else cards.push({ key: 'sleep', title: 'Dein Schlaf', big: avgSleep, unit: 'Std. pro Nacht im Schnitt', sub: `${enough ? `Nur ${enough} von ${nights.length} Nächten deckten` : `Keine deiner ${nights.length} Nächte deckte`} deinen vollen Bedarf (Ø ${fmtDur(mean(nights.map((d) => d.need.total)))} Std.) – hier steckt dein größtes Potenzial.`, tone: 'bad', share: null });
+  }
+  // Herz: die ersten 30 Tage mit Daten gegen die letzten 30 Tage
+  const firstK = all.indexOf(data[0]);
+  const lastK = idx[idx.length - 1];
+  if (lastK - firstK >= 59) {
+    const win = (from, f) => blockMean(all, from + 29, 30, f, 10);
+    const r0 = win(firstK, (d) => d.rhr);
+    const r1 = win(lastK - 29, (d) => d.rhr);
+    const h0 = win(firstK, (d) => d.hrv);
+    const h1 = win(lastK - 29, (d) => d.hrv);
+    if (r0 != null && r1 != null) {
+      const dr = r1 - r0;
+      const hrvPart = h0 != null && h1 != null ? `HRV ${Math.round(h0)} → ${Math.round(h1)} ms` : '';
+      // Ins geteilte Bild nur Erfolge in Worten: Ruhepuls gesunken, HRV gestiegen (sonst nichts)
+      const wins = [dr <= -0.5 ? 'Ruhepuls gesunken' : '', h0 != null && h1 != null && h1 - h0 >= Math.max(1, h0 * 0.03) ? 'HRV gestiegen' : ''].filter(Boolean);
+      cards.push({
+        key: 'heart',
+        title: 'Dein Herz',
+        big: `${dr > 0 ? '+' : dr < 0 ? '−' : '±'}${de(Math.abs(dr), 1)}`,
+        unit: 'bpm Ruhepuls',
+        sub: `${monthLabel(all[firstK].date.slice(0, 7), false)} gegen jetzt: Ruhepuls ${de(r0, 1)} → ${de(r1, 1)} bpm${hrvPart ? ` · ${hrvPart}` : ''}`,
+        tone: Math.abs(dr) < 0.5 ? 'flat' : dr < 0 ? 'good' : 'bad',
+        share: wins.length ? wins.join(', ') : null,
+      });
+    }
+  }
+  // Puls-Alter: erster Wert im Jahr (braucht 30 Tage) gegen jetzt – mindestens 2 Monate auseinander
+  const ageNow = safeCall(() => healthAge(model, lastK, profile), null);
+  if (ageNow) {
+    let then = null;
+    for (let k = firstK + 29; k <= lastK - 60 && !then; k += 7) {
+      const a = safeCall(() => healthAge(model, k, profile), null);
+      if (a) then = { k, a };
+    }
+    if (then) {
+      const ch = ageNow.pulsAge - then.a.pulsAge;
+      cards.push({ key: 'age', title: 'Puls-Alter', big: `${ch > 0 ? '+' : ch < 0 ? '−' : '±'}${de(Math.abs(ch), 1)}`, unit: 'Jahre', sub: `${de(then.a.pulsAge, 1)} im ${monthLabel(all[then.k].date.slice(0, 7), false)} → ${de(ageNow.pulsAge, 1)} jetzt`, tone: ch < -0.2 ? 'good' : ch > 0.2 ? 'bad' : 'flat', share: null });
+    }
+  }
+  // Infekte: wie früh Puls sie im Rückblick gesehen hat (ab Stufe „erhöht“, bis 3 Tage vorher)
+  const eps = (model.illness?.episodes || []).filter((e) => String(e.s).slice(0, 4) === y);
+  if (eps.length || data.length >= 90) {
+    const leads = eps.map((e) => {
+      const o = model.index?.[e.s];
+      if (o == null) return null;
+      for (let k = Math.max(0, o - 3); k <= o; k++) if ((all[k]?.ill?.level ?? 0) >= 2) return o - k;
+      return null;
+    });
+    const early = leads.filter((x) => isNum(x) && x > 0);
+    const sub = !eps.length
+      ? 'Kein Infekt erfasst – gut durchs Jahr gekommen.'
+      : early.length
+        ? `Puls hat ${early.length === eps.length ? (eps.length === 1 ? 'ihn' : 'alle') : `${early.length} davon`} ${early.length > 1 ? 'im Schnitt ' : ''}${leadText(mean(early))} vorher bemerkt.`
+        : 'Puls hat sie erst am ersten Krankheitstag gesehen – mit jedem Infekt lernt das Modell dazu.';
+    cards.push({ key: 'ill', title: 'Infekte', big: String(eps.length), unit: eps.length === 1 ? 'Infekt' : 'Infekte', sub, share: null });
+  }
+  // Längste grüne Serie
+  const run = greenRun(list);
+  if (run.n >= 2) cards.push({ key: 'green', title: 'Grüne Serie', big: String(run.n), unit: 'Tage grün in Folge', sub: `${dayLabel(run.from)} bis ${dayLabel(run.to)}`, share: `${run.n} Tage grün in Folge` });
+  // Stärkster Lifestyle-Effekt (nur mit Tagebuch – bleibt auf dem Gerät)
+  if (journal && Object.keys(journal).length) {
+    const lever = safeCall(() => strongestLever(model, journal), null);
+    if (lever?.main && isNum(lever.main.value)) {
+      const v = lever.main.value;
+      const n = Object.entries(journal).filter(([date, e]) => date.slice(0, 4) === y && behaved(e, lever.id)).length;
+      cards.push({ key: 'life', title: 'Stärkster Effekt', big: `${v > 0 ? '+' : '−'}${Math.abs(Math.round(v))} %`, unit: `${lever.main.label} nach ${lever.label}`, sub: `${n}× in ${y} – ${v < 0 ? 'hier lohnt sich Verzicht am meisten' : 'das tut dir nachweislich gut'}.`, tone: v < 0 ? 'bad' : 'good', share: null });
+    }
+  }
+  return {
+    year: Number(y),
+    title: `Dein ${y}`,
+    since,
+    sub: since ? `seit ${since}` : 'das ganze Jahr',
+    days: data.length,
+    cards: cards.slice(0, 8),
+  };
+}
+
+/** Text fürs geteilte Bild: nur Erfolge in groben Zahlen – keine Gesundheits-Rohwerte (bpm, ms, Puls-Alter, Infekte, Tagebuch). */
+export function shareLines(review) {
+  if (!review) return [];
+  return [review.title, review.since ? `seit ${review.since}` : '', ...review.cards.map((c) => c.share).filter(Boolean)].filter(Boolean);
+}

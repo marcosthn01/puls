@@ -618,6 +618,52 @@ function hexRgb(hex) {
   return Number.isFinite(n) ? `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}` : '30,224,142';
 }
 
+// ------------------------------------------------------------------ Lange Zeiträume: Wochen- und Monatsmittel
+
+/** Montag der Woche (JJJJ-MM-TT) – Wochen beginnen wie im Kalender am Montag. */
+export function weekStart(iso) {
+  const t = new Date(`${iso}T12:00:00Z`);
+  t.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 6) % 7));
+  return t.toISOString().slice(0, 10);
+}
+
+/**
+ * Zeitraum → Bündelung: bis 3 Monate jeder Tag, 6 Monate und 1 Jahr Wochenmittel, „Alles“ ab 400 Tagen Monatsmittel.
+ * Gibt es höchstens 90 Tage (``n``), bleibt es bei einzelnen Tagen – ein paar Wochenpunkte sagen weniger.
+ */
+export function rangeBucket(range, n) {
+  if ((range && range <= 90) || n <= 90) return null;
+  return !range && n > 400 ? 'month' : 'week';
+}
+
+/**
+ * Tage zu Wochen- bzw. Monatsmitteln (``by``: 'week' | 'month'). ``fields``: { Name: (Tag) → Zahl|null }.
+ * Ergebnis je Bündel: { key, from, to, n, last (letzter Tag), values: { Name: Mittel|null } } – Lücken zählen nicht mit.
+ */
+export function bucketMeans(rows, by, fields) {
+  const out = [];
+  let cur = null;
+  for (const r of rows || []) {
+    if (!r?.date) continue;
+    const key = by === 'month' ? r.date.slice(0, 7) : weekStart(r.date);
+    if (!cur || cur.key !== key) {
+      cur = { key, from: r.date, to: r.date, n: 0, last: r, sums: {}, counts: {} };
+      out.push(cur);
+    }
+    cur.to = r.date;
+    cur.last = r;
+    cur.n++;
+    for (const [name, get] of Object.entries(fields)) {
+      const v = get(r);
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        cur.sums[name] = (cur.sums[name] || 0) + v;
+        cur.counts[name] = (cur.counts[name] || 0) + 1;
+      }
+    }
+  }
+  return out.map(({ sums, counts, ...b }) => ({ ...b, values: Object.fromEntries(Object.keys(fields).map((k) => [k, counts[k] ? sums[k] / counts[k] : null])) }));
+}
+
 // ------------------------------------------------------------------ Achsen: Gitterlinien mit Werten, Wert am letzten Punkt
 
 /** 2–3 runde Gitterwerte zwischen ``lo`` und ``hi`` (Raster 1-2-4-5, ab 10 auch 25). */

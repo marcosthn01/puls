@@ -123,6 +123,8 @@ und so auswertet wie Whoop:
   - abends: Erinnerung zum Schlafengehen
   - freitags: fehlende Intensitätsminuten der Woche · sonntags: Wochenbericht
   - nach dem Walking-Pad: kurze Bestätigung mit deinen Schritten heute
+  - am 1. des Monats (8–21 Uhr): **Monatsrückblick** auf den Vormonat · ab 1. Dezember einmal der Hinweis
+    auf deinen **Jahresrückblick** (beides unter „Monat & Jahr“ abschaltbar)
   - Jede Nachricht hat ein Zeitfenster: Lässt GitHub einen geplanten Lauf aus, holt der nächste Lauf im
     Fenster sie nach (frisch gerechnet, nie veraltet). Ist mehreres auf einmal fällig, kommt **eine**
     Nachricht. Hast du Puls gerade offen, wird nur still abgehakt; Code-Änderungen schicken nichts.
@@ -138,6 +140,12 @@ und so auswertet wie Whoop:
   Reisen, harter Trainingstag). **Stress** (Uhr-Messung aus der HRV) im Tagesverlauf, **Puls-Alter** (wie
   Whoops Healthspan), **Trainingslast**, **Wochenbericht** (Urteil aus denselben Werten wie die Tabelle) und
   **Kalender**.
+- **Rückblicke:** Auf Heute die 3 auffälligsten **Highlights** (Woche gegen Vorwoche, 30 Tage gegen die 30
+  davor, Bestwerte, Serien – höchstens eins davon negativ). In Trends die **Langzeit-Trends** (letzte 3 Monate
+  gegen das Jahr, ab 180 Tagen Daten; deutlich ab einem halben Streuungsmaß der Wochenschnitte), der
+  **Monatsrückblick** mit Archiv und ab 1. Dezember **„Dein <Jahr>“** zum Durchwischen (bei kürzeren Daten
+  ehrlich „seit <Monat>“). Teilen nur auf deinen Tipp, als Bild ohne Gesundheits-Rohwerte; das Fazit vom
+  Coach nur auf Knopfdruck. Verläufe auch über 6 Monate, 1 Jahr und alles (als Wochen- bzw. Monatsschnitte).
 - **Cardio-Fitness** (VO₂max, von Puls selbst geschätzt): aus gleichmäßigen Fahrten mit Leistungsmesser
   (Puls gegen Watt, verlängert bis zum Max-Puls, ACSM), aus Läufen und zügigen Touren mit GPS – sonst als
   grobe Schätzung (Uth bzw. HUNT-Modell mit Taille). Mit Spanne, Stufe für Alter und Geschlecht (FRIEND),

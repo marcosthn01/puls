@@ -77,8 +77,8 @@ test('styles.css: Schriftgrößen nur über Tokens, keine unter 11 px', () => {
   const sizes = [...CSS.matchAll(/font-size:\s*([^;}]+)/g)].map((m) => m[1].trim().replace(/\s*!important$/, ''));
   // Achsen und Endwert: Token mal Skalierung des Diagramms (--axis-k aus app.js), damit sie echt 11 bzw. 12 px groß bleiben
   const raw = sizes.filter((v) => !/^var\(--t-(xs|s|sm|base|md|lg|xl|hero)\)$/.test(v) && v !== 'inherit' && !/^calc\(var\(--t-(xs|s)\) \* var\(--axis-k, 1\)\)$/.test(v));
-  // einzige Ausnahme: das Wort-Zeichen der Start-Animation (34 px, liegt über der Skala)
-  assert.deepEqual(raw, ['34px'], raw.join(', '));
+  // Ausnahmen über der Skala: das Wort-Zeichen der Start-Animation (34 px) und die Story-Zahl im Jahresrückblick (72–128 px)
+  assert.deepEqual(raw, ['34px', 'clamp(72px, 26vw, 128px)'], raw.join(', '));
   const tokens = Object.fromEntries([...CSS.matchAll(/--t-([a-z]+):\s*(\d+)px/g)].map((m) => [m[1], Number(m[2])]));
   assert.ok(Object.values(tokens).every((v) => v >= 11), JSON.stringify(tokens));
 });

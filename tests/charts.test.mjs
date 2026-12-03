@@ -171,3 +171,26 @@ test('P21 Review: Nachtkurve länger als die Schlafphasen – Achse bleibt die d
   // ohne Länge der Nacht: Achse aus der Kurve selbst
   assert.equal(C.nightCurve({ hr, hrv: [], bed: -60 }, clock).match(/data-pts="([^"]+)"/)[1].split('|').length, 10);
 });
+
+// P24: Zeiträume 6 M / 1 J / Alles – Wochen- bzw. Monatsmittel
+test('P24: weekStart, rangeBucket und bucketMeans', () => {
+  assert.equal(C.weekStart('2026-12-03'), '2026-11-30'); // Donnerstag → Montag
+  assert.equal(C.weekStart('2026-11-30'), '2026-11-30');
+  assert.equal(C.weekStart('2026-12-06'), '2026-11-30'); // Sonntag gehört zur Woche davor
+  assert.equal(C.weekStart('2027-01-01'), '2026-12-28'); // über den Jahreswechsel
+  assert.deepEqual([7, 30, 90].map((r) => C.rangeBucket(r, r)), [null, null, null]);
+  assert.deepEqual([C.rangeBucket(180, 180), C.rangeBucket(365, 365), C.rangeBucket(0, 210), C.rangeBucket(0, 401)], ['week', 'week', 'week', 'month']);
+  // erst wenige Wochen Daten: auch bei 6 M / 1 J / Alles einzelne Tage
+  assert.deepEqual([C.rangeBucket(180, 60), C.rangeBucket(365, 90), C.rangeBucket(0, 45), C.rangeBucket(0, 91)], [null, null, null, 'week']);
+  const day = (date, v, w = null) => ({ date, v, w });
+  const rows = [day('2026-11-28', 10), day('2026-11-29', 20, 1), day('2026-11-30', 30), day('2026-12-01', null), day('2026-12-02', 50, 3)];
+  const weeks = C.bucketMeans(rows, 'week', { v: (x) => x.v, w: (x) => x.w });
+  assert.deepEqual(weeks.map((b) => [b.key, b.from, b.to, b.n]), [['2026-11-23', '2026-11-28', '2026-11-29', 2], ['2026-11-30', '2026-11-30', '2026-12-02', 3]]);
+  assert.deepEqual(weeks.map((b) => b.values), [{ v: 15, w: 1 }, { v: 40, w: 3 }]); // Lücken zählen nicht mit
+  assert.equal(weeks[1].last.date, '2026-12-02');
+  const months = C.bucketMeans(rows, 'month', { v: (x) => x.v, w: (x) => x.w });
+  assert.deepEqual(months.map((b) => [b.key, b.values.v, b.values.w]), [['2026-11', 20, 1], ['2026-12', 50, 3]]);
+  // ohne Werte: null statt 0
+  assert.deepEqual(C.bucketMeans([day('2026-12-01', null)], 'week', { v: (x) => x.v })[0].values, { v: null });
+  assert.deepEqual(C.bucketMeans(null, 'week', {}), []);
+});

@@ -92,9 +92,14 @@ function localDate(now) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
-export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
-  const r = rng(seed);
-  const r2 = rng(seed + 9001); // Feindaten (P21): eigener Zufall, die übrigen Demo-Werte bleiben gleich
+/**
+ * ``history``: zusätzliche ältere Tage vor den ``days`` Tagen (für Langzeit-Trends und Jahresrückblick). Sie haben
+ * eigenen Zufall und beginnen mit etwas höherem Ruhepuls und tieferer HRV; die letzten ``days`` Tage bleiben genau
+ * wie ohne ``history``.
+ */
+export function makeDemoStore({ now = new Date(), days = 90, seed = 11, history = 0 } = {}) {
+  let r = history > 0 ? rng(seed + 4242) : rng(seed);
+  let r2 = history > 0 ? rng(seed + 4242 + 9001) : rng(seed + 9001); // Feindaten (P21): eigener Zufall, die übrigen Demo-Werte bleiben gleich
   const gauss = () => {
     let u = 0;
     for (let k = 0; k < 6; k++) u += r();
@@ -113,11 +118,21 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
   let prevB = {}; // Verhalten vom Vortag (Morgen-Check)
   const store = { v: 1, demo: true, tz: 'Europe/Berlin', generated: now.toISOString(), profile: { sex: 'male', birthYear: 1993 }, days: {}, journal: {}, status: { auth: 'ok', sync: 'ok' } };
 
-  for (let n = days - 1; n >= 0; n--) {
+  for (let n = days + history - 1; n >= 0; n--) {
+    // Übergang von der Vorgeschichte: Zufall und Zustand wie bei einer Demo ohne ``history``
+    if (history > 0 && n === days - 1) {
+      r = rng(seed);
+      r2 = rng(seed + 9001);
+      fatigue = 0;
+      prevB = {};
+    }
+    const old = n >= days ? (n - days + 1) / history : 0; // 1 = ältester Tag der Vorgeschichte
+    const nh = n - days; // Tag in der Vorgeschichte (0 = jüngster)
     const date = addDays(today, -n);
     const wd = new Date(date + 'T12:00:00Z').getUTCDay();
     const isToday = n === 0;
-    const sick = n >= 34 && n <= 38 ? 1 - Math.abs(n - 36) / 3 : 0; // Erkältung vor ~5 Wochen
+    // Erkältung vor ~5 Wochen; in der Vorgeschichte eine zweite, etwa 2 Monate vor deren Ende
+    const sick = n >= 34 && n <= 38 ? 1 - Math.abs(n - 36) / 3 : nh >= 58 && nh <= 62 ? 1 - Math.abs(nh - 60) / 3 : 0;
     const wkNight = wd === 6 || wd === 0; // Nacht Fr→Sa bzw. Sa→So
     const party = !!prevB.alkohol;
     const fx = (prevB.spaetessen ? -0.07 : 0) + (prevB.koffein ? -0.03 : 0) + (prevB.meditation ? 0.05 : 0) + (prevB.stress ? -0.04 : 0);
@@ -130,8 +145,8 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
     const dur = Math.round(inBed * eff);
     const deepPct = Math.max(0.07, 0.17 + gauss() * 0.03 - (party ? 0.05 : 0) - fatigue * 0.02 - (prevB.spaetessen || prevB.koffein ? 0.025 : 0));
     const remPct = Math.max(0.1, 0.22 + gauss() * 0.03 - (party ? 0.04 : 0));
-    const hrv = Math.round(hrvBase * Math.exp(gauss() * 0.08 - fatigue * 0.12 - sick * 0.35 - (party ? 0.12 : 0) + fx + (dur - 450) / 1500));
-    const rhr = Math.round(rhrBase + gauss() * 1.2 + fatigue * 2 + sick * 7 + (party ? 4 : 0));
+    const hrv = Math.round(hrvBase * Math.exp(gauss() * 0.08 - fatigue * 0.12 - sick * 0.35 - (party ? 0.12 : 0) + fx + (dur - 450) / 1500 - old * 0.1));
+    const rhr = Math.round(rhrBase + gauss() * 1.2 + fatigue * 2 + sick * 7 + (party ? 4 : 0) + old * 3);
     const resp = Math.round((14.2 + gauss() * 0.3 + sick * 1.6) * 10) / 10;
     const levels = [];
     if (n < 14) {
@@ -254,7 +269,7 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
       if (r() < 0.45) b.bildschirm = true;
       if (wd >= 1 && wd <= 5 && r() < 0.25) b.stress = true;
       if (r() < 0.2) b.meditation = true;
-      if (sick > 0.2 && n <= 36) b.krank = true; // Symptome ab dem Höhepunkt – Körper-Signale kommen 1–2 Tage früher (wie in Studien)
+      if (sick > 0.2 && (n <= 36 || (nh >= 0 && nh <= 60))) b.krank = true; // Symptome ab dem Höhepunkt – Körper-Signale kommen 1–2 Tage früher (wie in Studien)
       prevB = b;
       // gestern bleibt offen, damit der Morgen-Check in der Demo erscheint
       if (n > 1 && r() < 0.85) store.journal[date] = { _done: true, ...b };

@@ -11,6 +11,7 @@ export const CARDS = [
   ['review', 'Rückblick am Abend'],
   ['bed', 'Schlafenszeit'],
   ['metrics', 'Kennzahlen'],
+  ['highlights', 'Highlights'],
   ['acts', 'Aktivitäten'],
   ['food', 'Ernährung'],
   ['insights', 'Hinweise'],

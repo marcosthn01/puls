@@ -1,7 +1,7 @@
 // Puls – Oberfläche. Lädt data.enc.json, entschlüsselt sie auf dem Gerät und zeigt die Auswertung.
 
 import * as E from './engine.js';
-import { actHrCurve, arcGauge, armTips, bars, dotStrip, esc, hrCurve, hypnogram, innerOrb, lines, nightCurve, ring, sleepWindows, strainGauge, orb, startOrbs, tipBusy, wakeMotion, wireTips, zonesIn, holdMotion, MOTION_MS } from './charts.js';
+import { actHrCurve, arcGauge, armTips, bars, bucketMeans, dotStrip, esc, hrCurve, hypnogram, innerOrb, lines, nightCurve, rangeBucket, ring, sleepWindows, strainGauge, orb, startOrbs, tipBusy, wakeMotion, wireTips, zonesIn, holdMotion, MOTION_MS } from './charts.js';
 import { isBox, newKey, openBox, sealBox } from './crypto.js';
 import * as Backup from './backup.js';
 import * as Inf from './infekt.js';
@@ -57,6 +57,7 @@ const LS = {
   pauses: 'puls.pauses', // Krankheitsmodus und Urlaub: [{ s, u, e?, k, inf?, f? }]
   sickAsked: 'puls.sickAsked', // Vorschlag „Krankheitsmodus“ zuletzt abgelehnt am …
   streakSeen: 'puls.streakSeen', // schon gefeierte Serien-Meilensteine
+  yearSeen: 'puls.yearSeen', // Jahresrückblick dieses Jahres schon geöffnet
 };
 
 const PUSH_KINDS = [
@@ -68,6 +69,7 @@ const PUSH_KINDS = [
   ['bedtime', 'Schlafenszeit', 'kurz bevor du ins Bett solltest'],
   ['weekly', 'Woche', 'freitags Wochenziel, sonntags Wochenbericht'],
   ['pad', 'Walking-Pad', 'kurze Bestätigung nach dem Laufen'],
+  ['monthly', 'Monat & Jahr', 'am 1. des Monats dein Monatsrückblick, ab 1. Dezember einmal der Hinweis auf deinen Jahresrückblick'],
 ];
 
 /** localStorage mit Zwischenspeicher (siehe lscache.js): jeder Schlüssel wird nur einmal gelesen.
@@ -94,7 +96,7 @@ const state = {
   stale: null, // { kind } – gezeigt wird der letzte Stand, weil frische Daten gerade nicht kamen
   lastFetch: 0,
   syncing: false,
-  range: [7, 30, 90].includes(ls.get(LS.range)) ? ls.get(LS.range) : 30,
+  range: [7, 30, 90, 180, 365, 0].includes(ls.get(LS.range)) ? ls.get(LS.range) : 30, // 0 = alles
   // Nächstes Zeichnen: 'full' = Aufbau mit Hochzählen (erster Start, neue Daten), 'soft' = kurz überblenden (Tab, Tag)
   animate: 'full',
   sheet: null,
@@ -102,6 +104,7 @@ const state = {
   showAllInsights: false,
   showAllMetrics: false,
   recChart: 'hrv', // Verlauf auf Recovery: HRV, Ruhepuls oder Recovery
+  recapYm: null, // Monatsrückblick: gewählter Monat (null = letzter ganzer Monat)
   chat: { busy: false, stream: null, status: '', error: '' },
   sync: null, // { t0, stage } während eines Abrufs
 };
@@ -171,6 +174,7 @@ const I = {
   star: svg('<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>'),
   lungs: svg('<path d="M12 4v8"/><path d="M12 12c-1.5-1-3-1-3 1v5c0 1.7-1.6 2.5-3 1.8C4.7 19.2 4 17.8 4 16v-3.5C4 9 6 7 8 7c1.6 0 2.5 1.6 2.5 3"/><path d="M12 12c1.5-1 3-1 3 1v5c0 1.7 1.6 2.5 3 1.8 1.3-.6 2-2 2-3.8v-3.5C20 9 18 7 16 7c-1.6 0-2.5 1.6-2.5 3"/>'),
   trophy: svg('<path d="M8 21h8M12 16v5"/><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3"/>'),
+  share: svg('<path d="M12 15V3"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>'),
 };
 const actIcon = (a = {}) => {
   const type = String(a.type || '');
@@ -733,7 +737,8 @@ async function startDemo() {
   resetRetry();
   state.stale = null;
   const { makeDemoStore } = await import('./demo.js');
-  const store = makeDemoStore({ now: new Date() });
+  // 120 Tage Vorgeschichte: Langzeit-Trends und Jahresrückblick („seit Mai“) zeigen sich auch in der Demo
+  const store = makeDemoStore({ now: new Date(), history: 120 });
   state.demo = true;
   state.demoJournal = store.journal || {};
   state.demoFood = demoFood();
@@ -744,6 +749,7 @@ async function startDemo() {
   state.demoGoals = {};
   state.demoSickAsked = null;
   state.demoStreakSeen = {};
+  state.demoYearSeen = null;
   ls.set(LS.demo, true);
   setStore(store);
 }
@@ -1696,14 +1702,69 @@ function tile(k, v, unit = '', s = '') {
 function rowLink(icon, color, title, sub, act, extra = '') {
   return `<button class="rowlink" ${act}><span class="ic" style="color:${color}">${icon}</span><span class="rl"><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span>${extra}<span class="chev">${I.chevron}</span></button>`;
 }
+/** Zeiträume im Verlauf: [Tage (0 = alles), kurz, lang]. Ab 6 Monaten als Wochen- bzw. Monatsmittel. */
+const RANGES = [[7, '1 W', '1 Woche'], [30, '1 M', '1 Monat'], [90, '3 M', '3 Monate'], [180, '6 M', '6 Monate'], [365, '1 J', '1 Jahr'], [0, 'Alles', 'alle Daten']];
 function rangeSeg() {
-  return `<div class="seg">${[7, 30, 90].map((r) => `<button data-range="${r}" class="${state.range === r ? 'on' : ''}">${r === 7 ? '1 Woche' : r === 30 ? '1 Monat' : '3 Monate'}</button>`).join('')}</div>`;
+  return `<div class="seg ranges" role="group" aria-label="Zeitraum">${RANGES.map(([r, short, long]) => `<button data-range="${r}" class="${state.range === r ? 'on' : ''}" aria-label="${long}" aria-pressed="${state.range === r}">${short}</button>`).join('')}</div>`;
 }
+/** Zeitraum als Satzanfang. */
+const rangeText = () => ({ 7: 'Diese Woche', 30: 'Im letzten Monat', 90: 'In den letzten 3 Monaten', 180: 'In den letzten 6 Monaten', 365: 'Im letzten Jahr' })[state.range] || 'Seit Beginn deiner Daten';
+/** Einzelne Tage mit Punkten (bis 1 Monat). */
+const denseRange = () => state.range > 0 && state.range <= 30;
+const monthShort = (iso) => `${E.MONTHS[Number(iso.slice(5, 7)) - 1].slice(0, 3)}${iso.slice(5, 7) === '01' ? ` ${iso.slice(2, 4)}` : ''}`;
+/** Was die Verlaufs-Diagramme je Woche bzw. Monat mitteln. */
+const AGG_FIELDS = {
+  hrv: (x) => x.hrv,
+  level: (x) => x.hrvStatus?.level,
+  lo: (x) => x.hrvNormal?.[0],
+  hi: (x) => x.hrvNormal?.[1],
+  rhr: (x) => x.rhr,
+  recovery: (x) => x.recovery,
+  sleepMin: (x) => x.sleepMin,
+  perf: (x) => x.perf,
+  need: (x) => (x.sleepMin != null ? x.need?.total : null),
+  bed: (x) => x.sleep?.bed,
+  wake: (x) => x.sleep?.wake,
+  strain: (x) => x.strain,
+  score: (x) => x.sleepScore?.value,
+};
+/**
+ * Verlauf im gewählten Zeitraum: ``raw`` die Tage, ``span`` die Punkte im Diagramm – bis 3 Monate die Tage selbst,
+ * darüber Wochen- bzw. Monatsmittel (``agg``) im Format eines Tages, damit alle Karten sie gleich zeichnen.
+ */
 function trendSpan() {
   const i = state.sel;
-  const span = state.model.days.slice(Math.max(0, i - state.range + 1), i + 1);
-  return { span, labels: span.map((x) => (state.range === 7 ? wdShort(x.date) : shortDate(x.date))), every: state.range === 7 ? 1 : state.range === 30 ? 7 : 21 };
+  const r = state.range;
+  const raw = state.model.days.slice(r ? Math.max(0, i - r + 1) : 0, i + 1);
+  const by = rangeBucket(r, raw.length);
+  // 6 M / 1 J / Alles mit erst wenigen Wochen Daten: einzelne Tage, Beschriftung wie bei 1 bzw. 3 Monaten
+  if (!by) return { span: raw, raw, agg: null, labels: raw.map((x) => (r === 7 ? wdShort(x.date) : shortDate(x.date))), every: r === 7 ? 1 : r === 30 || (!(r && r <= 90) && raw.length <= 45) ? 7 : 21 };
+  const span = bucketMeans(raw, by, AGG_FIELDS).map((b) => {
+    const v = b.values;
+    const rec = v.recovery == null ? null : Math.round(v.recovery);
+    return {
+      date: b.from,
+      i: b.last.i,
+      agg: by,
+      hrv: v.hrv,
+      hrvStatus: v.level == null ? null : { level: v.level },
+      hrvNormal: v.lo != null && v.hi != null ? [v.lo, v.hi] : null,
+      rhr: v.rhr,
+      rhr3: null,
+      recovery: rec,
+      zone: rec == null ? null : E.zoneOf(rec),
+      sleepMin: v.sleepMin,
+      perf: v.perf,
+      need: { total: v.need },
+      sleep: v.bed != null && v.wake != null ? { bed: v.bed, wake: v.wake } : null,
+      strain: v.strain,
+      sleepScore: v.score == null ? null : { value: Math.round(v.score) },
+    };
+  });
+  return { span, raw, agg: by, labels: span.map((x) => (by === 'month' ? monthShort(x.date) : shortDate(x.date))), every: Math.max(1, Math.ceil(span.length / 5)) };
 }
+/** Legende: was ein Punkt im Verlauf ist. */
+const pointName = (agg, night = true) => (agg === 'month' ? 'Monatsschnitt' : agg === 'week' ? 'Wochenschnitt' : night ? 'Nacht' : 'Tag');
 
 function dials(d, anim) {
   const y = state.model.days[d.i - 1];
@@ -1871,6 +1932,7 @@ function viewToday(anim) {
     isLatest ? safe(() => illQuestionCard(m)) : '',
     isLatest ? safe(() => sportQuestionCard(m)) : '',
     isLatest ? safe(() => watchSyncRow(m)) : '',
+    isLatest ? safe(yearHintRow) : '',
     safe(() => hrAlertRow(m, i)),
     safe(() => illnessRow(m, i)),
     safe(() => healthRow(m, i)),
@@ -1887,6 +1949,7 @@ function viewToday(anim) {
     review: () => reviewCard(m, i, { tonight: L.hidden.includes('bed') || !safe(() => bedCard(m, i)) }),
     bed: () => bedCard(m, i),
     metrics: () => metricsCard(m, i, L),
+    highlights: () => highlightsCard(m, i),
     // Eine erledigte Einheit steht schon in der Training-Karte
     acts: () => (isLatest && !L.hidden.includes('training') && soloDone(safe(() => planFor(i), null), d) ? '' : dayCard(d, { sleep: false })),
     food: () => (isLatest ? nutritionRow(m, i) : ''),
@@ -4181,7 +4244,7 @@ function feelRecCard(m, i) {
 /** Verlauf auf Recovery: eine Karte, umschaltbar zwischen HRV, Ruhepuls und Recovery. */
 function recTrendCard(m, i) {
   const d = m.days[i];
-  const { span, labels, every } = trendSpan();
+  const { span, raw, labels, every, agg } = trendSpan();
   const k = ['hrv', 'rhr', 'recovery'].includes(state.recChart) ? state.recChart : 'hrv';
   const chips = [['hrv', 'HRV'], ['rhr', 'Ruhepuls'], ['recovery', 'Recovery']]
     .map(([key, label]) => `<button class="qchip ${k === key ? 'on' : ''}" data-act="rec-chart" data-k="${key}" aria-pressed="${k === key}">${label}</button>`)
@@ -4191,27 +4254,29 @@ function recTrendCard(m, i) {
     // Linie = gefiltertes HRV-Niveau – dasselbe, das der HRV-Status gegen den Normalbereich prüft
     const hs = d.hrvStatus;
     const hrvNote = hs?.state && d.hrvNormal
-      ? `HRV-Niveau ${Math.round(hs.level)} ms – ${hs.state === 'low' ? '<span class="down">unter</span>' : hs.state === 'high' ? '<span class="up">über</span>' : 'in'} deinem Normalbereich (${Math.round(d.hrvNormal[0])}–${Math.round(d.hrvNormal[1])}). Trend: ${trendWord(E.trend(span.map((x) => x.hrv))) || '–'}. Höher ist besser.`
+      ? `HRV-Niveau ${Math.round(hs.level)} ms – ${hs.state === 'low' ? '<span class="down">unter</span>' : hs.state === 'high' ? '<span class="up">über</span>' : 'in'} deinem Normalbereich (${Math.round(d.hrvNormal[0])}–${Math.round(d.hrvNormal[1])}). Trend: ${trendWord(E.trend(raw.map((x) => x.hrv))) || '–'}. Höher ist besser.`
       : 'Höher ist besser. Der Normalbereich erscheint nach 3 Wochen Daten.';
     body = `${lazyChart(() => lines({
       series: [
-        { values: span.map((x) => x.hrv), color: 'var(--c-hr)', width: 1.2, opacity: 0.5, dots: state.range <= 30 },
+        { values: span.map((x) => x.hrv), color: 'var(--c-hr)', width: 1.2, opacity: 0.5, dots: denseRange() },
         { values: span.map((x) => x.hrvStatus?.level ?? null), color: 'var(--c-hr)', width: 2.5 },
       ],
       band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) },
       labels,
       every,
       unit: 'ms',
-    }))}<div class="legend"><span>● Nacht</span><span>— Niveau (gefiltert)</span><span><i style="background:var(--band)"></i>dein Normalbereich</span></div>${note(hrvNote)}`;
+    }))}<div class="legend"><span>● ${pointName(agg)}</span><span>— Niveau (gefiltert)</span><span><i style="background:var(--band)"></i>dein Normalbereich</span></div>${note(hrvNote)}`;
   } else if (k === 'rhr') {
-    const rhrs = span.map((x) => x.rhr).filter(isNum);
-    body = `${lazyChart(() => lines({ series: [{ values: span.map((x) => x.rhr), color: 'var(--c-hr)', width: 1.2, opacity: 0.55, dots: state.range <= 30 }, { values: span.map((x) => x.rhr3), color: 'var(--c-hr)', width: 2.5 }], labels, every, unit: 'bpm' }))}
-      <div class="legend"><span>● Nacht</span><span>— 3-Tage-Schnitt</span></div>
-      ${rhrs.length ? note(`Schnitt ${de1(E.mean(rhrs))} bpm · niedrigster ${Math.min(...rhrs)}, höchster ${Math.max(...rhrs)}. Trend: ${trendWord(E.trend(span.map((x) => x.rhr)), false) || '–'}. Niedriger ist besser – ein Anstieg um 3+ bpm deutet auf Stress, Alkohol oder einen Infekt.`) : ''}`;
+    const rhrs = raw.map((x) => x.rhr).filter(isNum);
+    // Wochen- und Monatsmittel: eine Linie (der 3-Tage-Schnitt glättet dort nichts mehr)
+    const series = agg ? [{ values: span.map((x) => x.rhr), color: 'var(--c-hr)', width: 2.5 }] : [{ values: span.map((x) => x.rhr), color: 'var(--c-hr)', width: 1.2, opacity: 0.55, dots: denseRange() }, { values: span.map((x) => x.rhr3), color: 'var(--c-hr)', width: 2.5 }];
+    body = `${lazyChart(() => lines({ series, labels, every, unit: 'bpm' }))}
+      <div class="legend">${agg ? `<span>— ${pointName(agg)}</span>` : '<span>● Nacht</span><span>— 3-Tage-Schnitt</span>'}</div>
+      ${rhrs.length ? note(`Schnitt ${de1(E.mean(rhrs))} bpm · niedrigster ${Math.min(...rhrs)}, höchster ${Math.max(...rhrs)}. Trend: ${trendWord(E.trend(raw.map((x) => x.rhr)), false) || '–'}. Niedriger ist besser – ein Anstieg um 3+ bpm deutet auf Stress, Alkohol oder einen Infekt.`) : ''}`;
   } else {
-    const recs = span.map((x) => x.recovery).filter(isNum);
+    const recs = raw.map((x) => x.recovery).filter(isNum);
     body = `${lazyChart(() => bars({ values: span.map((x) => ({ v: x.recovery, color: zoneColor(x.zone) })), labels, every, max: 100, refs: [{ v: 67, color: 'var(--grid)', dash: true }, { v: 34, color: 'var(--grid)', dash: true }] }), 130)}
-      ${recs.length ? note(`Ø ${Math.round(E.mean(recs))} % · <span class="up">${span.filter((x) => x.zone === 'green').length} grün</span>, <span style="color:var(--yellow)">${span.filter((x) => x.zone === 'yellow').length} gelb</span>, <span class="down">${span.filter((x) => x.zone === 'red').length} rot</span>`) : ''}`;
+      ${recs.length ? note(`Ø ${Math.round(E.mean(recs))} %${agg ? ` · Säule = ${pointName(agg)}` : ''} · <span class="up">${raw.filter((x) => x.zone === 'green').length} grün</span>, <span style="color:var(--yellow)">${raw.filter((x) => x.zone === 'yellow').length} gelb</span>, <span class="down">${raw.filter((x) => x.zone === 'red').length} rot</span>${agg ? ' Tage' : ''}`) : ''}`;
   }
   return `<section class="card rectrend" aria-label="Verlauf ${k === 'hrv' ? 'HRV' : k === 'rhr' ? 'Ruhepuls' : 'Recovery'}"><div class="qchips rt-chips" role="group">${chips}${k === 'hrv' ? infoBtn('hrv') : ''}</div>${body}</section>`;
 }
@@ -4609,7 +4674,7 @@ function viewSleep(anim) {
   parts.push(safe(() => breathCard(m, i)));
   parts.push(safe(() => chronoCard(m, i)));
 
-  const { span, labels, every } = trendSpan();
+  const { span, raw, labels, every, agg } = trendSpan();
   parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
   parts.push(
     safe(() => card(
@@ -4617,22 +4682,22 @@ function viewSleep(anim) {
       `${lazyChart(() => bars({
         // Serie immer in Schlaf-Farbe; wie gut die Nacht war, zeigt die Deckkraft
         values: span.map((n) => ({ v: n.sleepMin != null ? n.sleepMin / 60 : null, color: n.perf == null ? 'var(--track)' : 'var(--c-sleep)', opacity: n.perf == null || n.perf >= 85 ? null : n.perf >= 70 ? 0.6 : 0.32 })),
-        line: span.map((n) => n.need.total / 60),
+        line: span.map((n) => (isNum(n.need?.total) ? n.need.total / 60 : null)),
         labels,
         every,
         min: 0,
         unit: 'Std.',
         fmt: (v) => E.fmtDur(v * 60),
-      }), 130)}<div class="legend"><span><i style="background:var(--c-sleep)"></i>≥ 85 %</span><span><i style="background:var(--c-sleep);opacity:.6"></i>70–84 %</span><span><i style="background:var(--c-sleep);opacity:.32"></i>&lt; 70 %</span><span>— Bedarf</span></div>${sleepNote(span)}`,
+      }), 130)}<div class="legend"><span><i style="background:var(--c-sleep)"></i>≥ 85 %</span><span><i style="background:var(--c-sleep);opacity:.6"></i>70–84 %</span><span><i style="background:var(--c-sleep);opacity:.32"></i>&lt; 70 %</span><span>— Bedarf</span>${agg ? `<span>Säule = ${pointName(agg)}</span>` : ''}</div>${sleepNote(raw)}`,
     )),
   );
-  parts.push(safe(() => sleepScoreTrend(span, labels, every)));
-  // Schlafenszeiten im gewählten Zeitraum (1 Woche, 1 Monat, 3 Monate)
-  const beds = span.map((n) => n.sleep?.bed).filter(isNum);
-  const wakes = span.map((n) => n.sleep?.wake).filter(isNum);
+  parts.push(safe(() => sleepScoreTrend(span, labels, every, raw)));
+  // Schlafenszeiten im gewählten Zeitraum (ab 6 Monaten als Wochen- bzw. Monatsmittel)
+  const beds = raw.map((n) => n.sleep?.bed).filter(isNum);
+  const wakes = raw.map((n) => n.sleep?.wake).filter(isNum);
   const sri14 = d.sri14 != null ? ` Regelmäßigkeit (SRI, 14 Tage): <span class="${sriClass(d.sri14)}">${d.sri14}</span> – Ziel ab ${E.SRI_GOAL}.` : '';
   parts.push(safe(() => card('Schlafenszeiten', `${lazyChart(() => sleepWindows(span.map((n, k) => ({ bed: n.sleep?.bed ?? null, wake: n.sleep?.wake ?? null, label: labels[k] })), clockDE, { every }), 150)}
-    ${beds.length >= 3 ? note(`${state.range === 7 ? 'Diese Woche' : state.range === 30 ? 'Im letzten Monat' : 'In den letzten 3 Monaten'} im Schnitt eingeschlafen um ${clockDE(E.mean(beds))} (±${Math.round(E.sd(beds) || 0)} Min.), aufgewacht um ${clockDE(E.mean(wakes))} (±${Math.round(E.sd(wakes) || 0)} Min.). Je gleichmäßiger, desto besser deine Recovery.${sri14}`) : ''}`)));
+    ${beds.length >= 3 ? note(`${rangeText()} im Schnitt eingeschlafen um ${clockDE(E.mean(beds))} (±${Math.round(E.sd(beds) || 0)} Min.), aufgewacht um ${clockDE(E.mean(wakes))} (±${Math.round(E.sd(wakes) || 0)} Min.). Je gleichmäßiger, desto besser deine Recovery.${sri14}`) : ''}`)));
   return parts.join('');
 }
 
@@ -4711,10 +4776,11 @@ function breathCard(m, i) {
 }
 
 /** Schlaf-Score im Verlauf (Balken in der Farbe der Stufe). */
-function sleepScoreTrend(span, labels, every) {
+function sleepScoreTrend(span, labels, every, raw = span) {
   const vals = span.map((n) => n.sleepScore?.value ?? null);
-  const nums = vals.filter(isNum);
-  if (nums.length < 2) return '';
+  // Zählen immer über die Nächte – auch wenn das Diagramm Wochen- oder Monatsmittel zeigt
+  const nums = raw.map((n) => n.sleepScore?.value ?? null).filter(isNum);
+  if (nums.length < 2 || vals.filter(isNum).length < 2) return '';
   const good = nums.filter((v) => v >= 70).length;
   return card('Schlaf-Score', `${lazyChart(() => bars({ values: vals.map((v) => ({ v, color: v == null ? 'var(--track)' : sleepScoreColor(v) })), labels, every, max: 100, refs: [{ v: 85, color: 'var(--grid)', dash: true }, { v: 70, color: 'var(--grid)', dash: true }] }), 130)}
     <div class="legend"><span><i style="background:var(--green)"></i>ab 70 (hoch)</span><span><i style="background:var(--yellow)"></i>55–69</span><span><i style="background:var(--red)"></i>unter 55</span></div>
@@ -4969,15 +5035,18 @@ function viewStrain(anim) {
   parts.push(safe(() => cardioCard(m, i)));
   parts.push(safe(() => effCard(m, i)));
   parts.push(safe(() => recordsCard(m)));
-  const { span, labels, every } = trendSpan();
-  const avg7 = span.map((x) => {
-    const w = m.days.slice(Math.max(0, x.i - 6), x.i + 1).map((y) => y.strain).filter(isNum);
-    return w.length >= 3 ? E.mean(w) : null;
-  });
+  const { span, raw, labels, every, agg } = trendSpan();
+  // 7-Tage-Schnitt nur bei einzelnen Tagen (Wochen- und Monatsmittel sind schon geglättet)
+  const avg7 = agg
+    ? null
+    : span.map((x) => {
+        const w = m.days.slice(Math.max(0, x.i - 6), x.i + 1).map((y) => y.strain).filter(isNum);
+        return w.length >= 3 ? E.mean(w) : null;
+      });
   parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
-  const strains = span.filter((x) => x.strain != null);
+  const strains = raw.filter((x) => x.strain != null);
   const peak = strains.length ? strains.reduce((a, b) => (b.strain > a.strain ? b : a)) : null;
-  parts.push(safe(() => card('Strain', `${lazyChart(() => bars({ values: span.map((x) => ({ v: x.strain, color: 'var(--c-strain)' })), line: avg7, labels, every, max: 21 }), 130)}<div class="legend"><span><i style="background:var(--c-strain)"></i>pro Tag</span><span>— 7-Tage-Schnitt</span></div>
+  parts.push(safe(() => card('Strain', `${lazyChart(() => bars({ values: span.map((x) => ({ v: x.strain, color: 'var(--c-strain)' })), line: avg7, labels, every, max: 21 }), 130)}<div class="legend">${agg ? `<span><i style="background:var(--c-strain)"></i>${pointName(agg, false)}</span>` : '<span><i style="background:var(--c-strain)"></i>pro Tag</span><span>— 7-Tage-Schnitt</span>'}</div>
     ${peak ? note(`Ø ${de1(E.mean(strains.map((x) => x.strain)))} pro Tag · höchster ${de1(peak.strain)} am ${shortDate(peak.date)} · ${strains.filter((x) => x.strain >= 14).length} harte Tage (ab 14).`) : ''}`)));
   return parts.join('');
 }
@@ -5067,6 +5136,10 @@ function viewTrends() {
     return `<tr><td>${x.label}</td><td>${fmt(x.cur)}</td><td class="muted">${x.prev == null ? '–' : fmt(x.prev)}</td><td class="${tone}">${x.delta == null ? '' : fmtDelta(x.delta)}</td></tr>`;
   };
   const parts = [];
+  // Jahresrückblick im Dezember und Januar ganz oben, sonst nach dem Monatsrückblick
+  const yearTop = E.reviewFresh(todayIso());
+  if (yearTop) parts.push(safe(yearCard));
+  parts.push(safe(() => longTrendsCard(m)));
   parts.push(safe(() => `<section class="card"><h2>Wochenbericht</h2>
     <div class="verdict ${w.verdict.tone}">${esc(w.verdict.label)}</div>
     <p style="margin:10px 0">${esc(w.verdict.text)}</p>
@@ -5077,6 +5150,8 @@ function viewTrends() {
     </table></section>`));
   parts.push(safe(() => influencesCard(m)));
   parts.push(safe(() => monthCard(m)));
+  parts.push(safe(() => monthRecapCard(m)));
+  if (!yearTop) parts.push(safe(yearCard));
   parts.push(safe(() => calendarCard(m)));
   parts.push(safe(() => habitsCard(m)));
   parts.push(safe(() => journalListCard(m)));
@@ -5092,6 +5167,409 @@ function viewTrends() {
   parts.push(safe(() => card('Wochenschnitt Recovery', lazyChart(() => bars({ values: wavg((x) => x.recovery).map((v) => ({ v, color: v == null ? 'var(--track)' : scoreColor(v) })), labels: wl, every: 3, max: 100 }), 130))));
   parts.push(safe(() => card('Wochenschnitt Schlaf', lazyChart(() => bars({ values: wavg((x) => (x.sleepMin == null ? null : x.sleepMin / 60)).map((v) => ({ v, color: 'var(--c-sleep)' })), labels: wl, every: 3, min: 0, unit: 'Std.', fmt: (v) => E.fmtDur(v * 60) }), 130))));
   return parts.join('');
+}
+
+// ------------------------------------------------------------------ Rückblicke: Highlights, Langzeit-Trends, Monat, Jahr
+
+/** Teure Rückblick-Rechnungen nur einmal je Modell – neu bei neuen Daten, Tagebuch, Pausen oder Profil. */
+const recapMemo = { deps: [], map: new Map() };
+function memo(key, fn) {
+  // ls.get liefert jedes Mal eine Kopie – Pausen und Profil darum als Text vergleichen
+  const deps = [state.model, journal(), JSON.stringify(pauses()), JSON.stringify(profile())];
+  if (deps.some((x, k) => x !== recapMemo.deps[k])) {
+    recapMemo.deps = deps;
+    recapMemo.map.clear();
+  }
+  if (!recapMemo.map.has(key)) recapMemo.map.set(key, fn());
+  return recapMemo.map.get(key);
+}
+
+const HL_KIND = { week: 'Woche', month: '30 Tage', best: 'Bestwert', record: 'Rekord', streak: 'Serie' };
+
+/** Highlights auf „Heute“: die 3 stärksten Veränderungen als Karussell – je 2 Balken (vorher/jetzt) und ein Satz. */
+function highlightsCard(m, i) {
+  const d = m.days[i];
+  const list = memo(`hl|${i}|${todayIso()}`, () => E.highlights(m, i, { journal: journal(), pauses: pauses(), partial: d.date === todayIso() }));
+  if (!list?.length) return '';
+  const item = (h) => {
+    const vs = h.bars.map((b) => b.v).filter(isNum);
+    const hi = Math.max(...vs);
+    const lo = Math.min(...vs);
+    // Balken ab 60 % des kleineren Werts: kleine Unterschiede bleiben sichtbar, die Reihenfolge stimmt
+    const base = lo > 0 ? lo * 0.6 : 0;
+    const w = (v) => (!isNum(v) ? 0 : hi > base ? 15 + (85 * (v - base)) / (hi - base) : 100);
+    const rows = h.bars
+      .map((b, k) => `<span class="hl-row${k ? ' now' : ''}"><span class="hl-l">${esc(b.label)}</span><span class="hl-bar"><i style="width:${w(b.v).toFixed(0)}%"></i></span><span class="hl-v">${esc(b.text)}</span></span>`)
+      .join('');
+    return `<button class="hl ${h.tone}" data-tab="${h.tab}"><span class="hl-k">${HL_KIND[h.kind] || ''}</span><b class="hl-t">${esc(h.title)}</b><span class="hl-bars">${rows}</span><span class="hl-p">${esc(h.text)}</span></button>`;
+  };
+  return `<section class="card hlcard" data-card="highlights"><h2>Highlights<small>${list.length === 1 ? 'das Auffälligste' : `die ${list.length} auffälligsten`}</small></h2><div class="hl-track${list.length === 1 ? ' solo' : ''}" data-hscroll>${list.map(item).join('')}</div></section>`;
+}
+
+/** Langzeit-Trends oben in „Trends“: letzte 3 Monate gegen das Jahr (ab 180 Tagen Daten). */
+function longTrendsCard(m) {
+  const last = m.days.length - 1;
+  const lt = memo('long', () => E.longTrends(m, last, { profile: profile(), partial: m.days[last].date === todayIso() }));
+  if (!lt) return '';
+  if (!lt.ready) {
+    const pct = Math.min(100, Math.round((100 * lt.have) / E.LONG.minDays));
+    return card('Langzeit-Trends', `<p class="lt-wait">Ab ${E.LONG.minDays} Tagen vergleicht Puls deine letzten 3 Monate mit dem ganzen Jahr – so siehst du langsame Veränderungen, die im Alltag untergehen.</p><div class="lt-prog" role="progressbar" aria-valuemin="0" aria-valuemax="${E.LONG.minDays}" aria-valuenow="${lt.have}"><i style="width:${pct}%"></i></div><p class="note">${lt.have} von ${E.LONG.minDays} Tagen · noch ${lt.need} ${lt.need === 1 ? 'Tag' : 'Tage'}</p>`, 'longtrends');
+  }
+  if (!lt.items.length) return '';
+  const base = lt.have >= E.LONG.year ? '1 Jahr' : `seit ${E.monthLabel(lt.from.slice(0, 7), false)}`;
+  const baseShort = lt.have >= E.LONG.year ? 'Jahr' : base;
+  const items = [...lt.items].sort((a, b) => Number(b.sig) - Number(a.sig) || Math.abs(b.z) - Math.abs(a.z));
+  const row = (x) => {
+    const cls = !x.sig ? 'muted' : x.tone === 'good' ? 'up' : x.tone === 'bad' ? 'down' : '';
+    const arrow = x.deltaText.startsWith('±') || x.deltaText === 'gleich' ? '•' : x.delta > 0 ? '▲' : '▼';
+    // zweizeilig: Name + Änderung oben, beide Werte darunter (passt auch auf 320 px)
+    return `<button class="lt-row${x.sig ? ' sig' : ''}" data-tab="${x.tab}"><span class="lt-l">${esc(x.label)}</span><span class="lt-d ${cls}">${arrow} ${esc(x.deltaText)}</span><span class="lt-s">3 Monate <b>${esc(x.nowText)}</b> · ${esc(baseShort)} ${esc(x.baseText)}</span></button>`;
+  };
+  const good = items.filter((x) => x.sig && x.tone === 'good').map((x) => x.label);
+  const bad = items.filter((x) => x.sig && x.tone === 'bad').map((x) => x.label);
+  const list = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} und ${xs.at(-1)}` : xs[0]);
+  const head = !lt.sig
+    ? 'Alles im normalen Auf und Ab – keine deutliche Veränderung gegenüber dem Jahr.'
+    : [good.length ? `Besser geworden: ${list(good)}.` : '', bad.length ? `Schlechter geworden: ${list(bad)}.` : '', lt.sig > good.length + bad.length ? 'Farbig = deutlich verändert.' : ''].filter(Boolean).join(' ');
+  const vs = lt.have >= E.LONG.year ? 'letzte 3 Monate gegen das Jahr' : `letzte 3 Monate gegen alles ${esc(base)}`;
+  return `<section class="card longtrends"><h2>Langzeit-Trends<small>${vs}</small></h2>
+    <p class="lt-head">${esc(head)}</p>
+    <div class="lt-list">${items.map(row).join('')}</div>
+    ${note(`Deutlich (farbig) ab einem halben Streuungsmaß deiner Wochenschnitte, grau = normales Auf und Ab.${lt.have < E.LONG.year ? ` Ehrlich gesagt: Deine Daten reichen erst bis ${esc(E.monthLabel(lt.from.slice(0, 7)))} zurück – das „Jahr“ ist noch kürzer.` : ''}`)}
+  </section>`;
+}
+
+/** Monatsrückblick mit Archiv: Standard ist der letzte ganze Monat. */
+function monthRecapCard(m) {
+  const months = memo('months', () => E.recapMonths(m));
+  if (!months.length) return '';
+  const lastDate = m.days[m.days.length - 1].date;
+  const running = months[0] === lastDate.slice(0, 7) && E.addDays(lastDate, 1).slice(0, 7) === months[0];
+  const ym = months.includes(state.recapYm) ? state.recapYm : running && months[1] ? months[1] : months[0];
+  const r = memo(`month|${ym}`, () => E.monthRecap(m, ym, { journal: journal() }));
+  if (!r) return '';
+  const thisYear = lastDate.slice(0, 4);
+  const chipName = (x) => `${E.MONTHS[Number(x.slice(5, 7)) - 1].slice(0, 3)}${x.slice(0, 4) === thisYear ? '' : ` ${x.slice(2, 4)}`}`;
+  const chips = months
+    .slice(0, 13)
+    .map((x) => `<button class="qchip ${x === ym ? 'on' : ''}" data-act="recap-month" data-ym="${x}" aria-pressed="${x === ym}" aria-label="${esc(E.monthLabel(x))}">${esc(chipName(x))}</button>`)
+    .join('');
+  const goto = (date) => (m.index[date] != null ? `data-goto="${m.index[date]}"` : '');
+  const zoneSum = r.green + r.yellow + r.red;
+  const zones = zoneSum
+    ? `<div class="mr-zones" aria-hidden="true"><i class="g" style="flex:${r.green}"></i><i class="y" style="flex:${r.yellow}"></i><i class="r" style="flex:${r.red}"></i></div>
+       <p class="mr-zl"><span class="up">${r.green} grün</span> · <span style="color:var(--yellow)">${r.yellow} gelb</span> · <span class="down">${r.red} rot</span></p>`
+    : '';
+  const bike = r.sports.find((s) => s.kind === 'bike' && s.km >= 1);
+  const tiles = [
+    tile('Grüne Tage', String(r.green), '', `von ${r.nights} ${r.nights === 1 ? 'Tag' : 'Tagen'}`),
+    tile('Training', r.sessions ? E.fmtDur(r.hours * 60) : '0', r.sessions ? 'Std.' : '', `${r.sessions} ${r.sessions === 1 ? 'Einheit' : 'Einheiten'}`),
+    bike ? tile('Rad', int(bike.km), 'km', bike.elev >= 1 ? `${int(bike.elev)} Hm` : `${bike.n} Fahrten`) : tile('Schlaf', r.sleep == null ? '–' : E.fmtDur(r.sleep), r.sleep == null ? '' : 'Std.', 'im Schnitt'),
+  ].join('');
+  const sports = r.sports.length
+    ? `<div class="mr-sports">${r.sports
+        .map((s) => `<div class="mr-sp"><span>${esc(s.label)}</span><b>${E.fmtDur(s.hours * 60)} Std.</b><span class="muted">${s.n}× ${s.km >= 1 ? `· ${int(s.km)} km` : ''}${s.elev >= 1 ? ` · ${int(s.elev)} Hm` : ''}</span></div>`)
+        .join('')}</div>`
+    : '';
+  const days = [
+    r.bestNight ? `<button class="mr-day" ${goto(r.bestNight.date)}><span class="ic" style="color:var(--sleep)">${I.sleep}</span><span><b>Beste Nacht</b><span>${esc(E.dayLabel(r.bestNight.date))} · ${isNum(r.bestNight.score) ? `Schlaf-Score ${r.bestNight.score}` : `${E.fmtDur(r.bestNight.sleepMin)} Std.`}</span></span></button>` : '',
+    r.hardest ? `<button class="mr-day" ${goto(r.hardest.date)}><span class="ic" style="color:var(--strain)">${I.strain}</span><span><b>Härtester Tag</b><span>${esc(E.dayLabel(r.hardest.date))} · Strain ${de1(r.hardest.strain)}</span></span></button>` : '',
+  ].join('');
+  const tops = [...r.records.map((x) => `${x.label}: ${x.text}`), ...r.bests.map((x) => x.text)];
+  const best = tops.length ? `<ul class="mr-best">${tops.slice(0, 4).map((t) => `<li><span class="ic">${I.trophy}</span>${esc(t)}</li>`).join('')}</ul>` : '';
+  const cmp = r.prev
+    ? `<table class="cmp-table mr-cmp"><tr><th></th><th>${esc(E.MONTHS[Number(r.ym.slice(5, 7)) - 1].slice(0, 3))}</th><th>${esc(E.MONTHS[Number(r.prev.ym.slice(5, 7)) - 1].slice(0, 3))}</th><th></th></tr>${r.rows
+        .filter((x) => x.cur != null)
+        .map((x) => `<tr><td>${esc(x.label)}</td><td>${esc(x.curText)}</td><td class="muted">${esc(x.prevText)}</td><td class="${x.delta == null || x.tone === 'flat' ? 'muted' : x.tone}">${x.delta == null ? '' : x.delta > 0 ? '▲' : x.delta < 0 ? '▼' : '•'}</td></tr>`)
+        .join('')}</table>`
+    : '<p class="muted small">Vergleich mit dem Vormonat ab dem zweiten Monat mit Daten.</p>';
+  const life = r.lifestyle ? `<p class="mr-life ${r.lifestyle.good === true ? 'up' : ''}"><span class="ic">${I.journal}</span><span>${esc(r.lifestyle.text)}</span></p>` : '';
+  return `<section class="card mrcard" id="monat"><h2>Monatsrückblick</h2>
+    <div class="qchips mr-chips" role="group" aria-label="Monat wählen" data-hscroll>${chips}</div>
+    <div class="mr-head"><b>${esc(r.label)}</b>${r.partial ? '<span class="mr-tag">läuft noch</span>' : r.from.slice(8) !== '01' ? `<span class="mr-tag">ab ${esc(E.dayLabel(r.from))}</span>` : ''}</div>
+    ${zones}<div class="grid mr-tiles">${tiles}</div>${sports}<div class="mr-days">${days}</div>${best}${cmp}${life}
+  </section>`;
+}
+
+/** Jahresrückblick für das Jahr (ab 1. Dezember das laufende, sonst das vorige) – mindestens 3 Karten. */
+function yearReviewFor(year) {
+  const rv = memo(`year|${year}`, () => E.yearReview(state.model, year, { journal: journal(), profile: profile() }));
+  return rv && rv.cards.length >= 3 ? rv : null;
+}
+
+/** Einstieg in den Jahresrückblick (Trends). */
+function yearCard() {
+  const y = E.reviewYear(todayIso());
+  const rv = yearReviewFor(y);
+  if (!rv) return '';
+  return `<section class="card yrcard"><button class="yr-open" data-act="year-open" data-year="${y}"><span class="yr-k">Jahresrückblick</span><b>${esc(rv.title)}</b><span class="yr-s">${esc(rv.sub)} · ${rv.cards.length} Karten zum Durchwischen</span><span class="yr-go">Ansehen ${I.chevron}</span></button></section>`;
+}
+
+/** Zuletzt geöffneter Jahresrückblick (die Demo merkt es sich nur für sich). */
+const yearSeen = () => (state.demo ? state.demoYearSeen ?? null : ls.get(LS.yearSeen, null));
+
+/** Hinweis auf „Heute“ im Dezember und Januar, bis du den Rückblick einmal geöffnet hast. */
+function yearHintRow() {
+  const today = todayIso();
+  if (!E.reviewFresh(today)) return '';
+  const y = E.reviewYear(today);
+  if (yearSeen() === y) return '';
+  const rv = yearReviewFor(y);
+  if (!rv) return '';
+  return `<section class="card slim yrhint">${rowLink(I.star, 'var(--sleep)', `${esc(rv.title)} ist da`, `Dein Jahresrückblick${rv.since ? ` ${esc(rv.sub)}` : ''} – ${rv.cards.length} Karten zum Durchwischen`, `data-act="year-open" data-year="${y}"`)}</section>`;
+}
+
+// --- Story „Dein 2026“: Vollbild-Karten zum Wischen
+
+let story = null; // { el, review, idx, busy, share }
+const STORY_IC = { train: () => I.lift, bike: () => I.bike, sleep: () => I.sleep, heart: () => I.heart, age: () => I.recovery, ill: () => I.thermo, green: () => I.flame, life: () => I.journal };
+
+function storyFazitHtml(rv = story?.review, busy = !!story?.busy) {
+  if (!rv) return '';
+  const f = Coach.cachedYearFazit(rv);
+  if (f) return `<div class="st-fazit"><span class="st-fk">Fazit vom Coach</span><p>${esc(f.fazit)}</p><p class="st-vs"><b>Fürs neue Jahr:</b> ${esc(f.vorsatz)}</p></div>`;
+  if (busy) return '<div class="st-fazit busy"><span class="st-fk">Fazit vom Coach</span><p>Der Coach schreibt …</p></div>';
+  return `<button class="st-btn ghost" data-st="fazit">${I.coach}<span>Fazit vom Coach<small>kostet ein paar Cent über deinen Claude-Schlüssel</small></span></button>`;
+}
+
+function storyHtml(rv) {
+  const n = rv.cards.length;
+  const slide = (c, k) => `<section class="st-card k-${c.key}${c.tone ? ` ${c.tone}` : ''}" aria-roledescription="Karte" aria-label="${k + 1} von ${n}: ${esc(c.title)}">
+      <div class="st-in">
+        <span class="st-ic">${(STORY_IC[c.key] || (() => I.star))()}</span>
+        <span class="st-kick">${esc(c.title)}</span>
+        <b class="st-big">${esc(c.big)}</b>
+        <span class="st-unit">${esc(c.unit)}</span>
+        <p class="st-sub">${esc(c.sub)}</p>
+        ${k === n - 1 ? `<div class="st-end"><div class="st-fz">${storyFazitHtml(rv, false)}</div><button class="st-btn" data-st="share">${I.share}<span>Als Bild teilen<small>ohne Gesundheits-Rohwerte</small></span></button></div>` : ''}
+      </div>
+    </section>`;
+  return `<header class="st-top">
+      <div class="st-prog">${rv.cards.map((_, k) => `<i class="${k === 0 ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="st-bar"><span class="st-title"><b>${esc(rv.title)}</b> · ${esc(rv.sub)}</span>
+        <button class="st-x" data-st="share" aria-label="Als Bild teilen">${I.share}</button>
+        <button class="st-x" data-st="close" aria-label="Schließen">${I.close}</button></div>
+    </header>
+    <div class="st-track" tabindex="-1">${rv.cards.map(slide).join('')}</div>
+    <div class="st-sharebox" hidden></div>`;
+}
+
+function storyGo(k) {
+  if (!story) return;
+  const track = story.el.querySelector('.st-track');
+  const n = story.review.cards.length;
+  const to = Math.max(0, Math.min(n - 1, k));
+  track.scrollTo({ left: to * track.clientWidth, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  storySync(to);
+}
+
+function storySync(idx) {
+  if (!story || idx === story.idx) return;
+  story.idx = idx;
+  story.el.querySelectorAll('.st-prog i').forEach((x, k) => x.classList.toggle('on', k <= idx));
+}
+
+function storyKey(e) {
+  if (!story) return;
+  if (e.key === 'Escape') return story.el.querySelector('.st-sharebox:not([hidden])') ? storyShareClose() : closeStory();
+  if (e.key === 'ArrowRight') storyGo(story.idx + 1);
+  else if (e.key === 'ArrowLeft') storyGo(story.idx - 1);
+}
+
+/** Öffnet „Dein <Jahr>“ als Vollbild-Story (merkt sich, dass du ihn gesehen hast). */
+function openStory(year = E.reviewYear(todayIso())) {
+  const rv = yearReviewFor(year);
+  if (!rv) return toast('Für den Jahresrückblick fehlen noch Daten.');
+  closeStory();
+  if (state.demo) state.demoYearSeen = year;
+  else ls.set(LS.yearSeen, year);
+  const el = document.createElement('div');
+  el.id = 'story';
+  el.className = 'story';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.setAttribute('aria-label', `${rv.title} – Jahresrückblick`);
+  el.innerHTML = U.nbspUnits(storyHtml(rv));
+  document.body.append(el);
+  document.documentElement.classList.add('story-open');
+  story = { el, review: rv, idx: 0, busy: false, share: null };
+  const track = el.querySelector('.st-track');
+  let raf = 0;
+  track.addEventListener('scroll', () => {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => storySync(Math.round(track.scrollLeft / Math.max(1, track.clientWidth))));
+  }, { passive: true });
+  el.addEventListener('click', onStoryClick);
+  document.addEventListener('keydown', storyKey);
+  el.querySelector('.st-x[data-st="close"]').focus({ preventScroll: true });
+  if (state.view === 'main' && state.tab === 'heute') render(); // Hinweis auf „Heute“ verschwindet
+}
+
+function closeStory() {
+  if (!story) return;
+  document.removeEventListener('keydown', storyKey);
+  if (story.share?.url) URL.revokeObjectURL(story.share.url);
+  story.el.remove();
+  story = null;
+  document.documentElement.classList.remove('story-open');
+}
+
+async function onStoryClick(e) {
+  if (!story) return;
+  const b = e.target.closest('[data-st]');
+  if (b) {
+    const act = b.dataset.st;
+    if (act === 'close') return closeStory();
+    if (act === 'share') return storyShare();
+    if (act === 'share-go') return storyShareGo();
+    if (act === 'share-close') return storyShareClose();
+    if (act === 'fazit') return storyFazit();
+    return;
+  }
+  // Antippen: linkes Drittel zurück, sonst weiter (wie bei Stories gewohnt)
+  const box = e.target.closest('.st-sharebox');
+  if (box) {
+    if (e.target === box) storyShareClose(); // neben die Vorschau getippt
+    return;
+  }
+  if (e.target.closest('.st-top, .st-fazit, a, button')) return;
+  const w = story.el.clientWidth;
+  storyGo(story.idx + (e.clientX < w / 3 ? -1 : 1));
+}
+
+async function storyFazit() {
+  const rv = story?.review;
+  if (!rv || story.busy) return;
+  if (!Coach.coachConfig().apiKey) {
+    closeStory();
+    return openSheet({ type: 'setup-coach' });
+  }
+  story.busy = true;
+  const box = () => story?.el.querySelector('.st-fz');
+  box() && (box().innerHTML = storyFazitHtml());
+  try {
+    await Coach.yearFazit(rv);
+  } catch (err) {
+    toast(err?.message || 'Das Fazit ging gerade nicht – bitte später nochmal.');
+  }
+  if (!story) return;
+  story.busy = false;
+  box() && (box().innerHTML = U.nbspUnits(storyFazitHtml()));
+}
+
+// --- Teilen als Bild: nur grobe Erfolge (E.shareLines), keine Gesundheits-Rohwerte
+
+/** Zeichnet das Teilen-Bild (1080 × 1350) aus den freigegebenen Zeilen. */
+function drawShareCard(lines, { since = false } = {}) {
+  const [title, ...rest] = lines;
+  const sub = since ? rest.shift() : '';
+  const W = 1080;
+  const H = 1350;
+  const cv = document.createElement('canvas');
+  cv.width = W;
+  cv.height = H;
+  const g = cv.getContext('2d');
+  const bg = g.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#0d0f14');
+  bg.addColorStop(1, '#1d1533');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, H);
+  const glow = (x, y, r, c) => {
+    const rg = g.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, c);
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = rg;
+    g.fillRect(0, 0, W, H);
+  };
+  glow(880, 220, 520, 'rgba(154,134,255,0.35)');
+  glow(160, 1180, 560, 'rgba(22,236,6,0.16)');
+  const font = (w, px) => `${w} ${px}px "Puls Display", "Barlow Condensed", "Helvetica Neue", Arial, sans-serif`;
+  g.textBaseline = 'alphabetic';
+  g.fillStyle = 'rgba(255,255,255,0.6)';
+  g.font = font(700, 40);
+  g.fillText('P U L S', 96, 130);
+  g.fillStyle = '#ffffff';
+  g.font = font(700, 150);
+  g.fillText(title, 96, 330);
+  let y = 330;
+  if (sub) {
+    g.fillStyle = 'rgba(255,255,255,0.62)';
+    g.font = font(600, 56);
+    g.fillText(sub, 100, (y += 84));
+  }
+  y += 70;
+  const max = W - 156 - 96;
+  g.font = font(600, 64);
+  for (const line of rest.slice(0, 7)) {
+    // Zu lang: auf zwei Zeilen umbrechen
+    const words = line.split(' ');
+    const out = [''];
+    for (const w of words) {
+      const t = out[out.length - 1] ? `${out[out.length - 1]} ${w}` : w;
+      if (g.measureText(t).width > max && out[out.length - 1]) out.push(w);
+      else out[out.length - 1] = t;
+    }
+    y += 104;
+    g.fillStyle = '#9a86ff';
+    g.beginPath();
+    g.arc(118, y - 22, 12, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#ffffff';
+    out.slice(0, 2).forEach((t, k) => g.fillText(t, 156, y + k * 72));
+    y += (Math.min(2, out.length) - 1) * 72;
+  }
+  g.fillStyle = 'rgba(255,255,255,0.5)';
+  g.font = font(600, 40);
+  g.fillText('Mein Jahr mit Puls', 96, H - 96);
+  return cv;
+}
+
+/** Teilen: erst Vorschau zeigen – geteilt wird nur auf deinen Tipp. */
+async function storyShare() {
+  if (!story) return;
+  const rv = story.review;
+  const lines = E.shareLines(rv);
+  // Schrift der App fürs Bild laden (ohne: Systemschrift)
+  await Promise.all(['700 150px "Puls Display"', '600 64px "Puls Display"'].map((f) => Promise.resolve(document.fonts?.load?.(f)).catch(() => null)));
+  if (!story) return;
+  const cv = drawShareCard(lines, { since: !!rv.since });
+  const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+  if (!story) return;
+  if (!blob) return toast('Das Bild ließ sich nicht erstellen.');
+  if (story.share?.url) URL.revokeObjectURL(story.share.url);
+  story.share = { blob, url: URL.createObjectURL(blob), name: `puls-${rv.year}.png` };
+  const box = story.el.querySelector('.st-sharebox');
+  box.innerHTML = `<div class="st-sh-in" role="dialog" aria-label="Bild teilen"><img src="${story.share.url}" alt="Vorschau: ${esc(lines.join(', '))}"><p class="muted small">Im Bild stehen nur grobe Erfolge – keine Werte wie Ruhepuls, HRV, Puls-Alter, Infekte oder dein Tagebuch.</p><button class="st-btn" data-st="share-go">${I.share}<span>Teilen</span></button><button class="st-btn ghost" data-st="share-close"><span>Abbrechen</span></button></div>`;
+  box.hidden = false;
+}
+
+function storyShareClose() {
+  const box = story?.el.querySelector('.st-sharebox');
+  if (box) box.hidden = true;
+}
+
+async function storyShareGo() {
+  const sh = story?.share;
+  if (!sh) return;
+  const file = new File([sh.blob], sh.name, { type: 'image/png' });
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], title: story.review.title });
+      storyShareClose();
+      return;
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+  }
+  // Kein Teilen-Menü (z. B. am Rechner): Bild herunterladen
+  const a = document.createElement('a');
+  a.href = sh.url;
+  a.download = sh.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  storyShareClose();
+  toast('Bild gespeichert.');
 }
 
 function calendarCard(m) {
@@ -6808,6 +7286,13 @@ app.addEventListener('click', async (e) => {
       state.recChart = t.dataset.k;
       render();
       break;
+    case 'recap-month':
+      state.recapYm = t.dataset.ym;
+      render();
+      break;
+    case 'year-open':
+      openStory(Number(t.dataset.year) || undefined);
+      break;
     case 'ill-method':
       openSheet({ type: 'ill-method' });
       break;
@@ -7021,7 +7506,8 @@ let touch = null;
 app.addEventListener(
   'touchstart',
   (e) => {
-    touch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, top: window.scrollY <= 0, pull: 0 } : null;
+    // In waagerecht scrollenden Leisten (Highlights, Monate) wischt der Finger die Leiste, nicht den Tag
+    touch = e.touches.length === 1 && !e.target.closest?.('[data-hscroll]') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, top: window.scrollY <= 0, pull: 0 } : null;
   },
   { passive: true },
 );
@@ -7074,7 +7560,7 @@ wireTips(sheetEl);
 // Beim Öffnen und Zurückkehren: Daten nachladen und ggf. frischen Abruf anstoßen
 // ------------------------------------------------------------------ Aufruf aus dem Widget
 
-/** ?tab=schlaf · ?log=koffein · ?log=wasser · ?open=laufband – einmal ausführen, dann aus der Adresse nehmen. */
+/** ?tab=schlaf · ?log=koffein · ?log=wasser · ?open=laufband · ?open=monat · ?open=jahr – einmal ausführen, dann aus der Adresse nehmen. */
 function takeIntent() {
   const q = new URLSearchParams(location.search);
   const it = { tab: q.get('tab'), log: q.get('log'), open: q.get('open') };
@@ -7103,7 +7589,14 @@ function applyIntent() {
     setTab('heute');
     openSheet({ type: 'pad-log' });
   }
+  // Monats- und Jahresrückblick (Mitteilung am Monatsersten bzw. ab 1. Dezember)
+  if (it.open === 'monat' || it.open === 'jahr') {
+    state.recapYm = null;
+    setTab('trends');
+  }
   render();
+  if (it.open === 'monat') requestAnimationFrame(() => document.getElementById('monat')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  if (it.open === 'jahr') openStory();
   // Aus einer Mitteilung (Morgen-/Abendbericht): zum Bericht springen
   if (it.tab === 'heute' && !it.log && !it.open) requestAnimationFrame(() => document.querySelector('.card.report')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 }

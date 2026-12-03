@@ -1164,3 +1164,76 @@ test('P23 Ende-zu-Ende: Krankheitsmodus aus den Daten – Morgenbericht ja, Mitt
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------- P24: Monatsrückblick am 1., Jahres-Hinweis ab 1. Dezember
+import { KINDS, monthlyMessage, yearMessage } from '../sync/notify.mjs';
+
+const DEC1 = E.analyze(makeDemoStore({ now: new Date('2026-12-01T09:00:00'), history: 60 }), {});
+const DEC2 = E.analyze(makeDemoStore({ now: new Date('2026-12-02T09:00:00'), history: 60 }), {});
+const NOV1 = E.analyze(makeDemoStore({ now: new Date('2026-11-01T09:00:00'), history: 60 }), {});
+const kindsOf = (r) => r.messages.map((x) => x.kind);
+
+test('P24: Monats-Push kommt genau einmal – am 1., im Fenster, nicht nochmal', () => {
+  assert.equal(KINDS.monthly, 'Monats- & Jahresrückblick');
+  const on1 = evaluate(NOV1, at(9, 0, '2026-11-01'), {});
+  const msg = on1.messages.find((x) => x.kind === 'monthly');
+  assert.ok(msg, 'am 1. fällig');
+  assert.equal(msg.title, 'Dein Oktober 📅');
+  assert.match(msg.body, /^\d+ grüne Tage · /);
+  assert.match(msg.url, /\?tab=trends&open=monat$/);
+  assert.deepEqual(monthlyMessage(NOV1, at(9, 0, '2026-11-01')), msg);
+  // schon geschickt: nicht nochmal (auch nicht am Abend)
+  assert.ok(!kindsOf(evaluate(NOV1, at(19, 0, '2026-11-01'), { monthly: '2026-11-01' })).includes('monthly'));
+  // vor 8 Uhr und ab 21 Uhr nicht; am 2. nie
+  assert.ok(!kindsOf(evaluate(NOV1, at(7, 30, '2026-11-01'), {})).includes('monthly'));
+  assert.ok(!kindsOf(evaluate(NOV1, at(21, 0, '2026-11-01'), {})).includes('monthly'));
+  assert.ok(!kindsOf(evaluate(DEC2, at(9, 0, '2026-12-02'), {})).includes('monthly'));
+  // abgewählt: nichts
+  assert.ok(!kindsOf(evaluate(NOV1, at(9, 0, '2026-11-01'), {}, { monthly: false })).includes('monthly'));
+  // Zeitplan: am 1. offen, danach erledigt; nur mit Abo
+  const st = { ...sub, morningDone: '2026-11-01', sent: { morning: '2026-11-01' } };
+  assert.ok(openKinds({ now: at(9, 0, '2026-11-01'), state: st, model: NOV1 }).includes('monthly'));
+  assert.ok(!openKinds({ now: at(9, 0, '2026-11-01'), state: { ...st, sent: { ...st.sent, monthly: '2026-11-01' } }, model: NOV1 }).includes('monthly'));
+  assert.ok(!openKinds({ now: at(9, 0, '2026-11-02'), state: st, model: NOV1 }).includes('monthly'));
+  assert.deepEqual(openKinds({ now: at(9, 0, '2026-11-01'), state: { sent: {} }, model: NOV1 }), []);
+  // Eine Woche um den Monatswechsel, je Tag frische Daten und drei Läufe, abhaken wie im Versand: genau eine Monats-Nachricht
+  const sent = {};
+  const days = [];
+  for (let k = 0; k < 7; k++) {
+    const date = E.addDays('2026-10-28', k);
+    const m = date === '2026-11-01' ? NOV1 : E.analyze(makeDemoStore({ now: new Date(`${date}T09:00:00`), history: 60 }), {});
+    for (const h of [8, 12, 18]) {
+      const r = evaluate(m, at(h, 0, date), sent);
+      for (const x of r.messages) {
+        if (x.kind === 'monthly') days.push(date);
+        sent[x.kind] = date;
+      }
+      for (const x of r.checked) sent[x] = date;
+    }
+  }
+  assert.deepEqual(days, ['2026-11-01']);
+});
+
+test('P24: Jahres-Hinweis einmal ab 1. Dezember, gebündelt mit dem Monatsrückblick', () => {
+  const r = evaluate(DEC1, at(9, 0, '2026-12-01'), {});
+  assert.deepEqual(kindsOf(r).filter((k) => ['monthly', 'year'].includes(k)), ['monthly', 'year']);
+  const y = r.messages.find((x) => x.kind === 'year');
+  assert.equal(y.title, 'Dein 2026 ist da ✨');
+  assert.match(y.body, /^Dein Jahresrückblick seit \p{L}+: /u);
+  assert.match(y.url, /\?open=jahr$/);
+  assert.deepEqual(yearMessage(DEC1, at(9, 0, '2026-12-01')), y);
+  const one = bundle(r.messages.filter((x) => ['monthly', 'year'].includes(x.kind)));
+  assert.deepEqual(one.kinds, ['monthly', 'year']);
+  assert.match(one.url, /open=monat/);
+  // schon gezeigt (dieses Jahr): nicht nochmal – auch nicht an einem anderen Dezembertag
+  assert.ok(!kindsOf(evaluate(DEC2, at(9, 0, '2026-12-02'), { year: '2026-12-01' })).includes('year'));
+  // nicht verschickt am 1.? Dann am 2. Dezember (einmal im Dezember)
+  assert.ok(kindsOf(evaluate(DEC2, at(9, 0, '2026-12-02'), {})).includes('year'));
+  // im November nie, abgewählt nie
+  assert.ok(!kindsOf(evaluate(NOV1, at(9, 0, '2026-11-01'), {})).includes('year'));
+  assert.ok(!kindsOf(evaluate(DEC1, at(9, 0, '2026-12-01'), {}, { monthly: false })).includes('year'));
+  // im nächsten Dezember wieder
+  const st = { ...sub, sent: { year: '2026-12-01' } };
+  assert.ok(!openKinds({ now: at(10, 0, '2026-12-15'), state: st, model: DEC1 }).includes('year'));
+  assert.ok(openKinds({ now: at(10, 0, '2027-12-01'), state: st, model: DEC1 }).includes('year'));
+});

@@ -184,3 +184,30 @@ test('P17 Vorschlag bei schnell steigender Trainingslast oder voller, gleichför
   assert.ok(Coach.suggestions(dayModel({ zone: 'yellow', load: { ratio: 1.0 }, mono: { high: true } }), { now: at(9) }).includes(q));
   assert.ok(!Coach.suggestions(dayModel({ zone: 'yellow', load: { ratio: 1.1 } }), { now: at(9) }).includes(q));
 });
+
+// P24: Jahresfazit – Text für den Coach, Schlüssel, Zwischenspeicher (der Aufruf selbst nur auf Knopfdruck)
+test('P24: Jahresfazit – Prompt aus den Karten, Schlüssel ändert sich mit den Zahlen', () => {
+  const rv = {
+    year: 2026,
+    title: 'Dein 2026',
+    sub: 'seit Mai',
+    days: 210,
+    cards: [
+      { key: 'train', title: 'Training', big: '198', unit: 'Stunden Training', sub: '120 Einheiten' },
+      { key: 'green', title: 'Grüne Serie', big: '8', unit: 'Tage grün in Folge', sub: '3. bis 10. Oktober' },
+    ],
+  };
+  const p = Coach.yearPrompt(rv);
+  assert.match(p, /^Dein 2026 \(seit Mai, 210 Tage mit Daten\)\n- Training: 198 Stunden Training – 120 Einheiten\n- Grüne Serie: 8 Tage grün in Folge/);
+  assert.equal(Coach.yearPrompt(null), '');
+  assert.equal(Coach.yearPrompt({ ...rv, cards: [] }), '');
+  const k = Coach.yearFazitKey(rv);
+  assert.equal(k, Coach.yearFazitKey(structuredClone(rv)));
+  assert.notEqual(k, Coach.yearFazitKey({ ...rv, cards: [{ ...rv.cards[0], big: '199' }, rv.cards[1]] }));
+  // gespeichertes Fazit gilt nur für genau diese Zahlen
+  assert.equal(Coach.cachedYearFazit(rv), null);
+  localStorage.setItem('puls.yearFazit', JSON.stringify({ key: k, year: 2026, fazit: 'Starkes Jahr.', vorsatz: 'Früher ins Bett.' }));
+  assert.equal(Coach.cachedYearFazit(rv).fazit, 'Starkes Jahr.');
+  assert.equal(Coach.cachedYearFazit({ ...rv, days: 211 }), null);
+  localStorage.removeItem('puls.yearFazit');
+});

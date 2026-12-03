@@ -15,6 +15,8 @@
 //   steps     – früher Abend: noch fehlende Schritte oder „geschafft“
 //   bedtime   – kurz vor der empfohlenen Schlafenszeit
 //   pad       – nach dem Walking-Pad (vom iPhone-Kurzbefehl): Schritte heute
+//   monthly   – am 1. des Monats (8–21 Uhr) der Rückblick auf den Vormonat; ab 1. Dezember einmal im Jahr
+//               zusätzlich der Hinweis auf den Jahresrückblick (Art „year“, gehört zur Auswahl „monthly“)
 // Krankheitsmodus (aus der App, ``pauses``): Mittags-, Nachmittags- (Trainingsziel), Schritt- und Freitags-
 // Nachrichten pausieren; Morgen- und Abendbericht kommen weiter (mit Rückkehr-Plan statt Training). Nach dem
 // geplanten Ende (14 Tage) ist der Modus sicher aus, auch wenn die App nicht geöffnet wird.
@@ -88,11 +90,17 @@ export const WINDOWS = {
   steps: [18 * 60, 20 * 60 + 30],
   evening: [20 * 60, 22 * 60 + 30], // Abendbericht
   bedtime: [19 * 60, 24 * 60], // genauer: bedtimeWindow
+  monthly: [8 * 60, 21 * 60], // am Monatsersten
+  year: [8 * 60, 21 * 60], // ab 1. Dezember, einmal im Jahr
 };
 const SHORT_FROM = 11 * 60; // ab hier wird der Morgenbericht zur Kurzfassung
 const LATE_AFTERNOON = 17 * 60; // ab hier klingt der Trainings-Hinweis nach „heute noch“
 export const MIDDAY_MAX_WEEK = 3; // höchstens so viele Mittags-Hinweise in 7 Tagen
 const inWin = (m, [a, b]) => m >= a && m < b;
+/** Monatserster? (dann kommt der Monatsrückblick) */
+const firstOfMonth = (date) => date.slice(8, 10) === '01';
+/** Jahres-Hinweis offen: im Dezember, solange er dieses Jahr noch nicht kam. */
+const yearOpen = (sent, date) => date.slice(5, 7) === '12' && !String(sent?.year || '').startsWith(date.slice(0, 4));
 
 /** Welche Arten der Nutzer bekommen möchte (Standard: alle). */
 export const KINDS = {
@@ -104,6 +112,7 @@ export const KINDS = {
   bedtime: 'Schlafenszeit',
   weekly: 'Wochenbericht & Wochenziel',
   pad: 'Walking-Pad',
+  monthly: 'Monats- & Jahresrückblick',
 };
 const wants = (state, kind) => state?.prefs?.[kind] !== false;
 /** Im Krankheitsmodus pausiert: Bewegung/Stress mittags, Trainingsziel, Schritte (und freitags das Wochenziel). */
@@ -139,6 +148,8 @@ export function openKinds({ now, state, model }) {
   if (state.morningDone === now.date && open('morning')) out.unshift('morning');
   if ((now.weekday === 0 || (now.weekday === 5 && !sick)) && open('weekly')) out.push('weekly');
   if (open('bedtime') && bedtimeWindow(model, now)) out.push('bedtime');
+  if (firstOfMonth(now.date) && open('monthly')) out.push('monthly');
+  if (wants(state, 'monthly') && yearOpen(sent, now.date) && inWin(now.minutes, WINDOWS.year)) out.push('year');
   return out;
 }
 
@@ -463,6 +474,22 @@ export function weeklyReport(model, i, { goals = null, pauses = [], lever = null
   return { title: `Deine Woche: ${w.verdict.label}`, body: lines.join('\n') };
 }
 
+/** Monatsrückblick auf den Vormonat (am Monatsersten): grüne Tage, Training, beste Nacht, härtester Tag, Vergleich. */
+export function monthlyMessage(model, now) {
+  const ym = E.prevMonth(now.date.slice(0, 7));
+  const t = E.monthRecapText(E.monthRecap(model, ym));
+  return t ? { kind: 'monthly', ...t, tag: 'monthly', url: `${site}?tab=trends&open=monat` } : null;
+}
+
+/** Einmaliger Hinweis ab 1. Dezember: Der Jahresrückblick ist da (nur mit mindestens 3 Karten). */
+export function yearMessage(model, now) {
+  const year = E.reviewYear(now.date);
+  const rv = E.yearReview(model, year);
+  if (!rv || rv.cards.length < 3) return null;
+  const names = rv.cards.slice(0, 4).map((c) => c.title);
+  return { kind: 'year', title: `${rv.title} ist da ✨`, body: `Dein Jahresrückblick${rv.since ? ` ${rv.sub}` : ''}: ${names.join(', ')} und mehr – zum Durchwischen in Puls.`, tag: 'year', url: `${site}?open=jahr` };
+}
+
 /**
  * Was jetzt fällig ist: ``messages`` (zu senden) und ``checked`` (Arten, die heute geprüft sind und
  * nichts zu sagen haben – zählen als erledigt, damit nicht jeder Lauf erneut Garmin fragt).
@@ -562,6 +589,19 @@ export function evaluate(model, now, sent = {}, prefs = {}, { hints = [], pauses
     else if (t.key === 'now') out.push({ kind: 'bedtime', title: 'Jetzt ins Bett 🌙', body: `Spätestens ${E.fmtClock(plan.late)} – geplant war ${E.fmtClock(plan.bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf.`, tag: 'bedtime', until: 1440 + plan.late });
     else out.push({ kind: 'bedtime', title: 'Zeit runterzufahren 🌙', body: `Ins Bett um ${E.fmtClock(plan.bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf (spätestens ${E.fmtClock(plan.late)}).`, tag: 'bedtime', until: 1440 + plan.bed + 15 });
   }
+
+  // Monatserster: Rückblick auf den Vormonat (genau einmal; ohne Daten im Vormonat gilt er als erledigt)
+  if (firstOfMonth(now.date) && due('monthly')) {
+    const msg = monthlyMessage(model, now);
+    if (msg) out.push(msg);
+    else checked.push('monthly');
+  }
+  // Ab 1. Dezember: einmal im Jahr der Hinweis auf „Dein <Jahr>“ (gehört zur Auswahl „Monat & Jahr“)
+  if (want('monthly') && yearOpen(sent, now.date) && inWin(now.minutes, WINDOWS.year)) {
+    const msg = yearMessage(model, now);
+    if (msg) out.push(msg);
+    else checked.push('year');
+  }
   return { messages: out, checked };
 }
 
@@ -571,8 +611,8 @@ export function dueMessages(model, now, sent = {}, prefs = {}, opts = {}) {
 }
 
 // Reihenfolge im Bündel: die Kurzfassung des Morgens hängt hinter dem Mittags-Hinweis
-const ORDER = { morning: 0, midday: 1, afternoon: 3, weekly: 4, steps: 5, evening: 6, bedtime: 7 };
-const rank = (m) => (m.kind === 'morning' && m.short ? 2 : (ORDER[m.kind] ?? 9));
+const ORDER = { morning: 0, midday: 1, afternoon: 3, weekly: 4, monthly: 5, year: 6, steps: 7, evening: 8, bedtime: 9 };
+const rank = (m) => (m.kind === 'morning' && m.short ? 2 : (ORDER[m.kind] ?? 10));
 // Ende der Gültigkeit (Minuten Ortszeit): eigenes „until“, sonst das Ende des Fensters der Art
 const endOf = (m) => (E.isNum(m?.until) ? m.until : WINDOWS[m?.kind]?.[1] ?? null);
 
