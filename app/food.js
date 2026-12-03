@@ -49,6 +49,7 @@ export const MICROS = {
 export const microRef = (key, sex) => MICROS[key][sex === 'female' ? 3 : 2];
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const num = (v, max = 1e5) => (isNum(Number(v)) && Number(v) > 0 ? Math.min(Number(v), max) : 0);
 const r1 = (v) => Math.round(v * 10) / 10;
 const sum = (arr, f) => arr.reduce((s, x) => s + (f(x) || 0), 0);
@@ -134,6 +135,7 @@ export const SOURCES = {
   off: 'Open Food Facts (Barcode)',
   tabelle: 'Lebensmitteltabelle (BLS/USDA-Werte)',
   rezept: 'Rezept',
+  eigen: 'Von dir eingetragen',
 };
 
 /**
@@ -225,6 +227,148 @@ export function mealFromRecipe(recipe, { date, time, portions = 1 } = {}) {
 }
 
 export const newId = () => `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+
+// ------------------------------------------------------------------ Schnell eintragen (ohne Claude, offline)
+
+/** Portionen zum Antippen beim Kopieren. */
+export const PORTIONS = [0.5, 1, 1.5];
+const PORTION_TEXT = { 0.5: '½', 1: '1', 1.5: '1½' };
+export const portionText = (p) => PORTION_TEXT[p] || String(p).replace('.', ',');
+
+/** Wasser-Eintrag (Knöpfe +250/+500 ml) – ein Eintrag je Tag, ohne Nährwerte. */
+export const isWater = (m) => m?.src === 'wasser';
+/** Gleiche Mahlzeit = gleicher Titel (ohne Groß/Klein und doppelte Leerzeichen). */
+export const mealKey = (m) => String(m?.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * Mahlzeit kopieren (Häufig, Favorit, „Wie gestern“): neue ID, neues Datum/Uhrzeit, alle Nährwerte und Mikros
+ * × Portion. Werte pro 100 g bleiben, damit „Menge ändern“ weiter stimmt. Kein Foto, keine Rückfrage.
+ */
+export function copyMeal(meal, { date, time, portion = 1, id } = {}) {
+  const k = clamp(Number(portion) || 1, 0.25, 4);
+  const items = (meal?.items || []).map((x) => {
+    const out = { ...x };
+    delete out.add; // „+ Nachschlag“ gilt nur in der Vorlage
+    for (const key of [...ITEM_KEYS, 'g']) out[key] = r1((x[key] || 0) * k);
+    if (k !== 1) out.menge = x.menge ? `${portionText(k)} × ${x.menge}`.slice(0, 60) : `${Math.round(out.g)} g`;
+    return out;
+  });
+  const micro = Object.fromEntries(Object.keys(MICROS).map((key) => [key, r4((meal?.micro?.[key] || 0) * k)]));
+  const keepType = ['getraenk', 'snack'].includes(meal?.type);
+  const out = {
+    ...meal,
+    id: id || newId(),
+    date,
+    time,
+    type: keepType ? meal.type : guessType(time),
+    items,
+    micro,
+    ask: '',
+    askOpts: [],
+    tipp: '',
+    src: 'kopie',
+    copyOf: meal?.copyOf || meal?.id || null,
+    portion: k,
+    at: Date.now(),
+  };
+  delete out.photo;
+  return out;
+}
+
+/**
+ * Die häufigsten Mahlzeiten (nach Titel) für die Leiste „Häufig“: Favoriten zuerst, dann wie oft, dann wie neu.
+ * Mit Favorit oder mindestens ``min`` Einträgen. Vorlage ist der neueste Eintrag in ganzer Portion – eine ½- oder
+ * 1½-Kopie nur, wenn es keine andere gibt (sonst würde aus ½ beim nächsten Mal ¼). Wasser zählt nicht.
+ */
+export function frequentMeals(food, { limit = 8, min = 2 } = {}) {
+  const groups = new Map();
+  const stamp = (x) => `${x.date || ''} ${x.time || ''} ${String(x.at || 0).padStart(15, '0')}`;
+  const whole = (x) => x.portion == null || x.portion === 1;
+  for (const m of food || []) {
+    if (!m || isWater(m) || !m.items?.length) continue;
+    const key = mealKey(m);
+    if (!key) continue;
+    const g = groups.get(key) || { key, n: 0, fav: false, meal: null };
+    g.n += 1;
+    if (m.fav) g.fav = true;
+    const better = !g.meal || (whole(m) !== whole(g.meal) ? whole(m) : stamp(m) > stamp(g.meal));
+    if (better) g.meal = m;
+    groups.set(key, g);
+  }
+  return [...groups.values()]
+    .filter((g) => g.fav || g.n >= min)
+    .sort((a, b) => Number(b.fav) - Number(a.fav) || b.n - a.n || (`${b.meal.date} ${b.meal.time}` > `${a.meal.date} ${a.meal.time}` ? 1 : -1))
+    .slice(0, limit);
+}
+
+/** Ist diese Mahlzeit (über ihren Titel) ein Favorit? */
+export const isFav = (food, meal) => (food || []).some((m) => m.fav && mealKey(m) === mealKey(meal));
+
+/**
+ * Stern im Mahlzeit-Blatt: Favorit an (diese Mahlzeit merkt ihn sich) oder aus (alle mit diesem Titel).
+ * Ergebnis: die geänderten Mahlzeiten zum Speichern.
+ */
+export function toggleFav(food, meal) {
+  if (isFav(food, meal)) return (food || []).filter((m) => m.fav && mealKey(m) === mealKey(meal)).map((m) => ({ ...m, fav: false }));
+  return [{ ...meal, fav: true }];
+}
+
+/** „Wie gestern“: die Mahlzeiten dieser Art vom Vortag (ohne Wasser). */
+export function sameAsYesterday(food, date, type) {
+  return mealsOn(food, addDays(date, -1)).filter((m) => m.type === type && !isWater(m) && m.items?.length);
+}
+
+/**
+ * Wasser antippen: zum Wasser-Eintrag des Tages addieren (oder einen anlegen). Getränk ohne Nährwerte –
+ * nur die Menge zählt fürs Trinkziel.
+ */
+export function addWater(food, { date, time, ml }) {
+  const add = Math.round(num(ml, 5000));
+  const old = (food || []).find((m) => m.date === date && isWater(m));
+  const total = Math.max(0, Math.round((old ? mealTotals(old).h2o : 0) + add));
+  const it = { ...Object.fromEntries(ITEM_KEYS.map((k) => [k, 0])), name: 'Wasser', menge: `${total} ml`, g: total, h2o: total, proc: 'frisch', src: 'eigen', code: '' };
+  return {
+    ...(old || {}),
+    id: old?.id || newId(),
+    date,
+    time: old?.time || time,
+    type: 'getraenk',
+    title: 'Wasser',
+    items: [it],
+    micro: Object.fromEntries(Object.keys(MICROS).map((k) => [k, 0])),
+    conf: '', // nicht geschätzt – von dir angetippt
+    ask: '',
+    askOpts: [],
+    fazit: '',
+    tipp: '',
+    src: 'wasser',
+    note: '',
+    model: '',
+    at: Date.now(),
+  };
+}
+
+/**
+ * Getränkeziel in Litern (nur was du trinkst, nicht das Wasser im Essen):
+ * Gesamtwasser 35 ml/kg − Wasser aus dem Essen (0,33 L je 1.000 kcal gegessen; ohne Einträge 0,9 L)
+ * − Oxidationswasser (0,13 L je 1.000 kcal Umsatz) + Schweiß (0,5–1,0 L je Trainingsstunde, siehe engine).
+ * ``partial`` (heute, Tag läuft noch): Essen zählt erst, wenn es mehr Wasser bringt als der Ersatzwert.
+ */
+export function drinkTarget({ kg, burn = 0, sweat = 0, eatenKcal = null, partial = false } = {}) {
+  if (!(Number(kg) > 0)) return null;
+  const fromFood = Number(eatenKcal) > 0 ? (0.33 * eatenKcal) / 1000 : null;
+  const food = fromFood == null ? 0.9 : partial ? Math.max(0.9, fromFood) : fromFood;
+  const ox = (0.13 * Math.max(0, Number(burn) || 0)) / 1000;
+  return Math.round(Math.max(1, 0.035 * kg - food - ox + Math.max(0, Number(sweat) || 0)) * 10) / 10;
+}
+
+/** Getränkeziel eines Tages mit dem, was eingetragen ist (heute: Prognose; vorbei: nur vollständige Tage). */
+export function drinkGoal(plan, meals, { isToday = false } = {}) {
+  if (!plan?.drink) return plan?.water ?? null;
+  const t = dayTotals(meals || []);
+  const eatenKcal = isToday ? t.kcal : loggedDay(meals || []) ? t.kcal : null;
+  return drinkTarget({ ...plan.drink, eatenKcal, partial: isToday });
+}
 
 /** Mahlzeit-Art nach Uhrzeit, wenn Claude keine nennt. */
 export function guessType(time) {
@@ -442,7 +586,7 @@ export function dayReview(meals, ctx = {}) {
     const ref = microRef(k, ctx.sex);
     return { key: k, label: MICROS[k][0], unit: MICROS[k][1], value: t.micro[k], ref, pct: ref ? t.micro[k] / ref : null };
   });
-  if (done && meals.length >= 3) {
+  if (done && meals.filter((m) => !isWater(m)).length >= 3) {
     const low = micro.filter((x) => x.pct != null && x.pct < 0.5).map((x) => x.label);
     if (low.length) add('info', 'micro', `Wenig ${low.slice(0, 3).join(', ')} heute (geschätzt unter 50 % des Bedarfs).`);
   }
@@ -456,8 +600,11 @@ const fmtL = (ml) => (Math.round(ml / 100) / 10).toFixed(1).replace('.', ',');
 
 // ------------------------------------------------------------------ Woche und Zusammenhänge
 
-/** Letzte 7 Tage bis ``date``: Summen je Tag und Schnitt der eingetragenen Tage. */
-export function weekStats(food, date, targetFor = () => null) {
+/**
+ * Letzte 7 Tage bis ``date``: Summen je Tag und Schnitt der eingetragenen Tage.
+ * ``openDay``: ein Tag, der noch läuft (heute vor dem Abend) – er zählt nicht in die Mikro-Mittel (Lücken).
+ */
+export function weekStats(food, date, targetFor = () => null, { openDay = null } = {}) {
   const days = [];
   for (let k = 6; k >= 0; k--) {
     const d = addDays(date, -k);
@@ -468,6 +615,10 @@ export function weekStats(food, date, targetFor = () => null) {
   const logged = days.filter((x) => x.logged);
   const avg = (f) => (logged.length ? Math.round(mean(logged.map(f))) : null);
   const withTarget = logged.filter((x) => x.target?.protein);
+  // Mikro-Mittel nur aus vollständigen Tagen, deren Kalorien zu ≥ 80 % Mikro-Schätzungen haben
+  // (Rezepte und Wasser bringen keine – sonst sähe ein Rezept-Tag wie eine Lücke aus)
+  const microDays = logged.filter((x) => x.date !== openDay && microShare(mealsOn(food, x.date)) >= 0.8);
+  const micro = microDays.length ? Object.fromEntries(Object.keys(MICROS).map((k) => [k, Math.round(mean(microDays.map((x) => x.totals.micro[k] || 0)) * 100) / 100])) : null;
   return {
     days,
     logged: logged.length,
@@ -477,7 +628,74 @@ export function weekStats(food, date, targetFor = () => null) {
     veg: avg((x) => x.totals.veg),
     proteinDays: withTarget.filter((x) => x.totals.p >= x.target.protein * 0.9).length,
     proteinOf: withTarget.length,
+    micro,
+    microDays: microDays.length,
   };
+}
+
+/** Anteil der Kalorien eines Tages aus Mahlzeiten mit Mikro-Schätzung (Claude). */
+function microShare(meals) {
+  const kc = sum(meals, (m) => mealTotals(m).kcal);
+  if (!(kc > 0)) return 0;
+  return sum(meals.filter((m) => Object.values(m.micro || {}).some((v) => v > 0)), (m) => mealTotals(m).kcal) / kc;
+}
+
+// ------------------------------------------------------------------ Nährstoff-Lücken der Woche
+
+/** Ab so vielen vollständigen Tagen (mit Mikro-Schätzung) zeigt Puls Lücken. */
+export const GAP_MIN_DAYS = 3;
+/** Unter diesem Anteil vom Tagesbedarf (Wochenschnitt) gilt ein Nährstoff als Lücke. */
+export const GAP_LIMIT = 0.7;
+
+/**
+ * Feste Tabelle: gute Quellen je Nährstoff (beste zuerst, Werte nach BLS/DGE).
+ * Art: m = Fleisch, f = Fisch, o = Ei/Milch, v = pflanzlich (geht immer).
+ */
+export const GAP_FOODS = {
+  vitc: [['Paprika', 'v'], ['Brokkoli', 'v'], ['Kiwi', 'v'], ['Johannisbeeren', 'v'], ['Orange', 'v']],
+  vitd: [['Hering', 'f'], ['Lachs', 'f'], ['Eier', 'o'], ['Pilze (UV-belichtet)', 'v'], ['Pflanzendrink mit Vitamin D', 'v'], ['Vitamin-D-Präparat (Winter)', 'v']],
+  b12: [['Rindfleisch', 'm'], ['Lachs', 'f'], ['Emmentaler', 'o'], ['Eier', 'o'], ['Pflanzendrink mit B12', 'v'], ['B12-Präparat', 'v']],
+  fol: [['Spinat', 'v'], ['Linsen', 'v'], ['Kichererbsen', 'v'], ['Feldsalat', 'v'], ['Brokkoli', 'v']],
+  fe: [['Rindfleisch', 'm'], ['Linsen', 'v'], ['Haferflocken', 'v'], ['Kürbiskerne', 'v'], ['Tofu', 'v']],
+  zn: [['Rindfleisch', 'm'], ['Haferflocken', 'v'], ['Kürbiskerne', 'v'], ['Emmentaler', 'o'], ['Linsen', 'v']],
+  mg: [['Kürbiskerne', 'v'], ['Haferflocken', 'v'], ['Mandeln', 'v'], ['Vollkornbrot', 'v'], ['Bohnen', 'v']],
+  ca: [['Emmentaler', 'o'], ['Joghurt', 'o'], ['Milch', 'o'], ['Grünkohl', 'v'], ['Tofu (mit Calcium)', 'v'], ['Mineralwasser mit viel Calcium', 'v']],
+  k: [['Kartoffeln', 'v'], ['weiße Bohnen', 'v'], ['Spinat', 'v'], ['Bananen', 'v'], ['Avocado', 'v']],
+  o3: [['Hering', 'f'], ['Lachs', 'f'], ['Makrele', 'f'], ['Algenöl', 'v'], ['Mikroalgen-Kapseln', 'v']],
+};
+const DIET_ALLOWS = { alles: 'mfov', pescetarisch: 'fov', vegetarisch: 'ov', vegan: 'v' };
+
+/** Bis zu ``n`` Lebensmittel für einen Nährstoff, passend zur Ernährungsform (DIETS in engine.js). */
+export function gapFoods(key, diet = 'alles', n = 3) {
+  const ok = DIET_ALLOWS[diet] || DIET_ALLOWS.alles;
+  return (GAP_FOODS[key] || []).filter(([, art]) => ok.includes(art)).slice(0, n).map(([name]) => name);
+}
+
+/**
+ * „Deine Lücken diese Woche“: bis zu 3 Nährstoffe, die im Wochenschnitt (nur vollständige Tage) unter 70 % des
+ * Bedarfs liegen – die größte Lücke zuerst, je 3 Lebensmittel passend zur Ernährungsform.
+ * Ergebnis: { ready, days, gaps: [{ key, label, pct, value, ref, unit, foods }] }.
+ */
+export function weekGaps(week, { sex, diet = 'alles', limit = 3 } = {}) {
+  const days = week?.microDays || 0;
+  if (!week?.micro || days < GAP_MIN_DAYS) return { ready: false, days, gaps: [] };
+  const gaps = Object.keys(MICROS)
+    .map((key) => {
+      const ref = microRef(key, sex);
+      const value = week.micro[key] || 0;
+      return { key, label: MICROS[key][0], unit: MICROS[key][1], value, ref, pct: ref ? value / ref : 1 };
+    })
+    .filter((x) => x.pct < GAP_LIMIT)
+    .sort((a, b) => a.pct - b.pct)
+    .slice(0, limit)
+    .map((x) => ({ ...x, foods: gapFoods(x.key, diet) }));
+  return { ready: true, days, gaps };
+}
+
+/** Lücken als eine Zeile für Coach und Rezepte. */
+export function gapsLine(g) {
+  if (!g?.ready || !g.gaps.length) return '';
+  return `Lücken diese Woche (Ø von ${g.days} vollständigen Tagen, geschätzt, unter 70 % des Bedarfs): ${g.gaps.map((x) => `${x.label} ${Math.round(x.pct * 100)} %${x.foods.length ? ` (z. B. ${x.foods.join(', ')})` : ''}`).join('; ')}.`;
 }
 
 /** Mindestens so viele Tage je Gruppe, bevor Puls einen Unterschied zeigt. */
@@ -560,7 +778,7 @@ export function effectsProgress(fx) {
 // ------------------------------------------------------------------ Für den KI-Coach
 
 /** Ernährungstagebuch als Text für Coach und Bericht (heute ausführlich, dazu die letzten 7 Tage). */
-export function foodBlock(food, date, plan, { sex } = {}) {
+export function foodBlock(food, date, plan, { sex, diet, openDay = null } = {}) {
   const meals = mealsOn(food, date);
   const L = ['## Ernährungstagebuch (vom Foto/Text, Werte von Claude geschätzt)'];
   if (!(food || []).length) {
@@ -576,12 +794,14 @@ export function foodBlock(food, date, plan, { sex } = {}) {
     const t = r.totals;
     L.push(`Heute bisher: ${Math.round(t.kcal)} kcal${plan?.kcal ? ` von ${plan.kcal}` : ''}, Eiweiß ${Math.round(t.p)}${plan?.protein ? `/${plan.protein}` : ''} g, KH ${Math.round(t.c)} g, Fett ${Math.round(t.f)} g, Ballaststoffe ${fmtG(t.fib)} g, Zucker ${Math.round(t.sug)} g, Obst & Gemüse ${Math.round(t.veg)} g, Salz ${fmtG(t.salt)} g.`);
     const low = r.micro.filter((x) => x.pct != null && x.pct < 0.5).map((x) => x.label);
-    if (low.length && meals.length >= 3) L.push(`Mikronährstoffe heute knapp (geschätzt): ${low.join(', ')}.`);
+    if (low.length && meals.filter((m) => !isWater(m)).length >= 3) L.push(`Mikronährstoffe heute knapp (geschätzt): ${low.join(', ')}.`);
   } else {
     L.push('Heute noch nichts eingetragen.');
   }
-  const w = weekStats(food, date);
+  const w = weekStats(food, date, undefined, { openDay });
   if (w.logged) L.push(`Letzte 7 Tage (${w.logged} ${w.logged === 1 ? 'Tag' : 'Tage'} vollständig eingetragen): Ø ${w.kcal} kcal, Ø Eiweiß ${w.p} g, Ø Ballaststoffe ${w.fib} g, Ø Obst & Gemüse ${w.veg} g.`);
+  const gaps = gapsLine(weekGaps(w, { sex, diet }));
+  if (gaps) L.push(gaps);
   return L.join('\n');
 }
 

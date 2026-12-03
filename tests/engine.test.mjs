@@ -1398,3 +1398,126 @@ test('P15 Ursachen nur in passender Richtung: hohe HRV braucht keine Erklärung'
   assert.deepEqual(it.nights[6].causes, []);
   assert.ok(!bv.today.bad.includes('HRV'));
 });
+
+// ------------------------------------------------------------------ P16: Bedarf aus Trainings-kcal statt Strain-Faktor
+
+test('P16: Keytel 2005 (ohne VO2max) – Koeffizienten und Netto über Ruheumsatz', () => {
+  const man = { kg: 80, age: 35, sex: 'male', bmr: 1780 };
+  // Mann: (−55,0969 + 0,6309·HF + 0,1988·kg + 0,2017·Alter) / 4,184 kcal/min
+  assert.ok(Math.abs(E.keytelKcalMin(150, man) - (-55.0969 + 0.6309 * 150 + 0.1988 * 80 + 0.2017 * 35) / 4.184) < 1e-9);
+  assert.ok(Math.abs(E.keytelKcalMin(150, man) - 14.94) < 0.01);
+  // Frau: (−20,4022 + 0,4472·HF − 0,1263·kg + 0,074·Alter) / 4,184
+  const woman = { kg: 60, age: 30, sex: 'female', bmr: 1350 };
+  assert.ok(Math.abs(E.keytelKcalMin(150, woman) - (-20.4022 + 0.4472 * 150 - 0.1263 * 60 + 0.074 * 30) / 4.184) < 1e-9);
+  // netto: Ruheumsatz (Grundumsatz je Minute) ist schon in der Alltagsbasis
+  assert.ok(Math.abs(E.netKcalMin(150, man) - (E.keytelKcalMin(150, man) - 1780 / 1440)) < 1e-9);
+  assert.equal(E.netKcalMin(40, man), 0);
+  // Trainingslast: nur Minuten ab Zone 1, Schweiß 0,5–1,0 L je Stunde nach Zone
+  const S = { maxHr: 185, sex: 'male', age: 35 };
+  const bin = (bpm) => Math.floor((bpm - E.HR_BIN_START) / E.HR_BIN_WIDTH);
+  const hist = new Array(40).fill(0);
+  hist[bin(62)] = 800; // Ruhe/Alltag zählt nicht
+  hist[bin(142)] = 60; // 1 Std. Zone 2
+  const load = E.trainingLoad({ rhrRef: 55, raw: { hr: { hist } }, acts: [] }, S, man);
+  assert.equal(load.min, 60);
+  assert.equal(load.kcal, Math.round(60 * E.netKcalMin(142.5, man)));
+  assert.equal(load.sweat, E.SWEAT_L_H[1]);
+  // ohne Tagespuls: aus den Aktivitäten (Ø-Puls × Dauer)
+  const acts = E.trainingLoad({ rhrRef: 55, raw: {}, acts: [{ avgHr: 150, dur: 3600 }, { avgHr: 90, dur: 3600 }] }, S, man);
+  assert.equal(acts.min, 60);
+  assert.equal(acts.kcal, Math.round(60 * E.netKcalMin(150, man)));
+});
+
+{
+  // Heutiger Tag mit eigenem Tagespuls: Strain 10 bzw. 14 aus Minuten bei 140 bpm, ohne Garmin-Tagesverbrauch
+  const S = model.settings;
+  const d = model.days[last];
+  const bin = (bpm) => Math.floor((bpm - E.HR_BIN_START) / E.HR_BIN_WIDTH);
+  const base = new Array(40).fill(0);
+  base[bin(58)] = 600;
+  base[bin(75)] = 500;
+  base[bin(95)] = 60;
+  const trimp = (h) => E.trimpFromHist(h, d.rhrRef, S.maxHr, S.sex);
+  const dayWith = (hist, extra = {}) => {
+    const day = { ...d, strain: E.strainFromTrimp(trimp(hist)), acts: [], stats: { ...d.stats, kcal: undefined }, raw: { ...d.raw, hr: { ...d.raw.hr, hist } }, ...extra };
+    return { ...model, days: [...model.days.slice(0, last), day] };
+  };
+  const withStrain = (target) => {
+    const hist = [...base];
+    const k = bin(140);
+    const mid = E.HR_BIN_START + k * E.HR_BIN_WIDTH + E.HR_BIN_WIDTH / 2;
+    hist[k] = (E.trimpFromStrain(target) - trimp(base)) / E.trimpWeight((mid - d.rhrRef) / (S.maxHr - d.rhrRef), S.sex);
+    return dayWith(hist);
+  };
+  const prof = { weight: 80, height: 180, goal: 'muskeln' };
+
+  test('P16: Strain 14 gegenüber 10 ergibt mindestens +450 kcal Bedarf (gemacht und geplant)', () => {
+    const m10 = withStrain(10);
+    const m14 = withStrain(14);
+    assert.ok(Math.abs(m10.days[last].strain - 10) < 0.05 && Math.abs(m14.days[last].strain - 14) < 0.05);
+    // abends (keine geplante Einheit mehr): nur das gemachte Training
+    const a = E.nutritionPlan(m10, last, prof, {}, { partial: true, nowMin: 21 * 60 });
+    const b = E.nutritionPlan(m14, last, prof, {}, { partial: true, nowMin: 21 * 60 });
+    assert.equal(a.trainPlanKcal, 0);
+    assert.ok(b.burn - a.burn >= 450, `Verbrauch ${a.burn} → ${b.burn}`);
+    assert.ok(b.kcal - a.kcal >= 450, `Bedarf ${a.kcal} → ${b.kcal}`);
+    assert.equal(b.alltag, a.alltag); // die Alltagsbasis hängt nicht vom heutigen Training ab
+    // der alte Faktor (1 + 0,03·ΔStrain, max. +25 %) hätte hier höchstens 12 % gebracht
+    assert.ok(b.burn - a.burn > a.alltag * 0.12);
+    // morgens: geplante Einheit bis zum Ziel-Strain (Zone 2) – Ziel 14 statt 10
+    const rest = dayWith(base);
+    const plan = (lo, hi) => ({ ...rest, days: [...rest.days.slice(0, last), { ...rest.days[last], target: { ...d.target, low: lo, high: hi } }] });
+    const p10 = E.nutritionPlan(plan(9, 11), last, prof, {}, { partial: true, nowMin: 8 * 60 });
+    const p14 = E.nutritionPlan(plan(13, 15), last, prof, {}, { partial: true, nowMin: 8 * 60 });
+    assert.ok(p14.trainPlanKcal - p10.trainPlanKcal >= 450, `${p10.trainPlanKcal} → ${p14.trainPlanKcal}`);
+    assert.ok(p14.kcal - p10.kcal >= 450, `${p10.kcal} → ${p14.kcal}`);
+    assert.match(p14.basis, /geplante Einheit bis Strain 14,0/);
+    // ab 20 Uhr plant Puls keine Einheit mehr ein
+    assert.equal(E.nutritionPlan(plan(13, 15), last, prof, {}, { partial: true, nowMin: 21 * 60 }).trainPlanKcal, 0);
+    // Getränke: mehr Training → mehr Schweiß → höheres Getränkeziel
+    assert.ok(b.sweat > a.sweat && b.water > a.water);
+  });
+
+  test('P16: Garmins Tagesverbrauch ist nur Alltagsbasis – Training zählt nicht doppelt', () => {
+    const person = { kg: 80, age: S.age, sex: S.sex };
+    const ref = E.nutritionPlan(model, last, prof, {}, { partial: false });
+    person.bmr = ref.bmr;
+    // Garmin rechnet das Training schon in den Tagesverbrauch ein: 2.400 kcal Alltag + Puls' Trainings-kcal
+    const days = model.days.map((x, k) => (k < last ? { ...x, stats: { ...x.stats, kcal: 2400 + E.trainingLoad(x, S, person).kcal } } : x));
+    const m = { ...withStrain(14), days: [...days.slice(0, last), withStrain(14).days[last]] };
+    const p = E.nutritionPlan(m, last, prof, {}, { partial: true, nowMin: 21 * 60 });
+    assert.ok(Math.abs(p.base - 2400) <= 1, `Alltagsbasis ${p.base}`);
+    assert.ok(Math.abs(p.burn - (2400 + p.trainDoneKcal)) <= 1);
+    assert.match(p.basis, /Alltagsbasis 2\.400 kcal \(Garmin-Messung ohne Training\)/);
+    // vergangener Tag: der gemessene Tag selbst (Garmin-Gesamt), Training nicht noch einmal oben drauf
+    const k = model.days.findIndex((x, j) => j > 20 && j < last && x.acts.length && (x.zoneMin?.[1] ?? 0) > 20);
+    const past = E.nutritionPlan(m, k, prof, {}, { partial: false });
+    assert.equal(past.burn, m.days[k].stats.kcal);
+    assert.ok(past.trainKcal > 0);
+    // heute mit Garmin-Wert über der Prognose: der Messwert gilt
+    const high = { ...m, days: [...m.days.slice(0, last), { ...m.days[last], stats: { ...m.days[last].stats, kcal: 6000 } }] };
+    const h = E.nutritionPlan(high, last, prof, {}, { partial: true, nowMin: 21 * 60 });
+    assert.equal(h.burn, 6000);
+    assert.match(h.basis, /Garmin misst heute schon mehr/);
+  });
+}
+
+test('P16-Review: Coach rechnet wie die App – ab 20 Uhr keine geplante Einheit, Kraft unter Zone 1 ist kein „kein Training“', () => {
+  const prof = { weight: 80, height: 180, goal: 'muskeln' };
+  const line = (nowMin) => E.coachContext(model, {}, last, prof, '', { nowMin }).split('\n').find((l) => l.startsWith('## Ernährung heute'));
+  const app = (nowMin) => E.nutritionPlan(model, last, prof, {}, { partial: true, nowMin });
+  // Ziel-Strain noch nicht erreicht: morgens mit Einheit, abends ohne – Coach und App gleich
+  assert.ok(model.days[last].strain < model.days[last].target.low);
+  assert.match(line(8 * 60), /geplante Einheit/);
+  assert.doesNotMatch(line(21 * 60), /geplante Einheit/);
+  assert.match(line(8 * 60), new RegExp(`: ${app(8 * 60).kcal} kcal,`));
+  assert.match(line(21 * 60), new RegExp(`: ${app(21 * 60).kcal} kcal,`));
+  // abends zählen auch keine geplanten Trainingsminuten mehr
+  const late = app(21 * 60);
+  const doneMin = Math.round(model.days[last].acts.reduce((s, a) => s + a.dur / 60, 0));
+  assert.equal(late.trainMin, doneMin);
+  assert.ok(app(8 * 60).trainMin > doneMin);
+  // Krafttraining mit Puls unter Zone 1: Training wird genannt, bringt aber keine Extra-kcal
+  assert.ok(model.days[last].acts.length && late.trainDoneKcal < 10); // Demo: Kraft mit Ø 110 bpm
+  assert.match(late.basis, /Training ohne Extra-kcal \(Puls unter Zone 1\)/);
+});

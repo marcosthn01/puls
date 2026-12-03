@@ -509,29 +509,29 @@ function render(d, env) {
     });
   }
 
-  // Lifestyle-Knöpfe (nur wenn Puls direkt aufgeht) – sonst die Woche als Satz
+  // Lifestyle-Knöpfe und Wasser (+250 ml) – nur wenn Puls direkt aufgeht, sonst die Woche als Satz
   w.addSpacer(tight ? 6 : 8);
   if (env.life) {
     const lf = w.addStack();
     lf.centerAlignContent();
     const L = [
-      ['koffein', 'cup.and.saucer.fill'], ['alkohol', 'wineglass.fill'], ['spaetessen', 'fork.knife'], ['stress', 'brain.head.profile'],
+      ['wasser', 'drop.fill'], ['koffein', 'cup.and.saucer.fill'], ['alkohol', 'wineglass.fill'], ['spaetessen', 'fork.knife'], ['stress', 'brain.head.profile'],
       ['sauna', 'flame.fill'], ['meditation', 'figure.mind.and.body'], ['kalt', 'snowflake'],
     ];
     L.forEach(([id, icon], k) => {
       if (k) lf.addSpacer();
       const b = lf.addStack();
-      b.size = new Size(32, 32);
-      b.cornerRadius = 16;
+      b.size = new Size(30, 30); // 9 Knöpfe passen so auch aufs kleinste große Widget
+      b.cornerRadius = 15;
       b.backgroundColor = new Color(C.card2);
       b.centerAlignContent();
       b.url = env.link(`log=${id}`);
-      centered(b, (row) => sym(row, icon, 14, '#D7DCE1'));
+      centered(b, (row) => sym(row, icon, 14, id === 'wasser' ? C.sleep : '#D7DCE1'));
     });
     lf.addSpacer();
     const pad = lf.addStack();
-    pad.size = new Size(32, 32);
-    pad.cornerRadius = 16;
+    pad.size = new Size(30, 30);
+    pad.cornerRadius = 15;
     pad.backgroundColor = new Color(C.strain, 0.25);
     pad.centerAlignContent();
     pad.url = env.link('open=laufband');

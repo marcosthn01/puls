@@ -164,6 +164,7 @@ const I = {
   meal: svg('<path d="M7 3v8a2 2 0 0 0 2 2v8"/><path d="M11 3v8a2 2 0 0 1-2 2"/><path d="M15.5 21v-8.5"/><path d="M15.5 3c2.2 1.2 3 3.5 3 6s-1 3.5-3 3.5"/>'),
   custom: svg('<circle cx="12" cy="12" r="7.5"/><path d="M12 8.5v7M8.5 12h7"/>'),
   calendar: svg('<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01"/>'),
+  star: svg('<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>'),
   lungs: svg('<path d="M12 4v8"/><path d="M12 12c-1.5-1-3-1-3 1v5c0 1.7-1.6 2.5-3 1.8C4.7 19.2 4 17.8 4 16v-3.5C4 9 6 7 8 7c1.6 0 2.5 1.6 2.5 3"/><path d="M12 12c1.5-1 3-1 3 1v5c0 1.7 1.6 2.5 3 1.8 1.3-.6 2-2 2-3.8v-3.5C20 9 18 7 16 7c-1.6 0-2.5 1.6-2.5 3"/>'),
 };
 const actIcon = (a = {}) => {
@@ -257,7 +258,8 @@ const INFO = {
   pad: ['Walking-Pad', 'Schritte von deinem Walking-Pad – von Hand eingetragen (Kilometer aus PitPat, umgerechnet mit deiner Schrittlänge) oder über Apple Health und den Kurzbefehl. Wenn du am Schreibtisch läufst, zählt die Uhr kaum mit, weil der Arm still bleibt. Puls zieht ab, was die Uhr in der Zeit schon gezählt hat, und addiert nur den Rest. So zählt nichts doppelt.'],
   food: ['Tages-Check Ernährung', 'Puls vergleicht, was du gegessen hast, mit deinen Tageszielen (aus deinem Garmin-Verbrauch, Training und Ziel) und prüft Eiweiß und seine Verteilung, Ballaststoffe (≥ 30 g), Obst & Gemüse (≥ 400 g), Zucker (WHO: unter 10 % der Kalorien), gesättigte Fette (unter 10 %), Salz (max. 6 g), Alkohol, Hochverarbeitetes und das Timing (letzte Mahlzeit 3 Std. vor dem Schlafen, Koffein-Grenze). Der Score kommt abends, wenn der Tag komplett ist. Die Werte schätzt Claude aus deinen Fotos – gut für Tendenzen, nicht aufs Gramm.'],
   report: ['Dein Bericht – passend zur Uhrzeit', 'Der KI-Coach (Claude) schaut sich alle deine Werte an – wie ein Arzt, Trainer und Ernährungscoach zusammen – und schreibt je nach Tageszeit: morgens (4–11 Uhr) Nacht, Erholung und Plan für heute; mittags (11–15 Uhr) Bilanz des Vormittags und was noch ansteht; nachmittags (15–18 Uhr) Training und Essen bis zum Abend; abends (ab 18 Uhr) Tagesbilanz mit deinem Training, Schlafenszeit und Ausblick auf morgen. Ein neuer Bericht entsteht nur, wenn du die App in einer neuen Tageszeit öffnest (oder ein Training dazukommt) – höchstens etwa 4 am Tag, je ca. 5–15 Cent über deinen Claude-Schlüssel (mit Sonnet etwa die Hälfte). Keine ärztliche Diagnose.'],
-  nutrition: ['Ernährung heute', 'Dein Tagesbedarf aus deinem echten Garmin-Verbrauch der letzten 2 Wochen, angepasst an die Belastung von heute und dein Ziel. Eiweiß je nach Ziel 1,4–2,0 g pro kg, Kohlenhydrate 3–7 g pro kg je nach Strain (harte Tage brauchen mehr), Fett mindestens 0,8 g pro kg. Wasser: 35 ml pro kg plus 0,6 L pro Trainingsstunde. Richtwerte, keine Diät.'],
+  nutrition: ['Ernährung heute', 'Dein Bedarf = Alltagsbasis + Training. Alltagsbasis: dein von Garmin gemessener Tagesverbrauch der letzten 2 Wochen ohne das Training – so zählt nichts doppelt. Training rechnet Puls selbst: Minuten in deinen Pulszonen × Kalorien pro Minute (Keytel 2005, nur der Teil über dem Ruheumsatz). Heute kommt die noch geplante Einheit bis zu deinem Strain-Ziel dazu (ab 20 Uhr nicht mehr). Dann dein Ziel. Eiweiß je nach Ziel 1,4–2,0 g pro kg, Kohlenhydrate 3–7 g pro kg je nach Strain, Fett mindestens 0,8 g pro kg. Trinken: 35 ml pro kg, minus Wasser im Essen (0,33 L je 1.000 kcal, ohne Einträge 0,9 L) und aus dem Stoffwechsel (0,13 L je 1.000 kcal), plus Schweiß 0,5–1,0 L je Trainingsstunde. Richtwerte, keine Diät.'],
+  'food-gaps': ['Deine Lücken diese Woche', 'Puls mittelt die Vitamine und Mineralstoffe deiner vollständig eingetragenen Tage der letzten 7 Tage (mind. 2 Mahlzeiten, 800 kcal; heute zählt erst ab 20 Uhr mit; Tage fast nur mit Rezepten zählen nicht, weil dort keine Schätzung vorliegt). Liegt ein Wert unter 70 % des Tagesbedarfs (DGE), zeigt Puls ihn – die größten Lücken zuerst – mit drei guten Quellen aus einer festen Tabelle, passend zu deiner Ernährungsform. Ab 3 vollständigen Tagen. Die Werte schätzt Claude aus deinen Fotos.'],
   health: ['Gesundheits-Check', 'Wie ein Arzt auf Trends schaut: Ruhepuls, HRV, Atemfrequenz und Schlaf der letzten Tage werden mit deinen eigenen Werten der 2 Monate davor verglichen. Dazu prüft Puls Schlafrhythmus (SRI), Blutsauerstoff, Hauttemperatur, Bewegung und Schritte gegen feste Richtwerte. Einzelne schlechte Nächte sind normal; wichtig sind Veränderungen über Tage. Bei Hinweisen der Stufe „Arzt“ bitte ärztlich abklären lassen.'],
   journal: ['Morgen-Check', 'Tippe jeden Morgen an, was gestern war (z. B. Alkohol, spätes Essen). Nach ein paar Wochen zeigt Puls, was deine Recovery wirklich hebt oder senkt.'],
 };
@@ -1878,7 +1880,7 @@ function metricsCard(m, i, L) {
 
 /** Ernährung als eine Zeile mit Balken: gegessen gegen dein Ziel. */
 function nutritionRow(m, i) {
-  const n = E.nutritionPlan(m, i, profile(), journal(), { partial: m.days[i].date === todayIso() });
+  const n = foodPlan(m.days[i].date) || { missing: 'weight' };
   if (n.missing) {
     return `<section class="card slim" data-card="food">${rowLink(I.bowl, 'var(--green)', 'Ernährung', 'Gewicht & Ziel eintragen – dann rechnet Puls deinen Bedarf', 'data-act="profile"')}</section>`;
   }
@@ -2388,11 +2390,11 @@ async function makeReport() {
 }
 
 /** Essen-Tab: wie Puls deinen Bedarf rechnet (Wasser, Kaffee-Grenze, letzte Mahlzeit, Tipps) – Kalorien und Makros stehen oben. */
-function nutritionPlanCard(m, i) {
-  const n = E.nutritionPlan(m, i, profile(), journal(), { partial: m.days[i].date === todayIso() });
-  if (n.missing) return '';
+function nutritionPlanCard(m, i, date = m.days[i].date) {
+  const n = foodPlan(date);
+  if (!n) return '';
   const mini = [
-    [I.drop, String(n.water).replace('.', ','), 'L', 'Wasser'],
+    [I.drop, String(n.water).replace('.', ','), 'L', 'Trinken'],
     n.caffeineCut ? [I.coffee, n.caffeineCut, '', 'Kaffee bis'] : null,
     n.lastMeal ? [I.fork, n.lastMeal, '', 'Essen bis'] : null,
   ].filter(Boolean);
@@ -2582,7 +2584,7 @@ async function loadFood() {
   state.food = await FoodDB.all();
   if (state.view === 'main' && ['essen', 'heute'].includes(state.tab) && !state.sheet) render();
 }
-loadFood();
+const foodLoaded = loadFood().catch(() => {});
 
 async function saveMeal(meal) {
   if (state.demo) {
@@ -2624,12 +2626,18 @@ function wantThumbs(meals) {
 function foodPlan(date) {
   const m = state.model;
   if (!m || m.empty) return null;
+  const today = date === todayIso();
   let i = m.days.findIndex((d) => d.date === date);
   // Heute noch ohne Garmin-Tag (morgens vor dem Abruf): Ziel vom letzten Tag
-  if (i < 0 && date === todayIso() && m.days[m.days.length - 1].date < date) return foodPlan(m.days[m.days.length - 1].date);
+  if (i < 0 && today && m.days[m.days.length - 1].date < date) i = m.days.length - 1;
   if (i < 0) return null;
-  const n = E.nutritionPlan(m, i, profile(), journal(), { partial: date === todayIso() });
-  return n.missing ? null : n;
+  const now = new Date();
+  const own = m.days[i].date === date;
+  const n = E.nutritionPlan(m, i, profile(), journal(), { partial: today && own, nowMin: today ? now.getHours() * 60 + now.getMinutes() : null });
+  if (n.missing) return null;
+  // Getränkeziel mit dem, was an dem Tag eingetragen ist (Wasser im Essen)
+  const water = Food.drinkGoal(n, Food.mealsOn(foodList(), date), { isToday: today });
+  return water != null ? { ...n, water } : n;
 }
 
 /** Was Claude für den persönlichen Tipp wissen soll: Ziele, Ernährungsform, was heute schon gegessen wurde. */
@@ -2652,6 +2660,8 @@ const nowHHMM = () => {
   const d = new Date();
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+/** Heute vor 20 Uhr: der Tag läuft noch und zählt nicht in die Wochen-Mittel der Nährstoffe (Lücken). */
+const openFoodDay = () => (new Date().getHours() < 20 ? todayIso() : null);
 
 // Fotos aus der Mediathek (oder Kamera-Fallback ohne Speichern in der Galerie: capture)
 const foodInput = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', multiple: true });
@@ -2987,7 +2997,8 @@ async function correctMeal(id, text) {
   try {
     const previous = { titel: meal.title, mahlzeit: meal.type, lebensmittel: meal.items.map((x) => ({ name: x.name, menge: x.menge, gramm: x.g, kcal: x.kcal, eiweiss: x.p, kohlenhydrate: x.c, fett: x.f })), fazit: meal.fazit };
     const { result, model } = await Coach.analyzeMeal({ text, time: meal.time, about: foodAbout(meal.date), previous });
-    const next = await enrichMeal(Food.mealFromAnalysis(result, { id, date: meal.date, time: meal.time, src: meal.src, note: [meal.note, text].filter(Boolean).join(' · '), model }));
+    // Wasser-Eintrag von Claude umgerechnet: ab jetzt ein normaler Eintrag (sonst überschriebe der nächste Wasser-Tipp ihn)
+    const next = await enrichMeal(Food.mealFromAnalysis(result, { id, date: meal.date, time: meal.time, src: Food.isWater(meal) ? 'text' : meal.src, note: [meal.note, text].filter(Boolean).join(' · '), model }));
     next.photo = meal.photo;
     await saveMeal(next);
     state.foodFix = null;
@@ -3019,13 +3030,69 @@ function mealThumb(m) {
 
 function mealRow(m) {
   const t = Food.mealTotals(m);
+  // Wasser hat keine Nährwerte – dort zählt nur die Menge
+  const water = Food.isWater(m);
+  const sub = water ? [esc(m.time), 'ohne Kalorien'] : [esc(m.time), `Eiweiß ${Math.round(t.p)} g`, `KH ${Math.round(t.c)} g`, `Fett ${Math.round(t.f)} g`];
   return `<button class="fd-meal" data-act="meal-open" data-id="${m.id}">${mealThumb(m)}
-    <span class="fd-main"><b>${esc(m.title)}</b><small>${[esc(m.time), `Eiweiß ${Math.round(t.p)} g`, `KH ${Math.round(t.c)} g`, `Fett ${Math.round(t.f)} g`].map((x) => x.replace(/ /g, '\u00a0')).join(' · ')}</small></span>
-    <span class="fd-kcal">${int(t.kcal)}<small>kcal</small></span></button>`;
+    <span class="fd-main"><b>${esc(m.title)}</b><small>${sub.map((x) => x.replace(/ /g, '\u00a0')).join(' · ')}</small></span>
+    <span class="fd-kcal">${water ? `${de1(t.h2o / 1000)}<small>L</small>` : `${int(t.kcal)}<small>kcal</small>`}</span></button>`;
 }
 
 function foodAddButtons(date) {
   return `<div class="fd-add"><button class="btn" data-act="food-photo" data-date="${date}">${I.camera}Foto</button><button class="btn ghost" data-act="food-text" data-date="${date}">${I.pen}Nachtragen</button></div>`;
+}
+
+// ---------------------------------------------------------------- Schnell eintragen: Häufig, Favoriten, Wasser (ohne Claude)
+
+/**
+ * Leiste „Häufig“ unter Foto/Nachtragen (nur heute): Favoriten und häufigste Mahlzeiten, dazu „Wie gestern“.
+ * Ein Tipp trägt sofort ein (offline); danach Portion ½/1/1½ oder Rückgängig.
+ */
+function quickBar(date) {
+  const list = foodList();
+  const type = Food.guessType(nowHHMM());
+  const today = Food.mealsOn(list, date);
+  const yday = today.some((x) => x.type === type && !Food.isWater(x)) ? [] : Food.sameAsYesterday(list, date, type);
+  const chips = Food.frequentMeals(list).map(({ meal, fav, n }) => {
+    const kc = Food.mealTotals(meal).kcal;
+    return `<button class="qchip fd-qc${fav ? ' fav' : ''}" data-act="food-quick" data-id="${esc(meal.id)}" aria-label="${esc(`${meal.title}, ${int(kc)} kcal eintragen${fav ? ', Favorit' : `, ${n}× gegessen`}`)}">${fav ? I.star : ''}<span>${esc(meal.title)}</span><small>${int(kc)}</small></button>`;
+  });
+  if (yday.length) chips.unshift(`<button class="qchip fd-qc yday" data-act="food-yday" data-type="${type}">${I.sync}<span>Wie gestern: ${esc(Food.MEAL_TYPES[type])}</span></button>`);
+  const q = state.foodQuick;
+  const done =
+    q && q.date === date && Date.now() - q.at < 120e3
+      ? `<div class="fd-qdone" role="status"><span class="dt-ic">${I.check}</span><span class="fd-qt"><b>${esc(q.title)}</b> eingetragen</span><span class="fd-portions" role="group" aria-label="Portion">${Food.PORTIONS.map((p) => `<button class="qchip${p === q.portion ? ' on' : ''}" data-act="food-portion" data-p="${p}" aria-pressed="${p === q.portion}">${Food.portionText(p)}</button>`).join('')}</span><button class="linkbtn" data-act="food-quick-undo">Rückgängig</button></div>`
+      : '';
+  if (!chips.length && !done) return '';
+  return `<div class="fd-quick">${chips.length ? `<span class="fd-qh">Häufig</span><div class="fd-chips" role="group" aria-label="Häufig gegessen">${chips.join('')}</div>` : ''}${done}</div>`;
+}
+
+/** Vorlagen kopieren und speichern (Portion × Nährwerte) – merkt sich den Eintrag für Portion und Rückgängig. */
+async function quickLog(sources, date, portion = 1, ids = null) {
+  if (!sources.length) return;
+  const today = date === todayIso();
+  const meals = sources.map((src, k) => Food.copyMeal(src, { date, time: today ? nowHHMM() : src.time, portion, id: ids?.[k] }));
+  for (const meal of meals) await saveMeal(meal);
+  const title = sources.length === 1 ? sources[0].title : `${Food.MEAL_TYPES[sources[0].type] || 'Mahlzeit'} wie gestern`;
+  state.foodQuick = { date, ids: meals.map((x) => x.id), src: sources.map((x) => x.id), portion, title, at: Date.now() };
+  render();
+}
+
+/** Wasser antippen (+250/+500 ml): ein Wasser-Eintrag je Tag, ohne Nährwerte. */
+async function logWater(ml, date = todayIso()) {
+  const meal = Food.addWater(foodList(), { date, time: date === todayIso() ? nowHHMM() : '12:00', ml });
+  const before = findMeal(meal.id);
+  await saveMeal(meal);
+  const total = Food.dayTotals(Food.mealsOn(foodList(), date)).h2o; // alle Getränke des Tages
+  toast(`+${ml} ml Wasser · ${date === todayIso() ? 'heute' : 'an dem Tag'} ${de1(total / 1000)} L getrunken`, {
+    label: 'Rückgängig',
+    run: async () => {
+      if (before) await saveMeal(before);
+      else await deleteMeal(meal.id);
+      render();
+    },
+  });
+  render();
 }
 
 /** Essen-Tab: Garmin hat heute noch keinen Tag (morgens vor dem Abruf) – „Heute“ gibt es trotzdem. */
@@ -3059,7 +3126,10 @@ function viewFood() {
   const kcalT = plan?.kcal || null;
   const left = kcalT ? kcalT - t.kcal : null;
   const over = kcalT && t.kcal > kcalT * 1.05;
-  const water = t.h2o ? `<span class="fd-water">${I.drop}${de1(t.h2o / 1000)}${plan ? ` / ${de1(plan.water)}` : ''}\u00a0L</span>` : '';
+  // Trinken: eingetragen gegen dein Getränkeziel, Wasser mit einem Tipp
+  const drunk = t.h2o / 1000;
+  const goalL = plan?.water || null;
+  const drink = `<div class="fd-drink"><span class="fd-dl">${I.drop}<b>${de1(drunk)}</b><small>${goalL ? ` / ${de1(goalL)}` : ''}\u00a0L</small></span><span class="fd-dbar" aria-hidden="true"><i style="width:${goalL ? Math.min(100, (100 * drunk) / goalL).toFixed(0) : 0}%"></i></span><button class="qchip fd-wb" data-act="water" data-ml="250" data-date="${date}" aria-label="250 ml Wasser eintragen">+250 ml</button><button class="qchip fd-wb" data-act="water" data-ml="500" data-date="${date}" aria-label="500 ml Wasser eintragen">+500 ml</button></div>`;
   let top;
   if (kcalT) {
     const R = 52;
@@ -3067,9 +3137,9 @@ function viewFood() {
     const ringPct = Math.min(1, t.kcal / kcalT);
     const ringSvg = `<svg viewBox="0 0 120 120" class="fd-ring"><circle cx="60" cy="60" r="${R}" class="trk"/>${ringPct > 0 ? `<circle cx="60" cy="60" r="${R}" class="val${over ? ' over' : ''}" stroke-dasharray="${(C * ringPct).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 60 60)"/>` : ''}</svg>`;
     top = `<div class="fd-top"><div class="fd-ringbox">${ringSvg}<div class="fd-rtxt"><b>${int(t.kcal)}</b><small>von ${int(kcalT)} kcal</small></div></div>
-      <div class="fd-left"><b class="${over ? 'warn' : ''}">${left >= 0 ? int(left) : int(-left)}</b><small>${left >= 0 ? (isToday ? 'kcal noch offen' : 'kcal unter Ziel') : 'kcal über Ziel'}</small>${water}</div></div>`;
+      <div class="fd-left"><b class="${over ? 'warn' : ''}">${left >= 0 ? int(left) : int(-left)}</b><small>${left >= 0 ? (isToday ? 'kcal noch offen' : 'kcal unter Ziel') : 'kcal über Ziel'}</small></div></div>`;
   } else {
-    top = `<div class="fd-top nogoal"><div class="fd-big"><b>${int(t.kcal)}</b><small>kcal${isToday ? ' heute' : ''}</small>${water}</div>
+    top = `<div class="fd-top nogoal"><div class="fd-big"><b>${int(t.kcal)}</b><small>kcal${isToday ? ' heute' : ''}</small></div>
       <button class="btn ghost fd-goal" data-act="profile">Ziel festlegen</button></div>`;
   }
   // Makros als gestapelte Anteile an den Kalorien
@@ -3083,7 +3153,9 @@ function viewFood() {
   parts.push(safe(() => `<section class="card fd-hero">
     ${top}
     ${macros}
+    ${drink}
     ${foodAddButtons(date)}
+    ${isToday ? quickBar(date) : ''}
     ${isToday ? askLink(meals.length ? 'Was soll ich heute noch essen?' : 'Was soll ich heute essen?') : ''}
   </section>`));
 
@@ -3114,7 +3186,7 @@ function viewFood() {
     parts.push(safe(() => card(review.done ? 'Tages-Check' : 'Bis jetzt', `${score}<ul class="fd-tips">${rows}</ul>`, '', 'food')));
   }
   // Bedarf mit Wasser, Kaffee-Grenze und Tipps (stand früher groß auf „Heute“)
-  if (isToday) parts.push(safe(() => nutritionPlanCard(m, m.days.length - 1)));
+  if (isToday) parts.push(safe(() => nutritionPlanCard(m, m.days.length - 1, date)));
 
   // Nährstoffe
   if (meals.length) {
@@ -3141,7 +3213,7 @@ function viewFood() {
   }
 
   // Woche
-  const wk = Food.weekStats(foodList(), date, (x) => foodPlan(x));
+  const wk = Food.weekStats(foodList(), date, (x) => foodPlan(x), { openDay: openFoodDay() });
   if (wk.days.some((x) => x.meals)) {
     const max = Math.max(1, ...wk.days.map((x) => Math.max(x.totals?.kcal || 0, x.target?.kcal || 0)));
     const bars = wk.days
@@ -3160,6 +3232,9 @@ function viewFood() {
     ].filter(Boolean);
     parts.push(safe(() => card('Diese Woche', `<div class="fd-week">${bars}</div><p class="small" style="margin-top:8px">${facts.length ? esc(facts.join(' · ')) : 'Noch kein Tag vollständig eingetragen.'}</p><p class="note">${wk.logged} von 7 Tagen vollständig eingetragen (mind. 2 Mahlzeiten). Strich = dein Kalorienziel.</p>`)));
   }
+  // Nährstoff-Lücken der Woche (Ø der vollständigen Tage) mit Lebensmitteln passend zur Ernährungsform
+  const gaps = Food.weekGaps(wk, { sex: m.settings.sex, diet: profile().diet });
+  if (gaps.gaps.length) parts.push(safe(() => gapsCard(gaps)));
 
   // Zusammenhänge mit Schlaf und Recovery: die Karte erst, wenn es Ergebnisse gibt – vorher eine Zeile
   if (foodList().length) {
@@ -3191,6 +3266,17 @@ function viewFood() {
   return parts.join('');
 }
 
+/** Karte „Deine Lücken diese Woche“: Nährstoffe unter 70 % des Bedarfs, je 3 Lebensmittel. */
+function gapsCard(g) {
+  const rows = g.gaps
+    .map((x) => {
+      const pct = Math.round(100 * x.pct);
+      return `<div class="fd-gap"><div class="fd-mic"><span>${esc(x.label)}</span><div class="fd-bar"><i style="width:${Math.min(100, pct)}%;background:${pct >= 50 ? 'var(--yellow)' : 'var(--red)'}"></i></div><span class="fd-mv">${pct} %</span></div>${x.foods.length ? `<p class="fd-gf">Gut dafür: ${esc(x.foods.join(' · '))}</p>` : ''}</div>`;
+    })
+    .join('');
+  return card('Deine Lücken diese Woche', `<p class="cardsub">Ø von ${g.days} vollständigen Tagen, % vom Tagesbedarf</p>${rows}<p class="note">Vom Foto geschätzt – gut für Tendenzen. Lebensmittel passend zu deiner Ernährung${profile().diet && profile().diet !== 'alles' ? ` (${esc(E.DIETS[profile().diet] || '')})` : ''}.</p>${askLink('Wie schließe ich meine Lücken diese Woche?')}`, '', 'food-gaps');
+}
+
 // ---------------------------------------------------------------- Rezepte
 
 /** Was die Rezepte wissen müssen: Ziele, was heute noch offen ist, nächste Mahlzeit, Geschmack. */
@@ -3202,13 +3288,15 @@ function recipeAbout() {
   const h = now.getHours();
   const next = h < 10 ? 'Frühstück' : h < 14 ? 'Mittagessen' : h < 17 ? 'Snack oder frühes Abendessen' : 'Abendessen';
   const recent = foodList()
-    .filter((m) => m.date >= E.addDays(date, -3))
+    .filter((m) => m.date >= E.addDays(date, -3) && !Food.isWater(m))
     .map((m) => m.title)
     .slice(-8);
   const lines = [foodAbout(date)];
   if (plan) lines.push(`Heute noch offen: ${Math.max(0, Math.round(plan.kcal - t.kcal))} kcal, Eiweiß ${Math.max(0, Math.round(plan.protein - t.p))} g, Kohlenhydrate ${Math.max(0, Math.round(plan.carbs - t.c))} g, Fett ${Math.max(0, Math.round(plan.fat - t.f))} g, Ballaststoffe ${Math.max(0, Math.round(30 - t.fib))} g, Obst & Gemüse ${Math.max(0, Math.round(400 - t.veg))} g.`);
   lines.push(`Jetzt ist ${nowHHMM()} Uhr – als Nächstes: ${next}.`);
   if (recent.length) lines.push(`Zuletzt gegessen (bitte nicht wiederholen): ${recent.join('; ')}.`);
+  const gaps = Food.gapsLine(Food.weekGaps(Food.weekStats(foodList(), date, undefined, { openDay: openFoodDay() }), { sex: state.model?.settings?.sex, diet: profile().diet }));
+  if (gaps) lines.push(`${gaps} Bitte Rezepte, die diese Lücken schließen.`);
   return lines.join('\n');
 }
 
@@ -3292,7 +3380,9 @@ function foodSheet(sh) {
         <button class="iconbtn small" data-act="food-item-del" data-id="${m.id}" data-idx="${k}" aria-label="Entfernen">${I.trash}</button></div>`,
       )
       .join('');
-    return `${photo}<input class="fd-title" data-food-title="${m.id}" value="${esc(m.title)}" aria-label="Name der Mahlzeit">
+    const fav = Food.isFav(foodList(), m);
+    const star = Food.isWater(m) ? '' : `<button class="iconbtn fd-fav${fav ? ' on' : ''}" data-act="meal-fav" data-id="${m.id}" aria-pressed="${fav}" aria-label="${fav ? 'Favorit entfernen' : 'Als Favorit merken'}">${I.star}</button>`;
+    return `${photo}<div class="fd-titlerow"><input class="fd-title" data-food-title="${m.id}" value="${esc(m.title)}" aria-label="Name der Mahlzeit">${star}</div>
       <div class="fd-meta"><select data-food-type="${m.id}">${Object.entries(Food.MEAL_TYPES).map(([k, l]) => `<option value="${k}" ${k === m.type ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <input type="time" data-food-time="${m.id}" value="${esc(m.time)}"><span class="muted small">${esc(conf || '')}</span></div>
       <div class="grid" style="margin-top:10px">${tile('Kalorien', int(t.kcal), 'kcal')}${tile('Eiweiß', Math.round(t.p), 'g')}${tile('Kohlenhydrate', Math.round(t.c), 'g')}${tile('Fett', Math.round(t.f), 'g')}${tile('Ballaststoffe', de1(t.fib), 'g')}${tile('Zucker', Math.round(t.sug), 'g')}</div>
@@ -3304,7 +3394,7 @@ function foodSheet(sh) {
       <button class="btn ghost fd-refix" data-act="food-fix" data-id="${m.id}" ${fix?.busy ? 'disabled' : fix?.error ? '' : 'hidden'}>${fix?.busy ? '<span class="spinner small"></span> Rechne neu …' : 'Neu berechnen'}</button>
       <button class="btn" data-act="sheet-close" style="margin-top:8px">Fertig</button>
       <button class="linkbtn danger fd-del" data-act="food-del" data-id="${m.id}">Mahlzeit löschen</button>
-      <p class="note">Werte von Claude geschätzt${m.model ? ` (${esc(Coach.MODELS[m.model]?.label || m.model)})` : ''}. Foto bleibt nur auf diesem iPhone.</p>`;
+      <p class="note">${Food.isWater(m) ? 'Mit den Wasser-Knöpfen eingetragen – ohne Claude. Bleibt nur auf diesem iPhone.' : `Werte von Claude geschätzt${m.model ? ` (${esc(Coach.MODELS[m.model]?.label || m.model)})` : ''}. Foto bleibt nur auf diesem iPhone.`}</p>`;
   }
   return '';
 }
@@ -3327,9 +3417,21 @@ function demoFood() {
     );
   const today = todayIso();
   const y = E.addDays(today, -1);
+  const oats = [['Haferflocken', '60 g', 60, 222, 8, 35, 4, 6, 1], ['Skyr', '200 g', 200, 126, 22, 8, 0.4, 0, 8], ['Heidelbeeren', '1 Handvoll', 100, 42, 0.6, 7.4, 0.6, 4.9, 7.4, 100]];
+  const bowl = [['Hähnchenbrust', '150 g', 150, 165, 35, 0, 2, 0, 0], ['Basmatireis (gekocht)', '200 g', 200, 260, 5, 57, 0.6, 1, 0], ['Brokkoli & Paprika', '200 g', 200, 62, 5, 9, 0.8, 5, 5, 200], ['Olivenöl', '1 EL', 10, 88, 0, 0, 10, 0, 0]];
+  // Zwei Tage mehr: zeigen „Häufig“ (gleiches Frühstück) und „Deine Lücken diese Woche“
+  const older = [2, 3].flatMap((k) => {
+    const d = E.addDays(today, -k);
+    return [
+      mk(d, '07:35', 'fruehstueck', 'Haferflocken mit Skyr und Beeren', oats, 'Ballaststoffe und Eiweiß – starker Start.', ''),
+      mk(d, '12:30', 'mittagessen', k === 3 ? 'Hähnchen-Reis-Bowl mit Gemüse' : 'Vollkornnudeln mit Tomatensoße', k === 3 ? bowl : [['Vollkornnudeln (gekocht)', '250 g', 250, 350, 13, 65, 2.5, 10, 2], ['Tomatensoße', '150 g', 150, 75, 2, 10, 3, 2, 8, 150], ['Parmesan', '15 g', 15, 60, 5, 0, 4, 0, 0]], 'Satt machend, viele Ballaststoffe.', ''),
+      mk(d, '19:00', 'abendessen', 'Linsensuppe mit Brot', [['Linsensuppe', '400 g', 400, 360, 22, 48, 8, 14, 4, 120], ['Vollkornbrot', '1 Scheibe', 50, 110, 4, 19, 1, 3.5, 1.5]], 'Pflanzliches Eiweiß und Ballaststoffe.', ''),
+    ];
+  });
   return [
-    mk(y, '07:40', 'fruehstueck', 'Haferflocken mit Skyr und Beeren', [['Haferflocken', '60 g', 60, 222, 8, 35, 4, 6, 1], ['Skyr', '200 g', 200, 126, 22, 8, 0.4, 0, 8], ['Heidelbeeren', '1 Handvoll', 100, 42, 0.6, 7.4, 0.6, 4.9, 7.4, 100]], 'Ballaststoffe und Eiweiß – starker Start.', 'Mittags noch eine Portion Gemüse.'),
-    mk(y, '12:45', 'mittagessen', 'Hähnchen-Reis-Bowl mit Gemüse', [['Hähnchenbrust', '150 g', 150, 165, 35, 0, 2, 0, 0], ['Basmatireis (gekocht)', '200 g', 200, 260, 5, 57, 0.6, 1, 0], ['Brokkoli & Paprika', '200 g', 200, 62, 5, 9, 0.8, 5, 5, 200], ['Olivenöl', '1 EL', 10, 88, 0, 0, 10, 0, 0]], 'Ausgewogen, viel Eiweiß.', 'Abends reicht eine leichte Mahlzeit.'),
+    ...older,
+    mk(y, '07:40', 'fruehstueck', 'Haferflocken mit Skyr und Beeren', oats, 'Ballaststoffe und Eiweiß – starker Start.', 'Mittags noch eine Portion Gemüse.'),
+    mk(y, '12:45', 'mittagessen', 'Hähnchen-Reis-Bowl mit Gemüse', bowl, 'Ausgewogen, viel Eiweiß.', 'Abends reicht eine leichte Mahlzeit.'),
     mk(y, '19:30', 'abendessen', 'Lachs mit Kartoffeln und Spinat', [['Lachsfilet', '150 g', 150, 300, 30, 0, 20, 0, 0], ['Kartoffeln', '250 g', 250, 180, 5, 38, 0.3, 4, 1], ['Blattspinat', '150 g', 150, 35, 4, 2, 0.6, 3.5, 0.6, 150]], 'Omega-3 und Kalium – gut für die Nacht.', 'Perfektes Abendessen vor dem Schlafen.'),
     mk(today, '07:30', 'fruehstueck', 'Vollkornbrot mit Ei und Avocado', [['Vollkornbrot', '2 Scheiben', 100, 220, 8, 38, 2, 7, 3], ['Eier', '2 Stück', 120, 170, 14, 1, 12, 0, 0.5], ['Avocado', '½ Stück', 70, 112, 1.4, 1, 10, 4.7, 0.3, 70]], 'Gute Fette, Eiweiß und Ballaststoffe.', 'Mittags Gemüse einplanen.'),
     mk(today, '08:00', 'getraenk', 'Cappuccino', [['Cappuccino mit Vollmilch', '1 Tasse', 200, 90, 5, 7, 4.5, 0, 7, 0, 200, 80]], 'Koffein am Morgen – passt.', 'Letzten Kaffee bis zum frühen Nachmittag.'),
@@ -4138,7 +4240,7 @@ const coachApp = {
     queueStateSync(); // Widget und Benachrichtigungen rechnen mit denselben Einstellungen
   },
   profile,
-  foodBlock: () => Food.foodBlock(foodList(), todayIso(), foodPlan(todayIso()), { sex: state.model?.settings?.sex }),
+  foodBlock: () => Food.foodBlock(foodList(), todayIso(), foodPlan(todayIso()), { sex: state.model?.settings?.sex, diet: profile().diet, openDay: openFoodDay() }),
   saveProfile: (patch) => {
     ls.set(LS.profile, { ...profile(), ...patch });
   },
@@ -4764,6 +4866,15 @@ sheetEl.addEventListener('click', async (e) => {
   if (['setup-sync', 'setup-coach', 'setup-push'].includes(act) && state.sheet?.type === 'setup-list') return openSheet({ type: act });
   if (act.startsWith('lo-')) return layoutAction(act, t);
   if (act === 'sport-pick') return openSheet({ type: 'sport-pick', id: t.dataset.id, date: t.dataset.date });
+  if (act === 'meal-fav') {
+    const meal = findMeal(t.dataset.id);
+    if (!meal) return;
+    const on = !Food.isFav(foodList(), meal);
+    for (const x of Food.toggleFav(foodList(), meal)) await saveMeal(x);
+    toast(on ? 'Favorit – steht jetzt oben bei „Häufig“.' : 'Kein Favorit mehr.');
+    renderSheet(true);
+    return render();
+  }
   if (act === 'food-retry' && state.foodJob) return runFoodJob(state.foodJob);
   if (act === 'food-cancel') {
     dropThumb(state.foodJob?.thumb); // verworfene Vorschau nicht im Speicher halten
@@ -5382,7 +5493,7 @@ function viewSettings() {
     <details><summary>Regelmäßigkeit & Chronotyp</summary><p><b>Sleep Regularity Index (SRI, Phillips 2017):</b> Puls legt jede Nacht als Minutenraster von 12 bis 12 Uhr an (Schlaf von Einschlafen bis Aufwachen, an den letzten 14 Tagen ohne die Wachphasen der Nacht) und zählt, in wie vielen Minuten du im selben Zustand warst wie 24 Std. davor: SRI = −100 + 200 × Anteil gleicher Minuten. 100 = jeden Tag gleich, 0 = Zufall. Über 7 und 14 Tage, Ziel ab 80. Nickerchen fehlen, weil Garmin für sie keine Uhrzeit liefert. <b>Chronotyp</b> (nach Roenneberg): deine Schlafmitte an freien Tagen (Nächte auf Samstag und Sonntag, Median der letzten 6 Wochen), korrigiert um Nachholschlaf – in 5 Stufen von „ausgeprägter Frühtyp“ (vor 2:30) bis „ausgeprägter Spättyp“ (ab 5:30). <b>Sozialer Jetlag</b> = Abstand der Schlafmitte an freien und an Arbeitstagen; ab 1 Std. gibt Puls einen Hinweis.</p></details>
     <details><summary>Tagesbericht</summary><p>Jeden Morgen bekommt der KI-Coach (Claude) alle deine Werte: Recovery mit Bestandteilen, Schlaf, die letzten 14 Tage, den Gesundheits-Check, deinen Morgen-Check, die berechneten Ernährungsziele und deine Angaben (Ziel, Training, Essen, Gesundheit). Er schreibt daraus eine persönliche Einschätzung wie ein Sportarzt, Trainer und Ernährungscoach. Die Zahlen rechnet Puls selbst – der Coach erklärt und verknüpft sie.</p></details>
     <details><summary>Gesundheits-Check</summary><p>Schnitt der letzten 7 Tage (Schlaf: 14 Tage) gegen deine eigenen Werte der bis zu 60 Tage davor: Ruhepuls (auffällig ab +4 bpm, Arzt ab +8 bpm über eine Woche oder dauerhaft über 90), HRV (auffällig ab −12 %), Atemfrequenz (Infekt-Frühzeichen), Schlaf (Hinweis unter 6 Std.). Dazu feste Richtwerte: Schlafrhythmus (SRI der letzten 14 Tage unter 60, Ziel ab 80), Blutsauerstoff (mehrere Nächte unter 92 % → Schlafapnoe abklären), Hauttemperatur (mehrere Nächte über +0,5 °C), Bewegung (WHO: 150 Min./Woche) und Schritte (ab 8.000 am Tag gut).</p></details>
-    <details><summary>Ernährung</summary><p>Verbrauch = dein Garmin-Gesamtverbrauch (Median der letzten 14 Tage), angepasst an den Ziel-Strain von heute (±3 % pro Strain-Punkt). Ziel: Abnehmen −18 % (an roten Tagen −10 %), Muskelaufbau +8 %. Eiweiß 1,4–2,0 g/kg (ISSN), Kohlenhydrate 3–7 g/kg je nach Belastung (ACSM), Fett mindestens 0,8 g/kg, Ballaststoffe 30 g, Wasser 35 ml/kg + 0,6 L pro Trainingsstunde, Koffein bis 8 Std. vor dem Schlafen. Bei BMI über 27 wird mit dem Normalgewicht gerechnet.</p></details>
+    <details><summary>Ernährung</summary><p>Verbrauch = Alltagsbasis + Training. Alltagsbasis = dein Garmin-Gesamtverbrauch ohne Training (Median der letzten 14 Tage; an vergangenen Tagen der gemessene Tag selbst). Training = Minuten ab Zone 1 × kcal/min nach Keytel 2005 (Puls, Gewicht, Alter, Geschlecht), netto über dem Ruheumsatz; heute plus die noch geplante Einheit bis zum Ziel-Strain als Zone-2-Training (ab 20 Uhr nicht mehr). Ziel: Abnehmen −18 % (an roten Tagen −10 %), Muskelaufbau +8 %. Eiweiß 1,4–2,0 g/kg (ISSN), Kohlenhydrate 3–7 g/kg je nach Belastung (ACSM), Fett mindestens 0,8 g/kg, Ballaststoffe 30 g, Trinken 35 ml/kg − Wasser im Essen (0,33 L je 1.000 kcal gegessen, ohne Einträge 0,9 L) − Oxidationswasser (0,13 L je 1.000 kcal) + Schweiß 0,5–1,0 L je Trainingsstunde nach Zone, Lücken der Woche unter 70 % des Bedarfs, Koffein bis 8 Std. vor dem Schlafen. Bei BMI über 27 wird mit dem Normalgewicht gerechnet.</p></details>
     <details><summary>Puls-Alter</summary><p>Ruhepuls, Schlafdauer, Schlafrhythmus (SRI über 30 Tage: 70 zählt neutral, je 20 Punkte mehr oder weniger 1 Jahr, höchstens ±1,5 Jahre), Minuten in den Pulszonen 1–3 und 4–5, Krafttraining und Schritte der letzten 30 Tage – jeder Faktor verschiebt das Alter um wenige Jahre. Eine Schätzung, kein medizinischer Wert.</p></details>
     <p class="muted small" style="margin-top:10px">Puls ist kein Medizinprodukt. Bei Beschwerden zum Arzt.</p>
   </section>
@@ -5587,6 +5698,37 @@ app.addEventListener('click', async (e) => {
       refreshModel();
       break;
     }
+    case 'food-quick': {
+      // Häufig/Favorit: sofort eintragen, ohne Claude und offline
+      const src = findMeal(t.dataset.id);
+      if (src) await quickLog([src], todayIso());
+      break;
+    }
+    case 'food-yday':
+      await quickLog(Food.sameAsYesterday(foodList(), todayIso(), t.dataset.type), todayIso());
+      break;
+    case 'food-portion': {
+      const q = state.foodQuick;
+      if (!q) break;
+      const src = q.src.map(findMeal);
+      const keep = q.ids.map(findMeal);
+      if (!src.some((sm, k) => sm && keep[k])) break;
+      // gleiche Einträge (IDs) mit neuer Portion – die Uhrzeit bleibt; Quelle k gehört zu Kopie k
+      for (const [k, sm] of src.entries()) if (sm && keep[k]) await saveMeal({ ...Food.copyMeal(sm, { date: q.date, time: keep[k].time, portion: Number(t.dataset.p), id: q.ids[k] }), fav: keep[k].fav });
+      state.foodQuick = { ...q, portion: Number(t.dataset.p), at: Date.now() };
+      render();
+      break;
+    }
+    case 'food-quick-undo': {
+      const q = state.foodQuick;
+      state.foodQuick = null;
+      for (const id of q?.ids || []) await deleteMeal(id);
+      render();
+      break;
+    }
+    case 'water':
+      await logWater(Number(t.dataset.ml) || 250, t.dataset.date || todayIso());
+      break;
     case 'food-photo':
       pickFoodPhoto(t.dataset.date);
       break;
@@ -5938,7 +6080,7 @@ wireTips(app);
 // Beim Öffnen und Zurückkehren: Daten nachladen und ggf. frischen Abruf anstoßen
 // ------------------------------------------------------------------ Aufruf aus dem Widget
 
-/** ?tab=schlaf · ?log=koffein · ?open=laufband – einmal ausführen, dann aus der Adresse nehmen. */
+/** ?tab=schlaf · ?log=koffein · ?log=wasser · ?open=laufband – einmal ausführen, dann aus der Adresse nehmen. */
 function takeIntent() {
   const q = new URLSearchParams(location.search);
   const it = { tab: q.get('tab'), log: q.get('log'), open: q.get('open') };
@@ -5957,6 +6099,11 @@ function applyIntent() {
   if (it.log && Life.byId[it.log]) {
     setTab('heute');
     logLife(it.log);
+  }
+  if (it.log === 'wasser') {
+    // Widget: ein Glas Wasser (250 ml) – offline, ohne Claude
+    setTab('essen');
+    foodLoaded.then(() => logWater(250));
   }
   if (it.open === 'laufband') {
     setTab('heute');

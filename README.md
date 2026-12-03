@@ -32,8 +32,11 @@ und so auswertet wie Whoop:
   und Koffein vs. Schlafenszeit), Wochenansicht gegen dein Kalorienziel und – ab 14 Tagen je Gruppe – was spätes
   Essen, Alkohol, Zucker oder Eiweiß mit deiner Recovery und HRV in der Nacht danach machen. Coach und Bericht
   kennen dein Tagebuch. Fotos und Mahlzeiten bleiben auf dem iPhone (IndexedDB); ca. 2–4 Cent pro Foto mit Opus.
-- **Ernährung heute:** Kalorien, Eiweiß, Kohlenhydrate, Fett und Wasser aus deinem echten
-  Garmin-Verbrauch, angepasst an die Belastung des Tages und dein Ziel (abnehmen, Muskeln, Ausdauer …).
+- **Ernährung heute:** Kalorien, Eiweiß, Kohlenhydrate, Fett und Getränke aus deiner Alltagsbasis (Garmin-Verbrauch
+  ohne Training) plus Trainings-kcal, die Puls aus deinen Pulszonen rechnet (Keytel 2005), und deinem Ziel
+  (abnehmen, Muskeln, Ausdauer …). Häufige Mahlzeiten und Favoriten trägst du mit einem Tipp ein (offline, ohne
+  Claude), Wasser mit +250/+500 ml; die Karte „Deine Lücken diese Woche“ zeigt knappe Nährstoffe mit passenden
+  Lebensmitteln.
 - **Training heute:** Puls lernt aus deinen Garmin-Aktivitäten, was du trainierst (z. B. Gym im Push/Pull-Wechsel
   und Rad), und sagt dir jeden Tag konkret, was dran ist: „Rad · 75 Min., Puls um 138“ oder „Gym · Pull,
   −20 % Volumen, 2–3 Wdh. in Reserve“ – passend zu Recovery, HRV-Trend, Schlaf, Last und Infekt-Zeichen.

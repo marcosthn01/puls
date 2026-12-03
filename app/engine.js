@@ -5,6 +5,7 @@
 import * as Infekt from './infekt.js';
 import * as Sp from './sport.js';
 import { changeTone } from './ui.js';
+import { drinkTarget } from './food.js';
 
 export const HR_BIN_START = 30;
 export const HR_BIN_WIDTH = 5;
@@ -127,6 +128,54 @@ export function zoneMinutes(hist, zones) {
   });
   return out.map((m) => Math.round(m));
 }
+// ---------------------------------------------------------------- Energie im Training (Keytel 2005)
+
+/**
+ * Energieumsatz in kcal/min aus dem Puls – Keytel et al. 2005 (J Sports Sci 23:289–297), Modell ohne VO2max:
+ * Mann −55,0969 + 0,6309·HF + 0,1988·kg + 0,2017·Alter, Frau −20,4022 + 0,4472·HF − 0,1263·kg + 0,074·Alter (kJ/min).
+ */
+export function keytelKcalMin(hr, { kg, age, sex }) {
+  const kj = sex === 'female' ? -20.4022 + 0.4472 * hr - 0.1263 * kg + 0.074 * age : -55.0969 + 0.6309 * hr + 0.1988 * kg + 0.2017 * age;
+  return Math.max(0, kj / 4.184);
+}
+/** Netto über dem Ruheumsatz (Grundumsatz je Minute) – der steckt schon in der Alltagsbasis. */
+export const netKcalMin = (hr, person) => Math.max(0, keytelKcalMin(hr, person) - (person.bmr || 0) / 1440);
+
+/** Schweiß in Litern je Trainingsstunde, Zone 1–5 (0,5–1,0 L/h nach Intensität). */
+export const SWEAT_L_H = [0.5, 0.6, 0.75, 0.9, 1.0];
+const hrZoneOf = (bpm, zones) => {
+  if (bpm < zones[0].lo) return -1;
+  let z = 4;
+  while (z > 0 && bpm < zones[z].lo) z--;
+  return z;
+};
+
+/**
+ * Training eines Tages: kcal (netto über Ruheumsatz) und Schweiß aus den Pulsminuten ab Zone 1 (5-bpm-genau, wie die
+ * Zonenminuten) – ohne Tagespuls aus den Aktivitäten (Ø-Puls × Dauer). person: { kg, age, sex, bmr }.
+ */
+export function trainingLoad(d, S, person) {
+  const rhr = d.rhrRef ?? 60;
+  const zones = hrZones(rhr, S.maxHr);
+  const hist = Array.isArray(d.raw?.hr?.hist) ? d.raw.hr.hist : null;
+  let kcal = 0;
+  let sweat = 0;
+  let min = 0;
+  let trimp = 0; // TRIMP aus diesen Minuten (der Rest des Tages-TRIMP ist Alltag)
+  const add = (bpm, minutes) => {
+    const z = hrZoneOf(bpm, zones);
+    if (z < 0 || !(minutes > 0)) return;
+    kcal += minutes * netKcalMin(bpm, person);
+    sweat += (minutes / 60) * SWEAT_L_H[z];
+    min += minutes;
+    trimp += minutes * trimpWeight((bpm - rhr) / (S.maxHr - rhr), S.sex);
+  };
+  if (hist) hist.forEach((m, i) => add(binMid(i), m));
+  else for (const a of d.acts || []) if (isNum(a.avgHr) && isNum(a.dur)) add(a.avgHr, a.dur / 60);
+  const everyday = isNum(d.trimp) ? Math.max(0, d.trimp - trimp) : null;
+  return { kcal: Math.round(kcal), sweat: Math.round(sweat * 100) / 100, min: Math.round(min), trimp, everyday };
+}
+
 /** Minuten in einer bestimmten Intensität, um eine TRIMP-Menge zu sammeln. */
 function minutesFor(trimp, hrr, sex) {
   return Math.max(5, Math.round(trimp / trimpWeight(hrr, sex) / 5) * 5);
@@ -2131,11 +2180,12 @@ export const GOALS = {
 export const DIETS = { alles: 'Alles', vegetarisch: 'Vegetarisch', vegan: 'Vegan', pescetarisch: 'Pescetarisch' };
 
 /**
- * Tagesziele für Energie, Makros und Wasser – aus Garmin-Verbrauch, Belastung und Ziel.
+ * Tagesziele für Energie, Makros und Getränke – aus Alltagsbasis (Garmin-Messung ohne Training), Trainings-kcal
+ * (Puls, Keytel 2005 aus den Pulszonen bzw. der geplanten Einheit) und Ziel.
  * Grundlagen: Mifflin-St-Jeor (Grundumsatz), ISSN/ACSM (Eiweiß 1,4–2,2 g/kg, Kohlenhydrate 3–8 g/kg je
- * nach Belastung), DGE (Ballaststoffe, Wasser ~35 ml/kg + Sport), Koffein ≥ 8 Std. vor dem Schlafen.
+ * nach Belastung), DGE (Ballaststoffe, Wasser ~35 ml/kg), Koffein ≥ 8 Std. vor dem Schlafen.
  */
-export function nutritionPlan(model, i, profile = {}, journal = {}, { partial = i === model.days.length - 1 } = {}) {
+export function nutritionPlan(model, i, profile = {}, journal = {}, { partial = i === model.days.length - 1, nowMin = null } = {}) {
   const d = model.days[i];
   const S = model.settings;
   const kg = Number(profile.weight) || model.profile?.weight || null;
@@ -2145,15 +2195,33 @@ export function nutritionPlan(model, i, profile = {}, journal = {}, { partial = 
   const bmr = 10 * kg + 6.25 * (cm || (S.sex === 'female' ? 165 : 178)) - 5 * S.age + (S.sex === 'female' ? -161 : 5);
   const refKg = cm && kg / (cm / 100) ** 2 > 27 ? Math.round(25 * (cm / 100) ** 2) : kg; // Bezugsgewicht bei Übergewicht
 
-  // Verbrauch: dein typischer Garmin-Gesamtverbrauch, angepasst an die heutige Belastung
-  const past = model.days.slice(Math.max(0, i - 14), i).map((x) => x.stats?.kcal).filter((v) => isNum(v) && v > bmr);
+  // Verbrauch = Alltag + Training. Alltag: Garmins gemessener Gesamtverbrauch ohne das Training (Median der letzten
+  // 14 Tage) – so zählt Training nicht doppelt. Training: Puls rechnet selbst aus den Pulsminuten (Keytel 2005).
+  const person = { kg, age: S.age, sex: S.sex, bmr };
+  const load = (x) => trainingLoad(x, S, person);
+  const alltagOf = (x) => (isNum(x.stats?.kcal) && x.stats.kcal > bmr ? Math.max(bmr * 1.15, x.stats.kcal - load(x).kcal) : null);
+  const past = model.days.slice(Math.max(0, i - 14), i).map(alltagOf).filter(isNum);
   const base = past.length >= 4 ? median(past) : bmr * 1.45;
   const strains = model.days.slice(Math.max(0, i - 28), i).map((x) => x.strain).filter(isNum);
   const avgStrain = strains.length ? mean(strains) : 10;
   const target = d.target ? (d.target.low + d.target.high) / 2 : avgStrain;
-  const strainBasis = partial ? Math.max(target, d.strain ?? 0) : d.strain ?? target;
-  let burn = partial ? base * (1 + clamp((strainBasis - avgStrain) * 0.03, -0.1, 0.25)) : isNum(d.stats?.kcal) ? d.stats.kcal : base;
-  if (partial && isNum(d.stats?.kcal)) burn = Math.max(burn, d.stats.kcal);
+  const late = isNum(nowMin) && nowMin >= 20 * 60; // ab 20 Uhr plant Puls keine Einheit mehr – es zählt, was war
+  const strainBasis = partial && !late ? Math.max(target, d.strain ?? 0) : d.strain ?? target;
+  const done = load(d);
+  // Heute: was bis zum Ziel-Strain noch fehlt, als Zone-2-Einheit (65 % Herzfrequenzreserve) gerechnet – ohne den
+  // Teil, den dein Alltag ohnehin bringt (typischer Alltags-TRIMP der letzten 14 Tage). Ab 20 Uhr (nowMin) keine Einheit mehr.
+  const z2hr = (d.rhrRef ?? 60) + 0.65 * (S.maxHr - (d.rhrRef ?? 60));
+  const typEveryday = median(model.days.slice(Math.max(0, i - 14), i).map((x) => load(x).everyday).filter(isNum)) ?? 0;
+  const soFar = done.trimp + Math.max(done.everyday ?? 0, typEveryday);
+  const gap = partial && !late ? Math.max(0, trimpFromStrain(strainBasis) - soFar) : 0;
+  const planMinKcal = gap > 0 ? gap / trimpWeight(0.65, S.sex) : 0;
+  const planned = { min: Math.round(planMinKcal), kcal: Math.round(planMinKcal * netKcalMin(z2hr, person)), sweat: (planMinKcal / 60) * SWEAT_L_H[1] };
+  const own = partial ? null : alltagOf(d); // vorbei: der gemessene Tag selbst
+  const alltag = own ?? base;
+  const alltagMeasured = own != null || past.length >= 4;
+  const trainKcal = done.kcal + planned.kcal;
+  let burn = alltag + trainKcal;
+  if (partial && isNum(d.stats?.kcal)) burn = Math.max(burn, d.stats.kcal); // Garmin misst heute schon mehr
 
   const red = d.alarm || d.zone === 'red';
   const adjust = { gesund: 0, abnehmen: red ? -0.1 : -0.18, muskeln: 0.08, ausdauer: 0, leistung: 0.03 }[goal];
@@ -2175,9 +2243,12 @@ export function nutritionPlan(model, i, profile = {}, journal = {}, { partial = 
   // Training heute (gemacht oder noch geplant)
   const doneMin = d.acts.reduce((s, a) => s + (a.dur || 0) / 60, 0);
   const coach = d.recovery != null ? buildCoach(model, i) : null;
-  const planMin = partial && coach?.remaining && !coach.remaining.done ? coach.remaining.z2 : 0;
+  const planMin = partial && !late && coach?.remaining && !coach.remaining.done ? coach.remaining.z2 : 0; // ab 20 Uhr nichts mehr geplant
   const trainMin = Math.round(doneMin + planMin);
-  const water = Math.round((kg * 0.035 + (trainMin / 60) * 0.6) * 10) / 10;
+  // Getränkeziel (ohne Wasser im Essen): 35 ml/kg − Essen − Oxidationswasser + Schweiß aus Zonen und Plan
+  const sweat = Math.round((done.sweat + planned.sweat) * 100) / 100;
+  const drink = { kg, burn: Math.round(burn), sweat };
+  const water = drinkTarget(drink);
 
   const plan = i === model.days.length - 1 ? bedtimePlan(model, i) : null;
   const bed = plan?.options[1].bed ?? null; // „Gut“-Zeit: realistisch spätestes Zubettgehen
@@ -2200,9 +2271,13 @@ export function nutritionPlan(model, i, profile = {}, journal = {}, { partial = 
   if (goal === 'abnehmen') add('abnehmen', `Defizit ca. ${Math.round(burn - kcal)} kcal – viel Eiweiß schützt die Muskeln.`);
 
   const strainWord = strainBasis >= 17 ? 'sehr harter Tag' : strainBasis >= 14 ? 'harter Tag' : strainBasis >= 10 ? 'Trainingstag' : 'ruhiger Tag';
-  const basis = `Verbrauch ca. ${Math.round(burn / 10) * 10} kcal (dein Garmin-Schnitt ${Math.round(base / 10) * 10} kcal, angepasst an Strain ${strainBasis.toFixed(1).replace('.', ',')} = ${strainWord}). Ziel „${GOALS[goal]}“: ${adjust ? `${adjust > 0 ? '+' : '−'}${Math.round(Math.abs(adjust) * 100)} %` : 'ausgeglichen'}. Eiweiß ${(protein / refKg).toFixed(1).replace('.', ',')} g/kg, Kohlenhydrate ${(carbs / refKg).toFixed(1).replace('.', ',')} g/kg${refKg !== kg ? ` (bezogen auf ${refKg} kg Normalgewicht)` : ''}.`;
+  const r10 = (v) => (Math.round(v / 10) * 10).toLocaleString('de-DE');
+  // Training unter Zone 1 (z. B. Kraft mit niedrigem Puls): keine Extra-kcal – Keytel gilt dort nicht
+  const trainText = trainKcal >= 10 ? ` + Training ${r10(trainKcal)} kcal (von Puls aus deinen Pulszonen${planned.kcal >= 10 ? `, davon ${r10(planned.kcal)} kcal für die geplante Einheit bis Strain ${strainBasis.toFixed(1).replace('.', ',')}` : ''})` : d.acts?.length ? ' + Training ohne Extra-kcal (Puls unter Zone 1)' : ' + kein Training';
+  const more = burn > alltag + trainKcal + 5 ? ' – Garmin misst heute schon mehr' : '';
+  const basis = `Verbrauch ca. ${r10(burn)} kcal = Alltagsbasis ${r10(alltag)} kcal (${alltagMeasured ? 'Garmin-Messung ohne Training' : 'geschätzt, noch zu wenig Garmin-Tage'})${trainText}${more}; ${strainWord}. Ziel „${GOALS[goal]}“: ${adjust ? `${adjust > 0 ? '+' : '−'}${Math.round(Math.abs(adjust) * 100)} %` : 'ausgeglichen'}. Eiweiß ${(protein / refKg).toFixed(1).replace('.', ',')} g/kg, Kohlenhydrate ${(carbs / refKg).toFixed(1).replace('.', ',')} g/kg${refKg !== kg ? ` (bezogen auf ${refKg} kg Normalgewicht)` : ''}.`;
 
-  return { kcal, protein, carbs, fat, water, fiber: 30, burn: Math.round(burn), base: Math.round(base), bmr: Math.round(bmr), goal, goalLabel: GOALS[goal], strainBasis, strainWord, trainMin, perMeal, caffeineCut, lastMeal, tips, basis, kg, refKg };
+  return { kcal, protein, carbs, fat, water, drink, sweat, fiber: 30, burn: Math.round(burn), base: Math.round(base), alltag: Math.round(alltag), trainKcal, trainDoneKcal: done.kcal, trainPlanKcal: planned.kcal, bmr: Math.round(bmr), goal, goalLabel: GOALS[goal], strainBasis, strainWord, trainMin, perMeal, caffeineCut, lastMeal, tips, basis, kg, refKg };
 }
 
 // ---------------------------------------------------------------- Gesundheits-Check (Trends wie beim Arzt)
@@ -2306,7 +2381,7 @@ export function healthTrends(model, i = model.days.length - 1) {
 const fmtN = (v, digits = 0) => (isNum(v) ? (digits ? v.toFixed(digits).replace('.', ',') : String(Math.round(v))) : '–');
 
 /** Kompakte Text-Zusammenfassung aller Daten für den Coach (ohne Rohdaten). */
-export function coachContext(model, journal = {}, i = model.days.length - 1, profile = {}, training = '') {
+export function coachContext(model, journal = {}, i = model.days.length - 1, profile = {}, training = '', { nowMin = null } = {}) {
   const S = model.settings;
   const d = model.days[i];
   const lines = [];
@@ -2399,11 +2474,11 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
     for (const f of ht.flags) L(`- ${f.level.toUpperCase()}: ${f.title} – ${f.text}`);
     L();
   }
-  const np = nutritionPlan(model, i, profile || {}, journal);
+  const np = nutritionPlan(model, i, profile || {}, journal, { nowMin }); // ab 20 Uhr ohne geplante Einheit – wie in der App
   if (np.missing) {
     L('## Ernährung: Gewicht fehlt – Puls kann noch keine Zielwerte berechnen (Nutzer kann es unter Einstellungen → Über dich eintragen).');
   } else {
-    L(`## Ernährung heute (von Puls berechnet – diese Zahlen verwenden): ${np.kcal} kcal, Eiweiß ${np.protein} g, Kohlenhydrate ${np.carbs} g, Fett ${np.fat} g, Ballaststoffe ${np.fiber} g, Wasser ${fmtN(np.water, 1)} L. ${np.basis}${np.caffeineCut ? ` Koffein bis ${np.caffeineCut}, letzte große Mahlzeit bis ${np.lastMeal}.` : ''} Training heute ca. ${np.trainMin} Min.`);
+    L(`## Ernährung heute (von Puls berechnet – diese Zahlen verwenden): ${np.kcal} kcal, Eiweiß ${np.protein} g, Kohlenhydrate ${np.carbs} g, Fett ${np.fat} g, Ballaststoffe ${np.fiber} g, Getränke ${fmtN(np.water, 1)} L (ohne Wasser im Essen). ${np.basis}${np.caffeineCut ? ` Koffein bis ${np.caffeineCut}, letzte große Mahlzeit bis ${np.lastMeal}.` : ''} Training heute ca. ${np.trainMin} Min.`);
   }
   L();
 

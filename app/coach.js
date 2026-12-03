@@ -9,9 +9,14 @@ import * as E from './engine.js';
 import * as T from './training.js';
 import * as Life from './lifestyle.js';
 
+/** Uhrzeit in Minuten – ab 20 Uhr plant Puls fürs Essen keine Trainingseinheit mehr ein (wie in der App). */
+const nowMinutes = () => {
+  const d = new Date();
+  return d.getHours() * 60 + d.getMinutes();
+};
 /** Daten für den Coach – inkl. Training und Infekt-Frühwarnung von Puls. */
 const context = (app, model = app.model(), profile = app.profile?.() || {}) =>
-  E.coachContext(model, app.journal(), model.days.length - 1, profile, `${T.trainingBlock(model, model.days.length - 1, { journal: app.journal(), ...(app.trainingOpts?.() || {}) })}\n\n${Life.lifestyleBlock(model, app.journal())}\n\n${E.illnessBlock(model)}${app.foodBlock ? `\n\n${app.foodBlock()}` : ''}`);
+  E.coachContext(model, app.journal(), model.days.length - 1, profile, `${T.trainingBlock(model, model.days.length - 1, { journal: app.journal(), ...(app.trainingOpts?.() || {}) })}\n\n${Life.lifestyleBlock(model, app.journal())}\n\n${E.illnessBlock(model)}${app.foodBlock ? `\n\n${app.foodBlock()}` : ''}`, { nowMin: nowMinutes() });
 import { esc } from './charts.js';
 import { nbspUnits } from './ui.js';
 
@@ -156,7 +161,7 @@ So rechnet Puls (falls der Nutzer fragt):
 - Regelmäßigkeit: Sleep Regularity Index (Phillips 2017) – Anteil der Minuten, in denen er zur selben Uhrzeit wie am Vortag schläft bzw. wach ist (100 = jeden Tag gleich), Ziel ab 80. Chronotyp: Schlafmitte an freien Tagen, korrigiert um Nachholschlaf (Roenneberg). Sozialer Jetlag: Abstand der Schlafmitte frei gegen Arbeitstage, ab 1 Std. auffällig.
 - Gesundheits-Check: Schnitt der letzten 7 Tage gegen die bis zu 60 Tage davor (Ruhepuls, HRV, Atemfrequenz, Schlaf); dazu Schlafrhythmus (SRI), Blutsauerstoff, Hauttemperatur, Bewegung und Schritte gegen feste Richtwerte.
 - Puls-Alter: Ruhepuls, Schlafdauer, Schlafrhythmus (SRI), Minuten in den Pulszonen 1–3 und 4–5, Krafttraining und Schritte der letzten 30 Tage; jeder Faktor verschiebt das Alter um wenige Jahre.
-- Ernährung: Garmin-Gesamtverbrauch der letzten 14 Tage, angepasst an die heutige Belastung und das Ziel; Eiweiß 1,4–2,0 g/kg, Kohlenhydrate 3–7 g/kg je nach Strain, Fett mindestens 0,8 g/kg, Wasser 35 ml/kg + 0,6 L pro Trainingsstunde.
+- Ernährung: Alltagsbasis (Garmin-Gesamtverbrauch der letzten 14 Tage ohne Training) + Trainings-kcal, die Puls aus den Pulszonen rechnet (Keytel 2005, netto über Ruheumsatz; heute plus geplante Einheit), dann das Ziel; Eiweiß 1,4–2,0 g/kg, Kohlenhydrate 3–7 g/kg je nach Strain, Fett mindestens 0,8 g/kg; Getränke 35 ml/kg minus Wasser im Essen und aus dem Stoffwechsel plus Schweiß im Training.
 - Einflüsse: Tage mit einem Verhalten (Morgen-Check) gegen Tage ohne, gemessen an der Recovery am nächsten Morgen.`;
 
 export const TOOLS = [

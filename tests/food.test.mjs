@@ -281,3 +281,242 @@ test('P14: Fortschritt bis zum ersten Essens-Vergleich bleibt nicht bei „14/14
   assert.equal(p.n, 9);
   assert.equal(p.near.label, 'Gemüse');
 });
+
+// ------------------------------------------------------------------ P16: schneller eintragen, Trinkziel, Lücken
+
+const NUTS = ['kcal', 'p', 'c', 'f', 'fib', 'sug', 'sat', 'salt', 'alc', 'caf', 'veg', 'h2o', 'g'];
+
+test('P16: Kopie mit Portion 1,5 ergibt das 1,5-Fache aller Nährwerte (ohne Claude)', () => {
+  const src = Food.mealFromAnalysis(
+    analysis('Haferflocken mit Skyr', [
+      item({ name: 'Haferflocken', gramm: 60, kcal: 222, eiweiss: 8, kohlenhydrate: 35, fett: 4, ballaststoffe: 6, zucker: 1, gesaettigte_fette: 0.7, salz: 0.1 }),
+      item({ name: 'Skyr', gramm: 200, kcal: 126, eiweiss: 22, kohlenhydrate: 8, zucker: 8, salz: 0.2 }),
+      item({ name: 'Heidelbeeren', gramm: 100, kcal: 42, kohlenhydrate: 7.4, ballaststoffe: 4.9, zucker: 7.4, obst_gemuese_gramm: 100 }),
+      item({ name: 'Kaffee', gramm: 200, kcal: 4, koffein_mg: 80, getraenk_ml: 200 }),
+    ], { mahlzeit: 'fruehstueck' }),
+    { date: '2026-12-02', time: '07:40', id: 'orig' },
+  );
+  src.photo = true;
+  src.ask = 'Wie viel Skyr?';
+  const copy = Food.copyMeal(src, { date: '2026-12-03', time: '07:55', portion: 1.5 });
+  assert.notEqual(copy.id, src.id);
+  assert.equal(copy.date, '2026-12-03');
+  assert.equal(copy.time, '07:55');
+  assert.equal(copy.type, 'fruehstueck');
+  assert.equal(copy.src, 'kopie');
+  assert.equal(copy.copyOf, 'orig');
+  assert.equal(copy.photo, undefined); // Foto gehört zum Original
+  assert.equal(copy.ask, '');
+  const a = Food.mealTotals(src);
+  const b = Food.mealTotals(copy);
+  for (const k of NUTS) assert.ok(Math.abs(b[k] - 1.5 * a[k]) <= 0.1 * src.items.length, `${k}: ${b[k]} vs ${1.5 * a[k]}`);
+  for (const k of Object.keys(Food.MICROS)) assert.ok(Math.abs(copy.micro[k] - 1.5 * src.micro[k]) < 1e-3, k);
+  assert.match(copy.items[1].menge, /^1½ × /);
+  // Original bleibt unverändert, Portion 1 kopiert 1:1
+  assert.equal(Food.mealTotals(src).kcal, a.kcal);
+  const same = Food.copyMeal(src, { date: '2026-12-03', time: '12:00', portion: 1 });
+  for (const k of NUTS) assert.equal(Food.mealTotals(same)[k], a[k], k);
+  assert.equal(same.items[0].menge, src.items[0].menge);
+  assert.equal(same.type, 'mittagessen'); // Art nach der Uhrzeit der Kopie
+  // ½ Portion und danach Menge ändern rechnet weiter richtig (Werte pro 100 g)
+  const half = Food.copyMeal(src, { date: '2026-12-03', time: '08:00', portion: 0.5 });
+  assert.equal(Food.mealTotals(half).kcal, Math.round(a.kcal * 0.5 * 10) / 10);
+  const back = Food.scaleItem(half, 1, 200);
+  assert.equal(back.items[1].kcal, 126);
+  // Getränke und Snacks behalten ihre Art
+  const cap = Food.mealFromAnalysis(analysis('Cappuccino', [item({ kcal: 90, koffein_mg: 80, getraenk_ml: 200 })], { mahlzeit: 'getraenk' }), { date: '2026-12-02', time: '08:00' });
+  assert.equal(Food.copyMeal(cap, { date: '2026-12-03', time: '15:00' }).type, 'getraenk');
+});
+
+test('P16: Häufig – Favoriten zuerst, dann wie oft; Wasser zählt nicht; „Wie gestern“', () => {
+  const mk = (title, date, time, kcal = 300, extra = {}) => ({ ...Food.mealFromAnalysis(analysis(title, [item({ kcal })], { mahlzeit: Food.guessType(time) }), { date, time }), ...extra });
+  const food = [
+    mk('Müsli', '2026-11-30', '07:30'),
+    mk('müsli ', '2026-12-01', '07:35'),
+    mk('Müsli', '2026-12-02', '07:40', 350),
+    mk('Bowl', '2026-11-30', '12:30'),
+    mk('Bowl', '2026-12-01', '12:30'),
+    mk('Pizza', '2026-11-29', '19:30'),
+    mk('Lachs', '2026-11-28', '19:00', 500, { fav: true }),
+    Food.addWater([], { date: '2026-12-01', time: '10:00', ml: 500 }),
+    Food.addWater([], { date: '2026-12-02', time: '10:00', ml: 500 }),
+  ];
+  const f = Food.frequentMeals(food);
+  assert.deepEqual(f.map((x) => x.key), ['lachs', 'müsli', 'bowl']); // Pizza nur 1×, Wasser nie
+  assert.equal(f[0].fav, true);
+  assert.equal(f[1].n, 3);
+  assert.equal(f[1].meal.date, '2026-12-02'); // neueste Fassung ist die Vorlage
+  assert.equal(Food.frequentMeals(food, { limit: 2 }).length, 2);
+  // Stern: an für diesen Titel, aus für alle mit dem Titel
+  const bowl = food.find((m) => m.title === 'Bowl');
+  assert.equal(Food.isFav(food, bowl), false);
+  const on = Food.toggleFav(food, bowl);
+  assert.equal(on.length, 1);
+  assert.equal(on[0].fav, true);
+  const food2 = food.map((m) => (m.id === on[0].id ? on[0] : m));
+  assert.equal(Food.isFav(food2, food2.find((m) => m.title === 'Bowl' && m.id !== on[0].id)), true);
+  assert.deepEqual(Food.frequentMeals(food2).slice(0, 2).map((x) => x.key).sort(), ['bowl', 'lachs']);
+  const off = Food.toggleFav(food2, bowl);
+  assert.ok(off.every((m) => m.fav === false));
+  // Kopien behalten den Favoriten (Original darf gelöscht werden)
+  const lachs = food.find((m) => m.title === 'Lachs');
+  assert.equal(Food.copyMeal(lachs, { date: '2026-12-03', time: '19:00' }).fav, true);
+  // „Wie gestern“: Mahlzeiten dieser Art vom Vortag, ohne Wasser
+  assert.deepEqual(Food.sameAsYesterday(food, '2026-12-03', 'fruehstueck').map((m) => m.title), ['Müsli']);
+  assert.deepEqual(Food.sameAsYesterday(food, '2026-12-03', 'getraenk'), []);
+  assert.deepEqual(Food.sameAsYesterday(food, '2026-12-02', 'mittagessen').map((m) => m.title), ['Bowl']);
+});
+
+test('P16: Wasser-Knöpfe – ein Getränk ohne Nährwerte je Tag, zählt nicht als Mahlzeit', () => {
+  const w1 = Food.addWater([], { date: '2026-12-03', time: '09:00', ml: 250 });
+  assert.equal(w1.type, 'getraenk');
+  assert.equal(w1.title, 'Wasser');
+  assert.ok(Food.isWater(w1));
+  const t1 = Food.mealTotals(w1);
+  assert.equal(t1.h2o, 250);
+  for (const k of ['kcal', 'p', 'c', 'f', 'fib', 'sug', 'salt', 'caf', 'alc']) assert.equal(t1[k], 0, k);
+  assert.ok(Object.values(w1.micro).every((v) => v === 0));
+  const w2 = Food.addWater([w1], { date: '2026-12-03', time: '11:00', ml: 500 });
+  assert.equal(w2.id, w1.id); // gleicher Eintrag, Menge addiert
+  assert.equal(w2.time, '09:00');
+  assert.equal(Food.mealTotals(w2).h2o, 750);
+  assert.equal(w2.items[0].menge, '750 ml');
+  const other = Food.addWater([w2], { date: '2026-12-04', time: '08:00', ml: 250 });
+  assert.notEqual(other.id, w1.id);
+  // Wasser macht keinen Tag „vollständig“ und zählt im Tagesbilanz-Check als Getrunkenes
+  const lunch = Food.mealFromAnalysis(analysis('Mittag', [item({ kcal: 900, eiweiss: 40 })]), { date: '2026-12-03', time: '12:30' });
+  assert.equal(Food.loggedDay([w2, lunch]), false);
+  const r = Food.dayReview([lunch, w2], { plan: { ...plan, water: 1.7 }, sex: 'male', isToday: false });
+  assert.ok(r.items.some((x) => x.key === 'water' && /0,8 von 1,7 L/.test(x.text)), JSON.stringify(r.items));
+  // Menge ändern geht weiter (z. B. 750 → 500 ml)
+  assert.equal(Food.mealTotals(Food.scaleItem(w2, 0, 500)).h2o, 500);
+});
+
+test('P16: Getränkeziel – 80 kg ohne Training 1,6–1,9 L, Schweiß und Essen zählen', () => {
+  // 35 ml/kg − Essen (ohne Einträge 0,9 L) − Oxidationswasser (0,13 L je 1.000 kcal) + Schweiß
+  for (const burn of [2200, 2400, 2600]) {
+    const v = Food.drinkTarget({ kg: 80, burn });
+    assert.ok(v >= 1.6 && v <= 1.9, `${burn} kcal → ${v} L`);
+  }
+  assert.ok(Food.drinkTarget({ kg: 80, burn: 2400, eatenKcal: 2400 }) >= 1.6 && Food.drinkTarget({ kg: 80, burn: 2400, eatenKcal: 2400 }) <= 1.9);
+  assert.equal(Food.drinkTarget({ kg: 80, burn: 2400 }), 1.6);
+  // früher: 35 ml/kg = 2,8 L als Getränkeziel – jetzt deutlich weniger
+  assert.ok(Food.drinkTarget({ kg: 80, burn: 2400 }) < 2.8 - 0.8);
+  // eine Stunde Training in Zone 2 (0,6 L Schweiß) und mehr Gewicht → mehr
+  assert.equal(Food.drinkTarget({ kg: 80, burn: 2400, sweat: 0.6 }), 2.2);
+  assert.ok(Food.drinkTarget({ kg: 95, burn: 2400 }) > Food.drinkTarget({ kg: 80, burn: 2400 }));
+  // viel gegessen → mehr Wasser im Essen → weniger trinken; heute zählt Essen erst über dem Ersatzwert
+  assert.ok(Food.drinkTarget({ kg: 80, burn: 2400, eatenKcal: 3500 }) < Food.drinkTarget({ kg: 80, burn: 2400 }));
+  assert.equal(Food.drinkTarget({ kg: 80, burn: 2400, eatenKcal: 500, partial: true }), Food.drinkTarget({ kg: 80, burn: 2400 }));
+  assert.equal(Food.drinkTarget({ kg: 0 }), null);
+  assert.ok(Food.drinkTarget({ kg: 45, burn: 3000 }) >= 1); // nie unter 1 L
+  // drinkGoal: mit den Einträgen des Tages (vorbei: nur vollständige Tage)
+  const p = { water: 1.6, drink: { kg: 80, burn: 2400, sweat: 0 } };
+  const day = [
+    Food.mealFromAnalysis(analysis('A', [item({ kcal: 1500 })], { mahlzeit: 'fruehstueck' }), { date: '2026-12-02', time: '08:00' }),
+    Food.mealFromAnalysis(analysis('B', [item({ kcal: 1500 })]), { date: '2026-12-02', time: '12:30' }),
+  ];
+  assert.equal(Food.drinkGoal(p, day), Food.drinkTarget({ kg: 80, burn: 2400, eatenKcal: 3000 }));
+  assert.equal(Food.drinkGoal(p, day.slice(0, 1)), Food.drinkTarget({ kg: 80, burn: 2400 })); // unvollständig → Ersatzwert
+  assert.equal(Food.drinkGoal({ water: 2.1 }, day), 2.1); // alter Plan ohne drink
+});
+
+test('P16: Lücken der Woche – Mikro-Mittel nur aus vollständigen Tagen, Lebensmittel passend zur Ernährungsform', () => {
+  const low = { vitamin_c_mg: 60, vitamin_d_ug: 0.5, vitamin_b12_ug: 0.6, folat_ug: 200, eisen_mg: 5, zink_mg: 8, magnesium_mg: 250, calcium_mg: 800, kalium_mg: 3500, omega3_g: 0.02 };
+  const food = [];
+  for (let k = 0; k < 7; k++) {
+    const date = new Date(Date.UTC(2026, 10, 26 + k)).toISOString().slice(0, 10); // 26.11. – 02.12.
+    food.push(Food.mealFromAnalysis(analysis('Frühstück', [item({ kcal: 600 })], { mahlzeit: 'fruehstueck', mikro: low }), { date, time: '08:00' }));
+    food.push(Food.mealFromAnalysis(analysis('Mittag', [item({ kcal: 800 })], { mikro: low }), { date, time: '12:30' }));
+  }
+  // ein unvollständiger Tag mit riesigen Werten darf nichts verfälschen
+  food.push(Food.mealFromAnalysis(analysis('Fischöl', [item({ kcal: 50 })], { mahlzeit: 'snack', mikro: { ...low, omega3_g: 30, vitamin_d_ug: 400 } }), { date: '2026-11-25', time: '10:00' }));
+  const w = Food.weekStats(food, '2026-12-02');
+  assert.equal(w.logged, 7);
+  assert.equal(w.microDays, 7);
+  assert.equal(w.micro.vitd, 1); // 2 × 0,5 µg je Tag
+  assert.equal(w.micro.o3, 0.04);
+  // Rezept-Tage (keine Mikro-Schätzung) zählen nicht für die Mikros
+  const recipe = { name: 'Linsencurry', pro_portion: { gramm: 400, kcal: 700, eiweiss: 30 } };
+  const rf = [Food.mealFromRecipe(recipe, { date: '2026-12-03', time: '12:30' }), Food.mealFromRecipe(recipe, { date: '2026-12-03', time: '19:00' })];
+  const w2 = Food.weekStats([...food, ...rf], '2026-12-03');
+  assert.equal(w2.logged, 7);
+  assert.equal(w2.microDays, 6);
+
+  const g = Food.weekGaps(w, { sex: 'male', diet: 'alles' });
+  assert.equal(g.ready, true);
+  assert.ok(g.gaps.length >= 2 && g.gaps.length <= 3);
+  assert.ok(g.gaps.every((x) => x.pct < 0.7));
+  assert.deepEqual(g.gaps.map((x) => x.key), ['vitd', 'o3', 'b12']); // größte Lücke zuerst
+  assert.ok(g.gaps.every((x, k) => k === 0 || g.gaps[k - 1].pct <= x.pct));
+  assert.ok(g.gaps.every((x) => x.foods.length === 3));
+  // Ernährungsform wird beachtet
+  const animal = ['Rindfleisch', 'Lachs', 'Hering', 'Makrele', 'Eier', 'Emmentaler', 'Joghurt', 'Milch'];
+  const meat = ['Rindfleisch'];
+  const fish = ['Lachs', 'Hering', 'Makrele'];
+  const vegan = Food.weekGaps(w, { sex: 'male', diet: 'vegan' });
+  for (const x of vegan.gaps) assert.ok(x.foods.length >= 2 && x.foods.every((f) => !animal.includes(f)), `${x.key}: ${x.foods}`);
+  const veg = Food.weekGaps(w, { sex: 'male', diet: 'vegetarisch' });
+  for (const x of veg.gaps) assert.ok(x.foods.every((f) => !meat.includes(f) && !fish.includes(f)), `${x.key}: ${x.foods}`);
+  assert.ok(veg.gaps.find((x) => x.key === 'vitd').foods.includes('Eier'));
+  const pesc = Food.weekGaps(w, { sex: 'male', diet: 'pescetarisch' });
+  for (const x of pesc.gaps) assert.ok(x.foods.every((f) => !meat.includes(f)), `${x.key}: ${x.foods}`);
+  assert.ok(pesc.gaps.find((x) => x.key === 'o3').foods.includes('Hering'));
+  // für jede Ernährungsform und jeden Nährstoff gibt es mindestens zwei passende Lebensmittel
+  for (const diet of ['alles', 'pescetarisch', 'vegetarisch', 'vegan']) for (const k of Object.keys(Food.MICROS)) assert.ok(Food.gapFoods(k, diet).length >= 2, `${diet}/${k}`);
+  // Frauen: höherer Eisenbedarf (16 mg) → Eisen wird zur Lücke
+  assert.ok(Food.weekGaps(w, { sex: 'female', limit: 10 }).gaps.some((x) => x.key === 'fe'));
+  assert.ok(!Food.weekGaps(w, { sex: 'male', limit: 10 }).gaps.some((x) => x.key === 'fe'));
+  // zu wenige Tage: noch keine Lücken
+  const few = Food.weekStats(food.filter((m) => m.date >= '2026-12-01'), '2026-12-02');
+  assert.equal(Food.weekGaps(few, { sex: 'male' }).ready, false);
+  // Coach-Block und Rezepte bekommen die Lücken
+  const line = Food.gapsLine(g);
+  assert.match(line, /Lücken diese Woche/);
+  assert.match(line, /Vitamin D \d+ %/);
+  const block = Food.foodBlock(food, '2026-12-02', plan, { sex: 'male', diet: 'vegan' });
+  assert.match(block, /Lücken diese Woche/);
+  assert.doesNotMatch(block.split('Lücken diese Woche')[1], /Lachs|Hering|Eier|Rindfleisch/);
+});
+
+test('P16-Review: Häufig nimmt die ganze Portion als Vorlage – ½ wird beim nächsten Mal nicht zu ¼', () => {
+  const src = Food.mealFromAnalysis(analysis('Porridge', [item({ name: 'Hafer', gramm: 80, kcal: 300 })], { mahlzeit: 'fruehstueck' }), { date: '2026-12-01', time: '07:30', id: 'p1' });
+  const half = Food.copyMeal(src, { date: '2026-12-02', time: '07:40', portion: 0.5 });
+  const f = Food.frequentMeals([src, half]);
+  assert.equal(f.length, 1);
+  assert.equal(f[0].n, 2);
+  assert.equal(f[0].meal.id, 'p1'); // ½-Kopie ist neuer, aber die ganze Portion bleibt Vorlage
+  assert.equal(Food.mealTotals(f[0].meal).kcal, 300);
+  // eine neuere ganze Kopie wird Vorlage
+  const whole = Food.copyMeal(src, { date: '2026-12-03', time: '07:35', portion: 1 });
+  assert.equal(Food.frequentMeals([src, half, whole])[0].meal.id, whole.id);
+  // nur Teil-Portionen da: dann die neueste davon
+  const big = Food.copyMeal(src, { date: '2026-12-03', time: '07:35', portion: 1.5 });
+  assert.equal(Food.frequentMeals([half, big])[0].meal.id, big.id);
+});
+
+test('P16-Review: laufender Tag zählt nicht in die Wochen-Lücken; Wasser zählt nicht als Mahlzeit', () => {
+  // je Mahlzeit gut 40 % des Bedarfs → vollständige Tage ~ 85 %, mit dem halben heutigen Tag ~ 64 %
+  const rich = { vitamin_c_mg: 47, vitamin_d_ug: 8.5, vitamin_b12_ug: 1.7, folat_ug: 128, eisen_mg: 6, zink_mg: 6, magnesium_mg: 150, calcium_mg: 425, kalium_mg: 1700, omega3_g: 0.11 };
+  const food = [];
+  for (const date of ['2026-11-30', '2026-12-01', '2026-12-02']) {
+    food.push(Food.mealFromAnalysis(analysis('A', [item({ kcal: 700 })], { mahlzeit: 'fruehstueck', mikro: rich }), { date, time: '08:00' }));
+    food.push(Food.mealFromAnalysis(analysis('B', [item({ kcal: 900 })], { mikro: rich }), { date, time: '12:30' }));
+  }
+  // heute mittags: zwei Mahlzeiten, aber kaum Mikros – der Tag ist noch nicht vorbei
+  const empty = Object.fromEntries(Object.keys(rich).map((k) => [k, 0.01]));
+  food.push(Food.mealFromAnalysis(analysis('C', [item({ kcal: 500 })], { mahlzeit: 'fruehstueck', mikro: empty }), { date: '2026-12-03', time: '08:00' }));
+  food.push(Food.mealFromAnalysis(analysis('D', [item({ kcal: 500 })], { mikro: empty }), { date: '2026-12-03', time: '12:30' }));
+  const all = Food.weekStats(food, '2026-12-03');
+  assert.equal(all.microDays, 4);
+  const open = Food.weekStats(food, '2026-12-03', undefined, { openDay: '2026-12-03' });
+  assert.equal(open.logged, 4); // Kalorien-Schnitt wie bisher
+  assert.equal(open.microDays, 3);
+  assert.equal(Food.weekGaps(open, { sex: 'male' }).gaps.length, 0);
+  assert.ok(Food.weekGaps(all, { sex: 'male' }).gaps.length > 0); // ohne openDay zöge der halbe Tag die Werte runter
+  assert.doesNotMatch(Food.foodBlock(food, '2026-12-03', plan, { sex: 'male', openDay: '2026-12-03' }), /Lücken diese Woche/);
+  // zwei Mahlzeiten + Wasser: keine „Mikronährstoffe knapp“-Meldung (dafür braucht es 3 Mahlzeiten)
+  const day = [...food.filter((m) => m.date === '2026-12-03'), Food.addWater([], { date: '2026-12-03', time: '10:00', ml: 500 })];
+  const r = Food.dayReview(day, { plan, sex: 'male', isToday: false });
+  assert.ok(!r.items.some((x) => x.key === 'micro'));
+});
