@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { baseMask, fitIllness, illnessEpisodes, MASK_AFTER, MASK_BEFORE } from '../app/infekt.js';
+import { baseMask, fitIllness, illnessEpisodes, LOAD_LIMITS, MASK_AFTER, MASK_BEFORE } from '../app/infekt.js';
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
 
@@ -164,4 +164,35 @@ test('Recovery und Infekt-Modell nutzen dieselbe Maske', () => {
   const med = ln.length % 2 ? ln[(ln.length - 1) / 2] : (ln[ln.length / 2 - 1] + ln[ln.length / 2]) / 2;
   assert.ok(Math.abs(m.days[k].base.hrv.mean - med) < 1e-9);
   assert.equal(m.days[k].base.hrv.n, ln.length);
+});
+
+test('P17 Lastspitze im Infekt-Modell nutzt das neue Verhältnis (nur Training, EWMA)', () => {
+  // dieselben Grenzen wie die Trainingslast der Engine
+  assert.equal(LOAD_LIMITS.high, E.LOAD.tiers[2]);
+  assert.equal(LOAD_LIMITS.spike, E.LOAD.spike);
+  const days = makeDays(120, { seed: 5 });
+  days[100].load = { ratio: 1.6 };
+  days[101].load = { ratio: 1.4 };
+  const fit = fitIllness(days, {});
+  const mod = (i) => fit.days[i].modifiers.find((x) => x.key === 'load');
+  assert.equal(mod(100)?.or, 1.8);
+  assert.equal(mod(101)?.or, 1.3);
+  assert.equal(mod(99), undefined);
+  assert.ok(fit.days[100].p > fit.days[99].p * 1.3 || fit.days[100].p > fit.days[102].p);
+  // in der Engine: das Verhältnis der Infekt-Rechnung ist die Trainingslast (akut von gestern gegen chronisch von vor 7 Tagen)
+  const m = E.analyze(makeDemoStore({ now: new Date('2026-12-02T08:00:00'), days: 120 }), {});
+  const n = m.days.length - 1;
+  const ew = (k, key) => E.ewVal(m.days[k].ew, key);
+  assert.ok(Math.abs(m.days[n].load.ratio - ew(n - 1, 'a') / ew(n - 8, 'c')) < 1e-12);
+});
+
+test('P17-Review: Auslöser „Lastspitze im Training“ heißt wie überall Trainingslast über 1,5', () => {
+  const eps = [80, 150, 220];
+  const days = makeDays(260, { episodes: eps, style: 'rhr' });
+  days[76].load = { ratio: 1.4 }; // vor dem 1. Infekt nur „mehr als gewohnt“
+  days[146].load = { ratio: 1.6 }; // vor dem 2. Infekt eine Lastspitze
+  const fit = fitIllness(days, lab(days, eps));
+  const tr = fit.model.triggers.find((x) => x.key === 'load');
+  assert.equal(tr.of, 3);
+  assert.equal(tr.yes, 1);
 });

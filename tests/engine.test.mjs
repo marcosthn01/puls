@@ -67,10 +67,18 @@ test('Schlafbedarf schaukelt sich nicht auf', () => {
   }
 });
 
-test('Zielbelastung folgt der Recovery', () => {
-  const g = model.days.filter((d) => d.zone === 'green' && !d.target.notes.length);
-  const r = model.days.filter((d) => d.zone === 'red' && !d.target.notes.length);
-  assert.ok(E.mean(g.map((d) => d.target.low)) > E.mean(r.map((d) => d.target.low)) + 4);
+test('Zielbelastung folgt der Recovery – anfangs aus der Recovery, dann aus deinem gewohnten Training', () => {
+  // erste 4 Wochen: Mitte = 5,5 + 0,125 × Recovery
+  const early = model.days.filter((d) => d.target?.notes.length === 1 && d.target.notes[0] === 'learning');
+  assert.ok(early.length >= 10);
+  for (const d of early) assert.ok(Math.abs((d.target.low + d.target.high) / 2 - E.clamp(5.5 + 0.125 * d.recovery, 4, 19)) < 0.06, d.date);
+  // danach: Training heute = C · (1 + 0,5 · (R − 50) ÷ 50), C = gewohnte (chronische) Last – mehr Recovery, mehr Ziel
+  const own = model.days.filter((d) => d.target && d.load && !d.target.notes.some((n) => n !== 'low'));
+  assert.ok(own.length >= 30);
+  for (const d of own) assert.ok(Math.abs(d.target.trimp - d.load.chronicNow * (1 + (0.5 * (d.recovery - 50)) / 50)) <= 0.5, d.date);
+  const hi = own.filter((d) => d.recovery >= 60);
+  const lo = own.filter((d) => d.recovery < 50);
+  assert.ok(E.mean(hi.map((d) => d.target.trimp / d.load.chronicNow)) > E.mean(lo.map((d) => d.target.trimp / d.load.chronicNow)) + 0.1);
 });
 
 test('Coach, Erkenntnisse und Schlafenszeit für heute', () => {
@@ -1520,4 +1528,214 @@ test('P16-Review: Coach rechnet wie die App – ab 20 Uhr keine geplante Einheit
   // Krafttraining mit Puls unter Zone 1: Training wird genannt, bringt aber keine Extra-kcal
   assert.ok(model.days[last].acts.length && late.trainDoneKcal < 10); // Demo: Kraft mit Ø 110 bpm
   assert.match(late.basis, /Training ohne Extra-kcal \(Puls unter Zone 1\)/);
+});
+
+// ---------------------------------------------------------------- P17: Trainingslast neu
+
+test('P17 Doppelter Trainingsumfang ergibt ein Verhältnis über 1,5 (nur Training, entkoppelte EWMA)', () => {
+  const s = structuredClone(DEMO120);
+  const n = demo120.days.length - 1;
+  for (let k = n - 7; k < n; k++) {
+    const day = s.days[demo120.days[k].date];
+    if (day.acts) day.acts = [...day.acts, ...day.acts.map((a) => ({ ...a, id: a.id + 5000 }))];
+  }
+  const m = E.analyze(s, {});
+  assert.ok(demo120.days[n].load.ratio < 1.3, String(demo120.days[n].load.ratio));
+  assert.ok(m.days[n].load.ratio > 1.5, String(m.days[n].load.ratio));
+  // bisherige Rechnung (24-Std.-TRIMP, 7 zu 28 Tage): der Alltag verdünnt dieselbe Woche bis unter 1,3
+  const full = m.days.slice(0, n).map((d) => d.lifeTrimp + d.trainTrimp);
+  assert.ok(E.mean(full.slice(-7)) / E.mean(full.slice(-28)) < 1.3);
+  // der Strain-Ring (ganzer Tag) bleibt unverändert – nur Last und Ziel ändern sich
+  assert.equal(m.days[n - 1].strain, demo120.days[n - 1].strain);
+  // entkoppelt: chronisch ist 7 Tage alt und kennt die doppelte Woche noch nicht
+  assert.ok(Math.abs(m.days[n].load.chronic - demo120.days[n].load.chronic) < 1e-9);
+  assert.ok(m.days[n].load.acute > 1.6 * demo120.days[n].load.acute);
+});
+
+test('P17 Trainings-TRIMP nur aus Aktivitäten und Walking-Pad, der Alltag läuft getrennt', () => {
+  for (const d of demo120.days) {
+    assert.ok(Math.abs(d.trainTrimp - d.acts.reduce((t, a) => t + a.trimp, 0) - d.padTrimp) < 1e-9, d.date);
+    if (!d.acts.length && !d.pad) assert.equal(d.trainTrimp, 0);
+    if (E.isNum(d.trimp)) assert.ok(Math.abs(d.lifeTrimp - Math.max(0, d.trimp - d.trainTrimp)) < 1e-9);
+  }
+  // Demo: ohne Pulsanstieg am Laufband zählt das Pad (fast) nichts; ohne Kurve Gehen mit 30 % HRR
+  const pad = { units: [[840, 885, 4000]], minutes: 45 };
+  const tw = E.trimpWeight(E.LOAD.padHrr, 'male');
+  assert.ok(Math.abs(E.padTrimp(pad, { rhr: 51, hrMax: 189, sex: 'male' }) - 45 * tw) < 1e-9);
+  // in einer Aktivität: nicht doppelt
+  assert.equal(E.padTrimp(pad, { rhr: 51, hrMax: 189, sex: 'male', acts: [{ start: '14:10', dur: 1800 }] }), 0);
+  // mit Pulskurve: die Kurve zählt (110 bpm ≈ 43 % HRR)
+  const series = [[840, 110], [850, 110], [860, 110], [870, 110], [880, 110]];
+  const curve = E.padTrimp(pad, { rhr: 51, hrMax: 189, sex: 'male', series });
+  assert.ok(Math.abs(curve - 45 * E.trimpWeight((110 - 51) / 138, 'male')) < 1e-6, String(curve));
+  // nur Minuten (von Hand, ohne Zeiten)
+  assert.ok(Math.abs(E.padTrimp({ minutes: 30 }, { rhr: 51, hrMax: 189, sex: 'male' }) - 30 * tw) < 1e-9);
+});
+
+test('P17 4×4-Intervall: aus Garmins Zonenminuten etwa 79 statt 68 TRIMP aus dem Ø-Puls', () => {
+  // 16 Min. hart (90 % HRR), 12 Min. mittel (60 %), 15 Min. locker (50 %) – wie audit/science/acwr_dilution.mjs
+  const rhr = 51;
+  const hrMax = 189;
+  const hr = (h) => rhr + h * (hrMax - rhr);
+  const avg = Math.round(hr((15 * 0.5 + 12 * 0.6 + 16 * 0.9) / 43));
+  const act = { start: '18:00', dur: 43 * 60, avgHr: avg, zones: [15 * 60, 12 * 60, 0, 0, 16 * 60] };
+  const z = E.activitySegments(act, { rhr, hrMax });
+  assert.equal(z.src, 'zones');
+  const tz = E.trimpOfSegments(z.segs, 'male');
+  const ta = E.trimpOfSegments(E.activitySegments({ ...act, zones: null }, { rhr, hrMax }).segs, 'male');
+  assert.ok(Math.abs(tz - 79) <= 1.5, `Zonen ${tz}`);
+  assert.ok(Math.abs(ta - 68) <= 1.5, `Ø-Puls ${ta}`);
+  // Niveau bleibt beim Ø-Puls, die Minuten bei der Dauer
+  assert.ok(Math.abs(z.segs.reduce((t, [m]) => t + m, 0) - 43) < 1e-9);
+  assert.ok(Math.abs(z.segs.reduce((t, [m, h]) => t + m * h, 0) / 43 - (avg - rhr) / (hrMax - rhr)) < 1e-9);
+  // eigene Pulskurve geht vor Garmins Zonen: 10 Min. Einfahren, dann zügig
+  const series = [[1080, hr(0.35)], [1090, hr(0.75)], [1100, hr(0.75)], [1110, hr(0.75)], [1120, hr(0.75)], [1130, hr(0.75)]];
+  const ride = { start: '18:00', dur: 3600, avgHr: Math.round(hr((0.35 + 5 * 0.75) / 6)), zones: [600, 0, 3000, 0, 0] };
+  const c = E.activitySegments(ride, { rhr, hrMax, series });
+  assert.equal(c.src, 'curve');
+  const tc = E.trimpOfSegments(c.segs, 'male');
+  const tavg = E.trimpOfSegments(E.activitySegments({ ...ride, zones: null }, { rhr, hrMax }).segs, 'male');
+  assert.ok(tc > tavg * 1.03, `${tc} vs ${tavg}`);
+  // Kurve deckt die Aktivität nicht ab: zurück zu den Zonen
+  assert.equal(E.activitySegments(ride, { rhr, hrMax, series: series.slice(0, 2) }).src, 'zones');
+  // in der Engine: Demo-Tage mit Kurve rechnen aus der Kurve
+  const withCurve = demo120.days.slice(-14).flatMap((d) => d.acts);
+  assert.ok(withCurve.length && withCurve.every((a) => a.trimpSrc === 'curve'));
+});
+
+test('P17 Monotonie und Wochenbelastung laufen auf Trainings-TRIMP (Demo etwa 1,3)', () => {
+  const n = demo120.days.length - 1;
+  const d = demo120.days[n];
+  const w = demo120.days.slice(n - 7, n).map((x) => x.trainTrimp);
+  assert.ok(Math.abs(d.mono.value - E.mean(w) / E.sd(w)) < 1e-9);
+  assert.ok(Math.abs(d.mono.value - 1.3) < 0.15, String(d.mono.value));
+  assert.ok(Math.abs(d.mono.foster - d.mono.value * w.reduce((a, b) => a + b, 0)) < 1e-6);
+  // aus dem 24-Std.-TRIMP wäre sie doppelt so hoch – der Alltag ist jeden Tag gleich
+  const w24 = demo120.days.slice(n - 7, n).map((x) => x.trimp);
+  assert.ok(E.mean(w24) / E.sd(w24) > 2);
+  // persönliche Schwelle: 90. Perzentil der eigenen Wochenbelastung (letzte 180 Tage)
+  const hist = demo120.days.slice(Math.max(0, n - 180), n).map((x) => x.mono?.foster).filter(E.isNum);
+  assert.ok(Math.abs(d.mono.p90 - E.quantile(hist, 0.9)) < 1e-9);
+  const high = demo120.days.filter((x) => x.mono?.high).length;
+  assert.ok(high > 0 && high < demo120.days.length * 0.2, String(high));
+});
+
+test('P17 Fitness, Ermüdung, Form und Prognose', () => {
+  const days = demo120.days;
+  const n = days.length - 1;
+  for (const d of days.filter((x) => x.pmc)) assert.ok(Math.abs(d.pmc.tsb - (d.pmc.ctl - d.pmc.atl)) < 1e-9);
+  // Fitness (42 Tage) ist ruhiger als Ermüdung (7 Tage)
+  const step = (k) => days.slice(60).map((d, j) => Math.abs(d.pmc[k] - days[59 + j].pmc[k]));
+  assert.ok(E.mean(step('ctl')) * 3 < E.mean(step('atl')));
+  // Prognose: mit dem echten Training von heute kommt genau das Verhältnis von morgen heraus
+  for (let i = 40; i < n; i++) {
+    const f = E.loadForecast(demo120, i, [days[i].trainTrimp])?.[0];
+    if (f != null && days[i + 1].load) assert.ok(Math.abs(f - days[i + 1].load.ratio) < 1e-6, days[i].date);
+  }
+  // Pause: das Verhältnis sinkt jeden Tag
+  const pause = E.loadForecast(demo120, n, [0, 0, 0, 0]);
+  assert.equal(pause.length, 4);
+  pause.forEach((r, k) => assert.ok(r < (k ? pause[k - 1] : days[n].load.ratio)));
+  // Stufen
+  assert.deepEqual([0.5, 0.9, 1.2, 1.4].map((r) => E.loadTier(r).label), ['Erholen', 'Erhalten', 'Aufbauen', 'Überlastung']);
+  assert.equal(E.loadTier(1.3).key, 'build');
+});
+
+test('P17 Ziel-Strain: an Trainingstagen zu mindestens 40 % erreicht, Obergrenze 1,3 (rot 1,0)', () => {
+  const ds = demo120.days.slice(30, -1).filter((d) => d.target && E.isNum(d.strain) && d.acts.length);
+  const hit = ds.filter((d) => d.strain >= d.target.low && d.strain <= d.target.high).length;
+  assert.ok(hit / ds.length >= 0.4, `${hit} von ${ds.length}`);
+  // Deckel: mit dem Ziel-Training bleibt das Verhältnis morgen bei höchstens 1,3 bzw. 1,0 (rot)
+  let caps = 0;
+  for (const m of [model, demo120]) {
+    m.days.forEach((d, i) => {
+      if (!d.target?.notes.some((x) => x === 'cap' || x === 'capRed')) return;
+      caps++;
+      const lim = d.target.notes.includes('capRed') ? 1.0 : 1.3;
+      assert.ok(E.loadForecast(m, i, [d.target.trimp])[0] <= lim + 0.01, d.date);
+      assert.match(d.target.why, /Gedeckelt|Pause/);
+      if (d.target.notes.includes('capRed')) assert.equal(d.zone, 'red');
+      // die Grenze ist das obere Ende des Bereichs
+      assert.ok(Math.abs(d.target.high - E.strainFromTrimp(d.target.base + d.target.trimp)) < 0.11, d.date);
+    });
+  }
+  assert.ok(caps >= 3, String(caps));
+  // Grund steht immer dabei
+  for (const d of demo120.days) if (d.target) assert.ok(d.target.why && d.target.why.length > 10, d.date);
+});
+
+test('P17 HRV-Status: Kalman-Niveau gegen μ60 ± 0,5 σ, dazu CV7 mit eigenem Normalband', () => {
+  const days = demo120.days;
+  const mask = days.map((d) => d.masked);
+  let checked = 0;
+  days.forEach((d, i) => {
+    const hs = d.hrvStatus;
+    if (!hs?.state) return;
+    const xs = [];
+    for (let k = Math.max(0, i - 60); k < i; k++) if (!mask[k] && days[k].hrv > 0) xs.push(Math.log(days[k].hrv));
+    const mu = E.mean(xs);
+    const sd = E.sd(xs);
+    assert.ok(Math.abs(Math.log(hs.swc[0]) - (mu - 0.5 * sd)) < 1e-9 && Math.abs(Math.log(hs.swc[1]) - (mu + 0.5 * sd)) < 1e-9, d.date);
+    if (d.hrvLevel) assert.ok(Math.abs(hs.level - d.hrvLevel) < 1e-9);
+    assert.equal(hs.state, hs.level < hs.swc[0] ? 'low' : hs.level > hs.swc[1] ? 'high' : 'normal');
+    assert.equal(d.hrvTrend, hs.state);
+    assert.deepEqual(d.hrvNormal, hs.swc);
+    checked++;
+  });
+  assert.ok(checked > 80);
+  // Erkältung: Niveau unter normal, Schwankung deutlich erhöht
+  const sick = days.filter((d) => (d.ill?.level ?? 0) >= 3);
+  assert.ok(sick.length && sick.every((d) => d.hrvStatus.state === 'low'));
+  assert.ok(sick.some((d) => d.hrvStatus.cvHigh));
+  // CV7 = Streuung ÷ Mittel von ln RMSSD über 7 Nächte
+  const n = days.length - 1;
+  const w = days.slice(n - 6, n + 1).filter((d) => d.hrv > 0).map((d) => Math.log(d.hrv));
+  assert.ok(Math.abs(days[n].hrvStatus.cv - (100 * E.sd(w)) / E.mean(w)) < 1e-9);
+  // „deutlich erhöht“ ist selten
+  assert.ok(days.filter((d) => d.hrvStatus?.cvHigh).length < days.length * 0.15);
+});
+
+test('P17 Coach-Kontext und Tageswerte nennen Last, Form, Monotonie und HRV-Status', () => {
+  const n = demo120.days.length - 1;
+  const ctx = E.coachContext(demo120, {}, n);
+  assert.match(ctx, /Trainingslast \(nur Training\): Verhältnis akut\/chronisch \d,\d\d .*→ (Erholen|Erhalten|Aufbauen|Überlastung)/);
+  assert.match(ctx, /Fitness \d+, Ermüdung \d+, Form [+−±]\d+/);
+  assert.match(ctx, /Monotonie \d,\d/);
+  assert.match(ctx, /HRV-Status \(SWC-Regel\): Niveau \d+ ms/);
+  assert.match(ctx, /Grund: /);
+  const det = E.dayDetails(demo120, demo120.days[n].date);
+  assert.ok(det.trainingLoad.ratio > 0 && det.fitness && det.hrvStatus.state);
+  assert.ok('trainingTrimp' in E.daysTable(demo120, demo120.days[n].date, demo120.days[n].date)[0]);
+  // keine Garmin-Bewertungen in den neuen Teilen
+  assert.deepEqual(garminScoresIn({ ratio: demo120.days[n].load, pmc: demo120.days[n].pmc, mono: demo120.days[n].mono, hrv: demo120.days[n].hrvStatus }), []);
+});
+
+test('P17-Review: Tage ohne Messung sind keine Ruhetage – nach einer Lücke keine falsche Lastspitze', () => {
+  const n = demo120.days.length - 1;
+  const s = structuredClone(DEMO120);
+  // 10 Tage ohne Uhr (kein Puls, keine Aktivität, kein Walking-Pad)
+  for (let k = n - 22; k < n - 12; k++) delete s.days[demo120.days[k].date];
+  const m = E.analyze(s, {});
+  for (let k = n - 22; k < n - 12; k++) {
+    assert.equal(m.days[k].loadGap, k - (n - 23));
+    assert.equal(m.days[k].ew, m.days[n - 23].ew); // Schnitte bleiben stehen
+  }
+  // ohne Halten läge das Verhältnis danach tagelang über 1,5 (Lastspitze, Infekt-Faktor, Alarm)
+  const after = m.days.slice(n - 12).map((d) => d.load?.ratio).filter(E.isNum);
+  assert.ok(after.length >= 10);
+  assert.ok(after.filter((r) => r > E.LOAD.spike).length <= 1, after.map((r) => r.toFixed(2)).join(' '));
+  assert.ok(E.mean(after) < 1.3, String(E.mean(after)));
+  // Monotonie nur aus gemessenen Tagen (mind. 4 von 7), die Woche hochgerechnet
+  const d = m.days[n - 16];
+  const w = m.days.slice(n - 23, n - 16).filter((x) => !x.loadGap).map((x) => x.trainTrimp);
+  assert.ok(w.length < 4 ? d.mono === null : Math.abs(d.mono.week - E.mean(w) * 7) < 1e-9);
+  assert.equal(m.days[n - 13].mono, null); // nur Lücke in den 7 Tagen davor
+  // mehr als 14 Tage ohne Messung: Puls lernt neu (Verhältnis erst wieder nach 4 Wochen)
+  const s2 = structuredClone(DEMO120);
+  for (let k = n - 50; k < n - 30; k++) delete s2.days[demo120.days[k].date];
+  const m2 = E.analyze(s2, {});
+  assert.equal(m2.days[n - 31].ew, null);
+  assert.equal(m2.days[n - 30].ew.n, 1);
+  assert.ok(m2.days.slice(n - 30, n - 2).every((x) => x.load === null));
+  assert.ok(m2.days[n].load);
 });

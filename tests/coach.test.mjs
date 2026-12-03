@@ -170,3 +170,10 @@ test('Folgefragen: zwei passende Chips, ohne schon Gefragtes', () => {
   assert.deepEqual(Coach.followUps('Warum ist meine HRV gerade niedrig?', m, { now: at(9) }), ['Was hilft meiner Erholung heute am meisten?', 'Wie war meine Woche insgesamt?']);
   assert.equal(Coach.followUps('Soll ich heute aufs Rad?', m, { now: at(9) })[0], 'Wie sieht mein Training morgen aus?');
 });
+
+test('P17 Vorschlag bei schnell steigender Trainingslast oder voller, gleichförmiger Woche', () => {
+  const q = 'Trainiere ich gerade zu viel?';
+  assert.ok(Coach.suggestions(dayModel({ zone: 'yellow', load: { ratio: 1.4 } }), { now: at(9) }).includes(q));
+  assert.ok(Coach.suggestions(dayModel({ zone: 'yellow', load: { ratio: 1.0 }, mono: { high: true } }), { now: at(9) }).includes(q));
+  assert.ok(!Coach.suggestions(dayModel({ zone: 'yellow', load: { ratio: 1.1 } }), { now: at(9) }).includes(q));
+});

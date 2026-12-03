@@ -126,3 +126,43 @@ test('Trainings pro Woche: bei wenigen Daten über die vorhandenen Tage gerechne
   const tiny = T.trainingProfile(E.analyze(makeDemoStore({ now: new Date('2026-12-02T09:00:00'), days: 4 }), {}));
   for (const k of ['gym', 'bike']) if (tiny[k]) assert.ok(tiny[k].perWeek <= tiny[k].count, k);
 });
+
+test('P17 HRV-Status steuert die Dosis: über normal bei Last 1,4 locker, unter normal höchstens moderat, starke Schwankung nicht hart', () => {
+  const k = model.days.findIndex((d, idx) => idx > 30 && d.load && d.hrvStatus?.state && (d.ill?.level ?? 0) === 0 && !d.acts.length && d.sleepMin >= 400 && d.perf >= 75 && T.trainingPlan(model, idx).level === 'normal');
+  assert.ok(k > 0, 'Testtag gefunden');
+  const d = model.days[k];
+  const at = (patch) => ({ ...model, days: model.days.map((x, j) => (j === k ? { ...d, ...patch } : x)) });
+  const hs = (state, extra = {}) => ({ hrvStatus: { ...d.hrvStatus, state, ...extra }, hrvTrend: state });
+  // hohe HRV bei Last 1,4 → locker (kann Ermüdung sein)
+  const high = T.trainingPlan(at({ ...hs('high'), load: { ...d.load, ratio: 1.4 } }), k);
+  assert.equal(high.level, 'locker');
+  assert.match(high.bullets.join(' '), /über normal, während deine Last schnell steigt/);
+  // dieselbe Last bei normaler HRV: solide, nicht hart
+  assert.equal(T.trainingPlan(at({ ...hs('normal'), load: { ...d.load, ratio: 1.4 } }), k).level, 'normal');
+  // hohe HRV bei normaler Last: kein Grund zu bremsen
+  assert.equal(T.trainingPlan(at({ ...hs('high'), load: { ...d.load, ratio: 1.0 } }), k).level, 'normal');
+  // ln7 unter SWC → höchstens moderat – auch an einem sehr guten Tag
+  assert.ok(['locker', 'moderat'].includes(T.trainingPlan(at(hs('low')), k).level));
+  const great = { recovery: 88, zone: 'green', comps: d.comps.map((c) => (c.key === 'hrv' ? { ...c, z: 0.8 } : c)), load: { ...d.load, ratio: 1.0 } };
+  assert.equal(T.trainingPlan(at({ ...great, ...hs('normal') }), k).level, 'hart');
+  const low = T.trainingPlan(at({ ...great, ...hs('low') }), k);
+  assert.equal(low.level, 'moderat');
+  assert.match(low.bullets.join(' '), /HRV-Niveau liegt unter deinem Normalbereich/);
+  // CV deutlich erhöht → kein Maximaltraining
+  const cv = T.trainingPlan(at({ ...great, ...hs('normal', { cvHigh: true }) }), k);
+  assert.equal(cv.level, 'normal');
+  assert.match(cv.bullets.join(' '), /schwankt gerade deutlich mehr/);
+});
+
+test('P17 Last vorsichtig formuliert: keine Verletzungs-Vorhersage in Empfehlung und Hinweisen', () => {
+  for (let k = last - 60; k <= last; k++) {
+    const d = model.days[k];
+    for (const ratio of [1.4, 1.7]) {
+      const m = { ...model, days: model.days.map((x, j) => (j === k ? { ...d, load: d.load ? { ...d.load, ratio } : { ratio, acute: 1, chronic: 1, chronicNow: 1 } } : x)) };
+      const p = T.trainingPlan(m, k);
+      assert.doesNotMatch([p.title, p.sub, ...p.bullets].join(' '), /Verletzungsrisiko steigt|Überlastung droht/);
+      const ins = E.buildInsights(m, k).filter((x) => x.topic === 'load');
+      assert.ok(ins.every((x) => !/Verletzungsrisiko/.test(x.text)));
+    }
+  }
+});

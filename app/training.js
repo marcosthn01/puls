@@ -2,17 +2,19 @@
 // Rad), und empfiehlt für heute das Passende – mit Dauer (Rad) bzw. Volumen und Intensität (Gym).
 //
 // Grundlagen (vereinfacht, für Freizeitsportler):
-// - HRV-gesteuertes Training: hart nur, wenn HRV und Recovery es zulassen; bei niedriger HRV locker
-//   (Kiviniemi 2007, Vesterinen 2016, Javaloyes 2019).
+// - HRV-gesteuertes Training: hart nur, wenn HRV und Recovery es zulassen; HRV-Niveau unter dem Normalbereich
+//   (SWC) höchstens moderat, über dem Normalbereich bei stark steigender Last locker, stark schwankende HRV (CV)
+//   kein Maximaltraining (Kiviniemi 2007, Plews 2012, Vesterinen 2016, Javaloyes 2019).
 // - Autoregulation im Krafttraining über Wiederholungen in Reserve (RIR): an schlechten Tagen weniger
 //   Sätze und nicht bis zum Versagen (Helms 2016, Zourdos 2016).
 // - Zu wenig Schlaf senkt Kraft und Ausdauer und erhöht das Verletzungsrisiko (Fullagar 2015).
-// - Akut-zu-chronische Last über 1,5 = erhöhtes Risiko für Überlastung (Gabbett 2016).
+// - Trainingslast akut zu chronisch (EWMA, entkoppelt): über 1,3 steigt sie schnell – vorsichtig gelesen, das
+//   Verhältnis sagt Verletzungen nicht sicher voraus (Gabbett 2016, Williams 2017, Impellizzeri 2020).
 // - Infekt-Zeichen: kein intensives Training; „Neck-Check“ – Symptome unterhalb des Halses = Pause.
 // - Dieselbe Muskelgruppe braucht rund 48 Stunden (Schoenfeld 2016).
 
 import { activityKind, activityTitle, shortLabel, sportLabel } from './sport.js';
-import { clamp, fmtDur, hrZones, illnessRisk, isNum, median, strainFromTrimp, trimpFromStrain, trimpWeight } from './engine.js';
+import { LOAD, clamp, fmtDur, hrZones, illnessRisk, isNum, median, strainFromTrimp, trimpFromStrain, trimpWeight } from './engine.js';
 
 export const KINDS = { gym: 'Gym', bike: 'Rad', run: 'Laufen', other: 'Sonstiges' };
 export const SPLITS = { push: 'Push', pull: 'Pull', legs: 'Beine', upper: 'Oberkörper', lower: 'Unterkörper', full: 'Ganzkörper' };
@@ -225,20 +227,30 @@ export function trainingPlan(model, i = model.days.length - 1, { labels = {}, fe
     lv = 2;
     reasons.push('Deine HRV liegt heute deutlich unter deinem Verlauf – solide, aber nicht hart.');
   }
-  if (d.hrvTrend === 'low' && lv > 1) {
-    lv--;
-    reasons.push('Dein HRV-Wochenschnitt liegt unter normal – heute nicht ans Limit.');
+  // HRV-Status nach der SWC-Regel (Javaloyes 2019): Niveau gegen deinen Normalbereich, dazu die Schwankung (CV)
+  const hrvState = d.hrvStatus?.state ?? d.hrvTrend ?? null;
+  if (hrvState === 'low' && lv > 1) {
+    lv = 1;
+    reasons.push('Dein HRV-Niveau liegt unter deinem Normalbereich – heute höchstens moderat.');
   }
   if (sleepShort && lv > 0) {
     lv--;
     reasons.push('Kurze Nacht – Kraft und Koordination sind heute schwächer, Verletzungsrisiko höher.');
   }
-  if (ratio != null && ratio > 1.5 && lv > 0) {
+  // Last vorsichtig lesen: ein grober Hinweis, keine Verletzungsvorhersage (Impellizzeri 2020)
+  if (hrvState === 'high' && ratio != null && ratio > LOAD.tiers[2] && lv > 0) {
+    lv = 0;
+    reasons.push('Deine HRV liegt über normal, während deine Last schnell steigt – das kann auf Ermüdung hindeuten. Heute locker.');
+  } else if (ratio != null && ratio > LOAD.spike && lv > 0) {
     lv--;
-    reasons.push(`Deine Last ist zuletzt stark gestiegen (${ratio.toFixed(1).replace('.', ',')}× deines Schnitts) – heute zurücknehmen.`);
-  } else if (ratio != null && ratio > 1.3 && lv > 2) {
+    reasons.push(`Du hast zuletzt deutlich mehr trainiert als gewohnt (${ratio.toFixed(1).replace('.', ',')}× dein Niveau) – heute eher zurücknehmen.`);
+  } else if (ratio != null && ratio > LOAD.tiers[2] && lv > 2) {
     lv = 2;
     reasons.push('Deine Last steigt schnell – heute solide, aber nicht hart.');
+  }
+  if (d.hrvStatus?.cvHigh && lv > 2) {
+    lv = 2;
+    reasons.push('Deine HRV schwankt gerade deutlich mehr als sonst – heute kein Maximaltraining.');
   }
   if (ill.level === 2 && lv > 0) {
     lv = 0;

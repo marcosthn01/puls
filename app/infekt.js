@@ -37,6 +37,9 @@ const addDays = (iso, n) => {
 };
 const signed = (v, digits = 0) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(digits).replace('.', ',')}`;
 
+/** Grenzen der Trainingslast (wie LOAD in engine.js): über 1,3 mehr als gewohnt, über 1,5 eine Lastspitze. */
+export const LOAD_LIMITS = { high: 1.3, spike: 1.5 };
+
 /** Signale: Richtung zum Infekt (dir), Studien-Verschiebung in Standardabweichungen (prior), Mindest-Streuung. */
 export const FEATURES = [
   { key: 'rhr', label: 'Ruhepuls', prior: 1.0, dir: 1, floor: 1.5, get: (d) => d.rhr },
@@ -243,9 +246,10 @@ export function fitIllness(days, illness = {}) {
       if (avg < 360) out.push({ key: 'sleep', or: 2.5, text: `Wenig Schlaf: Ø ${(avg / 60).toFixed(1).replace('.', ',')} Std. in den letzten Nächten` });
       else if (avg < 420) out.push({ key: 'sleep', or: 1.4, text: `Etwas zu wenig Schlaf: Ø ${(avg / 60).toFixed(1).replace('.', ',')} Std.` });
     }
+    // Trainingslast nur aus Training (EWMA, akut gegen chronisch von vor 7 Tagen) – der Alltag verdünnt sie nicht
     const ratio = days[i].load?.ratio;
-    if (ratio > 1.5) out.push({ key: 'load', or: 1.8, text: 'Lastspitze: deutlich mehr Training als in den Wochen davor' });
-    else if (ratio > 1.3) out.push({ key: 'load', or: 1.3, text: 'Mehr Training als gewohnt' });
+    if (ratio > LOAD_LIMITS.spike) out.push({ key: 'load', or: 1.8, text: 'Lastspitze: deutlich mehr Training als gewohnt' });
+    else if (ratio > LOAD_LIMITS.high) out.push({ key: 'load', or: 1.3, text: 'Mehr Training als gewohnt' });
     return out;
   };
 
@@ -380,7 +384,8 @@ export function fitIllness(days, illness = {}) {
     const xs = days.slice(Math.max(0, o - 7), o).map((d) => d.sleepMin).filter(isNum);
     return xs.length >= 4 && mean(xs) < 390;
   };
-  const loadSpike = (o) => days.slice(Math.max(0, o - 7), o).some((d) => d.load?.ratio > 1.4);
+  // Lastspitze wie überall in Puls: Trainingslast über 1,5 (nur Training, unverdünnt – 1,3 wäre schon „mehr als gewohnt“)
+  const loadSpike = (o) => days.slice(Math.max(0, o - 7), o).some((d) => d.load?.ratio > LOAD_LIMITS.spike);
   const triggers = episodes.length >= 2 ? [{ key: 'sleep', label: 'Woche mit < 6,5 Std. Schlaf', ...before(shortSleepWeek) }, { key: 'load', label: 'Lastspitze im Training', ...before(loadSpike) }] : [];
 
   // 8) Fragen zum Lernen: auffällige Phasen ohne Antwort

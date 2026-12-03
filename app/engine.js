@@ -105,9 +105,210 @@ export function trimpFromHist(hist, rhr, hrMax, sex) {
   });
   return t;
 }
-function activityTrimp(act, rhr, hrMax, sex) {
-  if (!isNum(act.avgHr) || !isNum(act.dur)) return 0;
-  return (act.dur / 60) * trimpWeight((act.avgHr - rhr) / (hrMax - rhr), sex);
+// ---------------------------------------------------------------- Trainingslast (nur Training, ohne Alltag)
+
+/**
+ * Konstanten der Trainingslast (erklärt in Einstellungen → „So rechnet Puls“ → Trainingslast).
+ * Last = Trainings-TRIMP aus Aktivitäten und Walking-Pad; der Alltag (Rest des 24-Std.-Pulses) zählt nicht mit,
+ * sonst verdünnt er jede Trainingsspitze. Akut und chronisch als EWMA (Williams 2017), entkoppelt: akut von gestern
+ * gegen chronisch von vor 7 Tagen. Fitness/Ermüdung/Form nach Banister (42 bzw. 7 Tage).
+ */
+export const LOAD = {
+  acute: 2 / 8, // EWMA akut: λ = 2 ÷ (7 + 1)
+  chronic: 2 / 29, // EWMA chronisch: λ = 2 ÷ (28 + 1)
+  lag: 7, // entkoppelt: chronisch von vor 7 Tagen
+  minDays: 28, // Verhältnis erst ab 4 Wochen Daten
+  minChronic: 5, // darunter (TRIMP am Tag) ist das Verhältnis ohne Aussage
+  maxGap: 14, // Tage ohne Messung halten die Schnitte an; nach längerer Pause lernt Puls dein Training neu
+  tiers: [0.8, 1.0, Infekt.LOAD_LIMITS.high], // Erholen | Erhalten | Aufbauen | Überlastung (über 1,3)
+  spike: Infekt.LOAD_LIMITS.spike, // ab 1,5 eine Lastspitze (zusammen mit Infekt-Stufe „erhöht“ ein Alarm)
+  ctl: 42, // Fitness: Zeitkonstante in Tagen
+  atl: 7, // Ermüdung: Zeitkonstante in Tagen
+  pctl: 0.9, // persönliche Schwelle der Wochenbelastung: 90. Perzentil
+  pctlDays: 180, // … aus den letzten 180 Tagen
+  pctlMin: 28, // … ab 28 Wochenwerten
+  zoneMid: [0.55, 0.65, 0.75, 0.85, 0.95], // Zonenmitte nach Karvonen (Anteil Herzfrequenzreserve)
+  shift: 0.15, // Kurve bzw. Zonen höchstens so weit (HRR) aufs Niveau des Ø-Pulses schieben
+  padHrr: 0.3, // Walking-Pad ohne Pulskurve: Gehen ≈ 30 % der Herzfrequenzreserve
+  target: { k: 0.5, cap: 1.3, capRed: 1.0, width: 1.5, lifeDays: 28 },
+};
+export const LOAD_TIERS = [
+  { key: 'rest', label: 'Erholen', text: 'Weniger als gewohnt. Gut zur Erholung – bleibt es länger so, sinkt deine Fitness langsam.' },
+  { key: 'keep', label: 'Erhalten', text: 'Etwa so viel wie gewohnt – deine Fitness bleibt.' },
+  { key: 'build', label: 'Aufbauen', text: 'Etwas mehr als gewohnt – so baust du Fitness auf.' },
+  { key: 'over', label: 'Überlastung', text: 'Deutlich mehr als gewohnt. Das kann gut gehen – achte jetzt besonders auf Schlaf, HRV und dein Gefühl, bevor du weiter steigerst.' },
+];
+/** Stufe der Trainingslast: unter 0,8 Erholen, bis 1,0 Erhalten, bis 1,3 Aufbauen, darüber Überlastung. */
+export function loadTier(ratio) {
+  if (!isNum(ratio)) return null;
+  const [a, b, c] = LOAD.tiers;
+  return LOAD_TIERS[ratio < a ? 0 : ratio < b ? 1 : ratio <= c ? 2 : 3];
+}
+
+const sumMin = (segs) => segs.reduce((s, [m]) => s + m, 0);
+/** Typischer Abstand der Kurvenpunkte in Minuten (Abruf: 10 Min.). */
+function seriesStep(series) {
+  const gaps = [];
+  for (let k = 1; k < series.length; k++) {
+    const g = series[k][0] - series[k - 1][0];
+    if (g > 0) gaps.push(g);
+  }
+  return gaps.length ? clamp(median(gaps), 1, 30) : 10;
+}
+/** Abschnitte [Minuten, HRR] der Pulskurve im Zeitfenster [from, to) – null, wenn sie weniger als 80 % abdeckt. */
+function curveSegments(series, from, to, hrr) {
+  if (!Array.isArray(series) || series.length < 2 || !(to > from)) return null;
+  const step = seriesStep(series);
+  const segs = [];
+  for (const p of series) {
+    if (!Array.isArray(p) || !isNum(p[0]) || !isNum(p[1])) continue;
+    const ov = Math.min(to, p[0] + step) - Math.max(from, p[0]);
+    if (ov > 0) segs.push([ov, hrr(p[1])]);
+  }
+  return sumMin(segs) >= 0.8 * (to - from) ? segs : null;
+}
+
+/**
+ * Abschnitte [Minuten, Anteil Herzfrequenzreserve] einer Aktivität – Grundlage des Trainings-TRIMP. Bevorzugt die eigene
+ * Pulskurve im Zeitfenster der Aktivität, sonst Garmins Zonenminuten (``zones``, Sekunden je Zone 1–5) mit der
+ * Zonenmitte nach Karvonen, sonst nur der Ø-Puls. Kurve und Zonen werden aufs Niveau des Ø-Pulses geschoben (höchstens
+ * ±0,15): Garmins Zonengrenzen und die Ränder der 10-Min.-Werte verschieben sonst das Niveau – es bleibt die Form, und
+ * die zählt: harte Abschnitte wiegen im TRIMP mehr als ihr Anteil am Ø-Puls (Intervalle).
+ * Ergebnis: { segs, src: 'curve' | 'zones' | 'avg' } oder null.
+ */
+export function activitySegments(act, { rhr, hrMax, series = null } = {}) {
+  const dur = isNum(act?.dur) && act.dur > 0 ? act.dur / 60 : null;
+  if (!dur || !isNum(rhr) || !(hrMax > rhr)) return null;
+  const hrr = (bpm) => (bpm - rhr) / (hrMax - rhr);
+  const start = parseClock(act.start);
+  let segs = start != null ? curveSegments(series, start, start + dur, hrr) : null;
+  let src = segs ? 'curve' : null;
+  if (!segs && Array.isArray(act.zones) && act.zones.length === 5) {
+    const mins = act.zones.map((z) => (isNum(z) && z > 0 ? z / 60 : 0));
+    const tot = mins.reduce((s, m) => s + m, 0);
+    if (tot >= 0.5 * dur) {
+      segs = mins.map((m, k) => [m, LOAD.zoneMid[k]]).filter(([m]) => m > 0);
+      // Zeit unter Zone 1 (Pausen, Aufwärmen): eine halbe Zone darunter
+      if (dur - tot > 0.5) segs.push([dur - tot, LOAD.zoneMid[0] - 0.1]);
+      src = 'zones';
+    }
+  }
+  if (!segs) return isNum(act.avgHr) ? { segs: [[dur, hrr(act.avgHr)]], src: 'avg' } : null;
+  const tot = sumMin(segs);
+  if (isNum(act.avgHr)) {
+    const level = segs.reduce((s, [m, h]) => s + m * h, 0) / tot;
+    const shift = clamp(hrr(act.avgHr) - level, -LOAD.shift, LOAD.shift);
+    segs = segs.map(([m, h]) => [m, h + shift]);
+  }
+  return { segs: segs.map(([m, h]) => [(m * dur) / tot, h]), src };
+}
+export const trimpOfSegments = (segs, sex) => (segs || []).reduce((s, [m, h]) => s + m * trimpWeight(h, sex), 0);
+
+function activityTrimp(act, rhr, hrMax, sex, series = null) {
+  const seg = activitySegments(act, { rhr, hrMax, series });
+  return { trimp: seg ? trimpOfSegments(seg.segs, sex) : 0, src: seg?.src ?? null };
+}
+
+/**
+ * Walking-Pad als Training: Pulskurve in den Lauf-Zeiten (``units`` = [Start, Ende, Schritte] in Minuten), sonst Gehen
+ * mit 30 % der Herzfrequenzreserve. Zeiten, die in einer Aktivität liegen, zählen nicht doppelt.
+ */
+export function padTrimp(pad, { rhr, hrMax, sex, series = null, acts = [] } = {}) {
+  if (!pad || !isNum(rhr) || !(hrMax > rhr)) return 0;
+  const hrr = (bpm) => (bpm - rhr) / (hrMax - rhr);
+  const busy = acts.map((a) => [parseClock(a.start), parseClock(a.start) + (a.dur || 0) / 60]).filter(([s]) => s != null);
+  const units = (pad.units || []).filter((u) => Array.isArray(u) && isNum(u[0]) && isNum(u[1]) && u[1] > u[0]);
+  if (!units.length) return isNum(pad.minutes) && pad.minutes > 0 ? pad.minutes * trimpWeight(LOAD.padHrr, sex) : 0;
+  let t = 0;
+  for (const [s, e] of units) {
+    if (busy.some(([a, b]) => s < b && e > a)) continue;
+    const segs = curveSegments(series, s, e, hrr);
+    t += segs ? trimpOfSegments(segs, sex) : (e - s) * trimpWeight(LOAD.padHrr, sex);
+  }
+  return t;
+}
+
+/** Ein Tag weiter in den gleitenden Schnitten (ohne Startwert; ``val`` korrigiert die fehlende Vorgeschichte). */
+const ewLam = { a: LOAD.acute, c: LOAD.chronic, ctl: 1 - Math.exp(-1 / LOAD.ctl), atl: 1 - Math.exp(-1 / LOAD.atl) };
+function ewStep(prev, x) {
+  const p = prev || { a: 0, c: 0, ctl: 0, atl: 0, n: 0 };
+  const out = { n: p.n + 1 };
+  for (const k of Object.keys(ewLam)) out[k] = p[k] + ewLam[k] * (x - p[k]);
+  return out;
+}
+/** Gleitender Schnitt mit Korrektur für die ersten Tage (wie ein Mittel über die vorhandenen Tage). */
+export function ewVal(s, key) {
+  if (!s || !s.n) return null;
+  return s[key] / (1 - (1 - ewLam[key]) ** s.n);
+}
+
+/** Quantil q (0–1) mit linearer Interpolation. */
+export function quantile(a, q) {
+  const s = a.filter(isNum).sort((x, y) => x - y);
+  if (!s.length) return null;
+  const pos = (s.length - 1) * q;
+  const lo = Math.floor(pos);
+  return s[lo] + (s[Math.min(s.length - 1, lo + 1)] - s[lo]) * (pos - lo);
+}
+
+/**
+ * Trainingslast am Morgen von Tag i (ohne heute): akut von gestern gegen chronisch von vor 7 Tagen (entkoppelt),
+ * Fitness, Ermüdung und Form von gestern, Monotonie und Wochenbelastung der letzten 7 Tage (Foster 1998).
+ */
+function trainingLoadDay(d, i, days) {
+  const y = days[i - 1]?.ew;
+  const old = days[i - 1 - LOAD.lag]?.ew;
+  d.load = null;
+  if (y && old && y.n >= LOAD.minDays) {
+    const acute = ewVal(y, 'a');
+    const chronic = ewVal(old, 'c');
+    if (chronic >= LOAD.minChronic) {
+      const ratio = acute / chronic;
+      d.load = { acute, chronic, chronicNow: ewVal(y, 'c'), ratio, tier: loadTier(ratio).key };
+    }
+  }
+  if (y && y.n >= LOAD.atl) {
+    const ctl = ewVal(y, 'ctl');
+    const atl = ewVal(y, 'atl');
+    d.pmc = { ctl, atl, tsb: ctl - atl, ready: y.n >= LOAD.ctl };
+  } else d.pmc = null;
+  d.mono = null;
+  // Tage ohne Messung zählen nicht als Ruhetag; die Woche wird aus den gemessenen Tagen hochgerechnet
+  const w = i >= 7 ? days.slice(i - 7, i).filter((x) => !x.loadGap).map((x) => x.trainTrimp ?? 0) : [];
+  if (w.length >= 4) {
+    const s = sd(w);
+    const value = s > 1e-6 ? mean(w) / s : null;
+    const week = mean(w) * 7;
+    const foster = value != null ? week * value : null;
+    const hist = [];
+    for (let k = Math.max(0, i - LOAD.pctlDays); k < i; k++) if (isNum(days[k].mono?.foster)) hist.push(days[k].mono.foster);
+    const p90 = hist.length >= LOAD.pctlMin ? quantile(hist, LOAD.pctl) : null;
+    d.mono = { value, week, foster, p90, high: isNum(foster) && isNum(p90) && foster > p90 };
+  }
+}
+
+/**
+ * Wie sich das Verhältnis der nächsten Tage entwickelt, wenn du ``loads`` trainierst (TRIMP je Tag ab heute).
+ * Der chronische Teil steht schon fest (er ist 7 Tage alt). Ergebnis: Verhältnis am Morgen von Tag i+1, i+2, …
+ */
+export function loadForecast(model, i, loads) {
+  const days = model.days;
+  const y = days[i - 1]?.ew;
+  if (!days[i]?.load || !y) return null;
+  let a = ewVal(y, 'a');
+  return loads.map((x, k) => {
+    a += LOAD.acute * (Math.max(0, x) - a);
+    // Morgen von Tag i+k+1: chronisch vom Abend des Tags i+k−7
+    const c = ewVal(days[i + k - LOAD.lag]?.ew, 'c');
+    return isNum(c) && c >= LOAD.minChronic ? a / c : null;
+  });
+}
+
+/** Alltags-TRIMP an einem normalen Tag: Median der letzten 4 Wochen (ohne heute), ab 7 Tagen. */
+function lifeBase(days, i) {
+  const xs = [];
+  for (let k = Math.max(0, i - LOAD.target.lifeDays); k < i; k++) if (isNum(days[k].lifeTrimp) && isNum(days[k].trimp)) xs.push(days[k].lifeTrimp);
+  return xs.length >= 7 ? median(xs) : null;
 }
 
 /** Pulszonen nach Karvonen (Herzfrequenzreserve): Z1 50–60 %, … Z5 90–100 %. */
@@ -609,35 +810,79 @@ function withPad(raw) {
   return { ...st, steps: (isNum(st.steps) ? st.steps : 0) + p.added, watchSteps: st.steps ?? null, padSteps: p.added };
 }
 
-/** Ziel-Strain aus Recovery, Trainingslast und Warnsignalen. */
-function setTarget(d) {
-  if (d.recovery != null) {
-    let c = 5.5 + 0.125 * d.recovery;
-    const notes = [];
-    const ratio = d.load?.ratio;
-    if (ratio > 1.5) {
-      c -= 2;
-      notes.push('spike');
-    } else if (ratio > 1.3) {
-      c -= 1;
-      notes.push('high');
-    } else if (ratio != null && ratio < 0.8 && d.recovery >= 50) {
-      c += 1;
-      notes.push('low');
-    }
-    if (d.alarm) {
-      c = Math.min(c, 7);
-      notes.push('alarm');
-    } else if ((d.ill?.level ?? 0) >= 2) {
-      // Infekt-Stufe „erhöht“: nur locker – wie die Trainingsempfehlung
-      c = Math.min(c, 9);
-      notes.push('ill');
-    }
-    c = clamp(c, 4, 19);
-    d.target = { low: round1(c - 1.5), high: round1(c + 1.5), notes };
-  } else {
+/**
+ * Ziel-Strain: Training heute T = C · (1 + 0,5 · (Recovery − 50) ÷ 50) mit C = deine gewohnte Trainingslast (chronisch),
+ * höchstens so viel, dass das Verhältnis nach heute 1,3 nicht übersteigt (an roten Tagen 1,0). Dazu dein normaler
+ * Alltag – so passt das Ziel zum Strain-Ring (der zählt den ganzen Tag). Ohne 4 Wochen Daten wie bisher aus der Recovery.
+ * Warnsignale deckeln. ``notes`` nennen die Anpassung, ``why`` den Grund in einem Satz.
+ */
+function setTarget(d, i, days) {
+  if (d.recovery == null) {
     d.target = null;
+    return;
   }
+  const R = d.recovery;
+  const W = LOAD.target.width;
+  const notes = [];
+  const L = d.load;
+  const base = lifeBase(days, i);
+  const y = days[i - 1]?.ew;
+  const c7 = ewVal(days[i - LOAD.lag]?.ew, 'c'); // nach heute zählt chronisch von vor 7 Tagen
+  let c;
+  let why;
+  let trimp = null;
+  let lo = null;
+  let hi = null;
+  if (L && base != null && y && isNum(c7) && c7 >= LOAD.minChronic) {
+    const C = L.chronicNow;
+    const f = 1 + (LOAD.target.k * (R - 50)) / 50;
+    trimp = C * f;
+    const red = d.zone === 'red';
+    const lim = red ? LOAD.target.capRed : LOAD.target.cap;
+    const max = Math.max(0, (lim * c7 - (1 - LOAD.acute) * ewVal(y, 'a')) / LOAD.acute);
+    why = `Recovery ${R} % – heute ${f >= 1.1 ? 'etwas mehr als' : f <= 0.9 ? 'weniger als' : 'etwa'} dein gewohntes Training.`;
+    if (trimp > max) {
+      trimp = max;
+      notes.push(red ? 'capRed' : 'cap');
+      const r = de(lim);
+      why = max < 1
+        ? `Heute nur locker oder Pause: Deine Last liegt schon über ${red ? 'deinem gewohnten Niveau' : `dem ${r}-Fachen deines gewohnten Niveaus`}.`
+        : red
+          ? 'Gedeckelt: An einem roten Tag soll deine Last nicht über dein gewohntes Niveau steigen.'
+          : `Gedeckelt: Mehr würde deine Last über das ${r}-Fache deines gewohnten Niveaus heben.`;
+      // gedeckelt: die Grenze ist das obere Ende des Bereichs
+      hi = strainFromTrimp(base + max);
+      lo = Math.max(0, hi - 2 * W);
+      c = hi - W;
+    } else {
+      c = strainFromTrimp(base + trimp);
+      if (L.ratio < LOAD.tiers[0] && R >= 50) notes.push('low');
+    }
+  } else {
+    c = 5.5 + 0.125 * R;
+    notes.push('learning');
+    why = `Recovery ${R} %. Dein gewohntes Training kennt Puls ab 4 Wochen Daten – bis dahin zählt nur die Recovery.`;
+  }
+  let capped = null;
+  if (d.alarm) {
+    capped = 7;
+    notes.push('alarm');
+    why = 'Warnsignale – heute höchstens locker bewegen.';
+  } else if ((d.ill?.level ?? 0) >= 2) {
+    // Infekt-Stufe „erhöht“: nur locker – wie die Trainingsempfehlung
+    capped = 9;
+    notes.push('ill');
+    why = 'Infekt-Zeichen – heute nur locker.';
+  }
+  if (capped != null && c > capped) {
+    c = capped;
+    lo = null;
+    hi = null;
+  }
+  c = clamp(c, 4, 19);
+  const low = round1(lo != null ? clamp(lo, 0, 21) : c - W);
+  const high = round1(hi != null ? clamp(hi, low, 21) : c + W);
+  d.target = { low, high, notes, why, trimp: isNum(trimp) ? Math.round(trimp) : null, base: base != null ? Math.round(base) : null };
 }
 
 /** Erster Durchlauf je Tag: Messwerte, Belastung, Schlaf, Trends – alles, was das Infekt-Modell braucht (ohne Recovery). */
@@ -670,9 +915,10 @@ function computeDay(i, date, raw, days, S) {
   const rhrHist = win(30, (x) => x.rhr);
   d.rhrRef = Math.round(median(d.rhr != null ? [...rhrHist, d.rhr] : rhrHist) ?? 60);
   const hist = Array.isArray(raw.hr?.hist) ? raw.hr.hist : null;
+  const series = Array.isArray(raw.hr?.series) ? raw.hr.series : null;
   d.acts = (raw.acts || []).map((a) => {
-    const trimp = activityTrimp(a, d.rhrRef, S.maxHr, S.sex);
-    return { ...a, trimp, strain: strainFromTrimp(trimp) };
+    const { trimp, src } = activityTrimp(a, d.rhrRef, S.maxHr, S.sex, series);
+    return { ...a, trimp, trimpSrc: src, strain: strainFromTrimp(trimp) };
   });
   if (hist) d.trimp = trimpFromHist(hist, d.rhrRef, S.maxHr, S.sex);
   else if (d.acts.length) d.trimp = d.acts.reduce((s, a) => s + a.trimp, 15);
@@ -700,13 +946,17 @@ function computeDay(i, date, raw, days, S) {
   d.sri14 = sriWindow(days, i, 14, d);
   d.stageBase = stageBaseline(days, i);
 
-  // Trainingslast: akut (7 Tage) zu chronisch (28 Tage), ohne heute
-  const acute = win(7, (x) => x.trimp);
-  const chronic = win(28, (x) => x.trimp);
-  d.load =
-    acute.length >= 4 && chronic.length >= 14 && mean(chronic) > 0
-      ? { acute: mean(acute), chronic: mean(chronic), ratio: mean(acute) / mean(chronic) }
-      : null;
+  // Trainingslast: nur Training (Aktivitäten + Walking-Pad), der Alltag läuft getrennt mit
+  d.padTrimp = padTrimp(d.pad, { rhr: d.rhrRef, hrMax: S.maxHr, sex: S.sex, series, acts: d.acts });
+  d.trainTrimp = d.acts.reduce((s, a) => s + a.trimp, 0) + d.padTrimp;
+  d.lifeTrimp = d.trimp != null ? Math.max(0, d.trimp - d.trainTrimp) : null;
+  // Tag ohne Puls, Aktivität und Walking-Pad (Uhr nicht getragen, Lücke im Abruf): unbekannt, kein Ruhetag – die
+  // Schnitte bleiben stehen, sonst sähe das erste Training danach wie eine Lastspitze aus. Nach mehr als 14 Tagen
+  // ohne Messung beginnt Puls neu (wie am Anfang: Verhältnis erst nach 4 Wochen).
+  d.loadGap = d.trimp == null && !d.pad ? (days[i - 1]?.loadGap ?? 0) + 1 : 0;
+  const prevEw = days[i - 1]?.ew ?? null;
+  d.ew = !d.loadGap ? ewStep(prevEw, d.trainTrimp) : d.loadGap <= LOAD.maxGap ? prevEw : null; // Stand am Abend (inkl. heute)
+  trainingLoadDay(d, i, days);
 
   // Trends inkl. heute
   const span = (n, f) => {
@@ -721,13 +971,7 @@ function computeDay(i, date, raw, days, S) {
   };
   const ln7 = span(7, (x) => (x.hrv ? Math.log(x.hrv) : null));
   d.hrv7 = ln7.length >= 4 ? Math.exp(mean(ln7)) : null;
-  const ln60 = win(60, (x) => (x.hrv ? Math.log(x.hrv) : null));
-  if (ln60.length >= 21 && d.hrv7) {
-    const m = mean(ln60);
-    const s = sd(ln60);
-    d.hrvNormal = [Math.exp(m - 0.5 * s), Math.exp(m + 0.5 * s)];
-    d.hrvTrend = d.hrv7 < d.hrvNormal[0] ? 'low' : d.hrv7 > d.hrvNormal[1] ? 'high' : 'normal';
-  }
+  // HRV-Status (Niveau gegen Normalbereich, hrvTrend/hrvNormal) folgt im zweiten Durchlauf – er braucht das Kalman-Niveau
   const rhr3 = span(3, (x) => x.rhr);
   d.rhr3 = rhr3.length >= 2 ? mean(rhr3) : null;
 
@@ -774,7 +1018,7 @@ export const RECOVERY = {
   noise: { rhr: 0.5, sleep: 25 }, // Messfehler: halbe Ruhepuls-Streuung, ±25 Min. Schlaf am Handgelenk
   oldWeights: { hrv: 0.5, rhr: 0.2, sleep: 0.3 }, // bisheriger Pfad (wenig Historie)
   cap: { alarm: 33, ill: 55 }, // Obergrenze bei Alarm bzw. Infekt-Stufe „erhöht“
-  loadSpike: 1.5, // Lastspitze: 7 zu 28 Tage über 1,5 – zusammen mit „erhöht“ ein Alarm
+  loadSpike: LOAD.spike, // Lastspitze: Trainingslast über 1,5 – zusammen mit „erhöht“ ein Alarm
 };
 /** Recovery an einem Tag, an dem alles normal ist (≈ 63 %). */
 export const recNeutral = () => 100 * normCdf(RECOVERY.offset);
@@ -1037,7 +1281,7 @@ function recoveryDay(d, i, days, ctx) {
 
 /**
  * Warnsignale aus dem Infekt-Modell plus Lastsignal – ein Alarmsystem: Signale = was das Infekt-Modell an diesem Tag
- * auffällig findet; Alarm ab Stufe „hoch“ oder bei „erhöht“ zusammen mit einer Lastspitze (7 zu 28 Tage über 1,5).
+ * auffällig findet; Alarm ab Stufe „hoch“ oder bei „erhöht“ zusammen mit einer Lastspitze (Trainingslast über 1,5).
  */
 function warnings(d) {
   const sig = new Set((d.ill?.signals || []).map((s) => s.key));
@@ -1053,7 +1297,50 @@ function warnings(d) {
   d.alarm = level >= 3 || (level >= 2 && d.flags.load);
 }
 
-/** Zweiter Durchlauf je Tag (der Reihe nach): Schlafbedarf, Schlaf-Score, Recovery, Warnsignale, Ziel-Strain. */
+/**
+ * HRV-Status nach der SWC-Regel (Javaloyes 2019, Plews 2013): dein HRV-Niveau (ln RMSSD, Kalman-Filter) gegen den
+ * Normalbereich μ ± 0,5 σ deiner Nächte der letzten 60 Tage (ohne Infekt-Phasen) – darunter „low“, darüber „high“.
+ * Dazu die Schwankung: CV7 = Streuung ÷ Mittel von ln RMSSD über 7 Nächte, mit eigenem Normalband aus den 60 Tagen davor.
+ * Setzt auch ``hrvTrend`` und ``hrvNormal`` (Normalbereich in ms), damit alle Stellen dasselbe sagen.
+ */
+export const HRV_STATUS = { days: 60, min: 21, swc: 0.5, cvNights: 5, cvHigh: 1.5 }; // CV „deutlich erhöht“ ab μ + 1,5 σ
+function hrvStatus(d, i, days, mask) {
+  let ln = d.hrvLevel > 0 ? Math.log(d.hrvLevel) : null;
+  // Nacht ohne Messung: Niveau von gestern oder vorgestern
+  for (let k = i - 1; ln == null && k >= Math.max(0, i - 2); k--) ln = days[k].hrvStatus?.ln ?? null;
+  const xs = [];
+  const cvs = [];
+  for (let k = Math.max(0, i - HRV_STATUS.days); k < i; k++) {
+    if (mask?.[k]) continue;
+    if (days[k].hrv > 0) xs.push(Math.log(days[k].hrv));
+    if (isNum(days[k].hrvCv7)) cvs.push(days[k].hrvCv7);
+  }
+  const w7 = [];
+  for (let k = Math.max(0, i - 6); k <= i; k++) if (days[k].hrv > 0) w7.push(Math.log(days[k].hrv));
+  d.hrvCv7 = w7.length >= HRV_STATUS.cvNights ? (100 * sd(w7)) / mean(w7) : null;
+  if (ln == null || xs.length < HRV_STATUS.min) {
+    d.hrvStatus = ln != null ? { state: null, ln, level: Math.exp(ln), cv: d.hrvCv7 } : null;
+    return;
+  }
+  const mu = mean(xs);
+  const s = sd(xs);
+  const lo = mu - HRV_STATUS.swc * s;
+  const hi = mu + HRV_STATUS.swc * s;
+  const state = ln < lo ? 'low' : ln > hi ? 'high' : 'normal';
+  let cvBand = null;
+  let cvState = null;
+  if (cvs.length >= HRV_STATUS.min && isNum(d.hrvCv7)) {
+    const m = mean(cvs);
+    const sc = sd(cvs);
+    cvBand = [Math.max(0, m - HRV_STATUS.swc * sc), m + HRV_STATUS.swc * sc];
+    cvState = d.hrvCv7 > m + HRV_STATUS.cvHigh * sc ? 'high' : d.hrvCv7 > cvBand[1] ? 'up' : d.hrvCv7 < cvBand[0] ? 'low' : 'normal';
+  }
+  d.hrvStatus = { state, ln, level: Math.exp(ln), swc: [Math.exp(lo), Math.exp(hi)], mu: Math.exp(mu), n: xs.length, cv: d.hrvCv7, cvBand, cvState, cvHigh: cvState === 'high' };
+  d.hrvTrend = state;
+  d.hrvNormal = d.hrvStatus.swc;
+}
+
+/** Zweiter Durchlauf je Tag (der Reihe nach): Schlafbedarf, Schlaf-Score, Recovery, Warnsignale, HRV-Status, Ziel-Strain. */
 function scoreDay(i, days, S, ctx) {
   const d = days[i];
   d.masked = !!ctx.mask[i]; // Infekt-Phase: zählt nicht als „normal“
@@ -1070,7 +1357,8 @@ function scoreDay(i, days, S, ctx) {
     d.recovery = cap;
     d.zone = zoneOf(cap);
   }
-  setTarget(d);
+  hrvStatus(d, i, days, ctx.mask);
+  setTarget(d, i, days);
 }
 
 // ---------------------------------------------------------------- Infekt-Frühwarnung
@@ -1385,12 +1673,10 @@ export function buildCoach(model, i, { isToday = true } = {}) {
   } else if (d.target.notes.includes('ill')) {
     notes.push('Infekt-Zeichen erhöht – heute nur locker.');
   }
-  if (d.target.notes.includes('spike')) {
-    notes.push('Deine Last ist stark gestiegen – Ziel gesenkt.');
-  } else if (d.target.notes.includes('high')) {
-    notes.push('Last steigt schnell – Ziel leicht gesenkt.');
+  if ((d.target.notes.includes('cap') || d.target.notes.includes('capRed')) && !d.target.notes.some((x) => x === 'alarm' || x === 'ill')) {
+    notes.push(d.target.why); // bei Alarm/Infekt steht der Grund schon oben
   } else if (d.target.notes.includes('low')) {
-    notes.push('Zuletzt wenig trainiert – heute ist mehr drin.');
+    notes.push('Zuletzt weniger trainiert als gewohnt – heute darf es wieder mehr sein.');
   }
 
   let remaining = null;
@@ -1438,7 +1724,7 @@ export function buildInsights(model, i, journal = null) {
   // Warnsignale kommen aus dem Infekt-Modell (dieselben Signale wie im Infekt-Radar) plus Lastspitze
   if (d.alarm) {
     const parts = (d.ill?.signals || []).slice(0, 3).map((x) => x.text).filter(Boolean);
-    if (d.flags.load && d.load) parts.push(`Trainingslast ${de(d.load.ratio)}× deines Schnitts`);
+    if (d.flags.load && d.load) parts.push(`Trainingslast ${de(d.load.ratio)}× deines gewohnten Niveaus`);
     add('bad', 'Warnsignal: Infekt oder Überlastung?', `${parts.length ? `${parts.join(', ')}. ` : ''}Heute schonen, viel trinken, früh schlafen.`, 0, 'ill');
   }
   // einzelne Signale als eigener Hinweis nur, wenn das Infekt-Modell sie deutlich findet und der Wert heute wirklich höher
@@ -1454,20 +1740,29 @@ export function buildInsights(model, i, journal = null) {
     add('warn', 'HRV heute deutlich unter deinem Verlauf', `${Math.round(d.hrv)} ms statt erwartet ${Math.round(d.hrvExpected ?? Math.exp(d.base.hrv.mean))} ms – oft nach Alkohol, spätem Essen, Stress oder vor einem Infekt. Zählt heute stärker in deine Recovery als eine normale Nacht.`, 2, 'hrv');
   }
 
+  const ratio = d.load?.ratio ?? null;
   if (d.hrvTrend === 'low') {
     let streak = 0;
     for (let k = i; k >= 0 && days[k].hrvTrend === 'low'; k--) streak++;
-    add(streak >= 3 ? 'bad' : 'warn', 'HRV-Trend zu niedrig', `${streak > 1 ? `Seit ${streak} Tagen` : 'Gerade'} unter deinem Normalbereich – Zeichen für Ermüdung. 1–2 lockere Tage einplanen.`, 1, 'hrv');
+    add(streak >= 3 ? 'bad' : 'warn', 'HRV-Trend zu niedrig', `Dein HRV-Niveau liegt ${streak > 1 ? `seit ${streak} Tagen` : 'gerade'} unter deinem Normalbereich – Zeichen für Ermüdung. 1–2 lockere Tage einplanen.`, 1, 'hrv');
+  } else if (d.hrvTrend === 'high' && ratio > LOAD.tiers[2]) {
+    // hohe HRV bei stark steigender Last: kann Übermüdung sein (Plews 2012, Javaloyes 2019)
+    add('warn', 'HRV hoch bei viel Training', 'Dein HRV-Niveau liegt über normal, während deine Last schnell steigt – das kann auf Ermüdung hindeuten. Heute locker.', 2, 'hrv');
   } else if (d.hrvTrend === 'high') {
     add('good', 'HRV-Trend stark', 'Über deinem Normalbereich – du verkraftest die Belastung gut.', 6, 'hrv');
   }
+  if (d.hrvStatus?.cvHigh && d.hrvTrend !== 'low') {
+    add('info', 'HRV schwankt stark', 'Deine HRV schwankt diese Woche deutlich mehr als sonst – oft Stress, wenig Schlaf oder viel Training. Heute kein Maximaltraining.', 4, 'hrv');
+  }
 
   if (d.load) {
-    const r = d.load.ratio;
-    if (r > 1.5) add('bad', 'Belastungsspitze', `${Math.round((r - 1) * 100)} % mehr Last als üblich – Verletzungsrisiko steigt.`, 1, 'load');
-    else if (r > 1.3) add('warn', 'Belastung steigt schnell', 'Erst weiter steigern, wenn deine HRV mitzieht.', 3, 'load');
-    else if (r >= 0.8) add('good', 'Trainingslast optimal', 'Genau im richtigen Bereich für Fortschritt.', 8, 'load');
-    else add('info', 'Weniger Training als üblich', 'Bei guter Recovery darfst du wieder steigern.', 7, 'load');
+    const t = loadTier(ratio);
+    // vorsichtig formuliert: das Verhältnis sagt Verletzungen nicht sicher voraus (Impellizzeri 2020)
+    if (ratio > LOAD.spike) add('bad', 'Last deutlich gestiegen', `${Math.round((ratio - 1) * 100)} % mehr Training als gewohnt – achte auf Schlaf und HRV, bevor du weiter steigerst.`, 1, 'load');
+    else if (t.key === 'over') add('warn', 'Last steigt schnell', 'Mehr als gewohnt – steigere erst weiter, wenn HRV und Schlaf mitziehen.', 3, 'load');
+    else if (d.mono?.high) add('warn', 'Volle, gleichförmige Woche', 'Deine Wochenbelastung liegt über deiner persönlichen Schwelle – ein lockerer Tag oder Ruhetag tut jetzt gut.', 3, 'load');
+    else if (t.key === 'rest') add('info', 'Weniger Training als gewohnt', 'Bei guter Recovery darfst du wieder steigern.', 7, 'load');
+    else add('good', `Trainingslast: ${t.label}`, t.text, 8, 'load');
   }
 
   if (d.sleep) {
@@ -2380,6 +2675,19 @@ export function healthTrends(model, i = model.days.length - 1) {
 
 const fmtN = (v, digits = 0) => (isNum(v) ? (digits ? v.toFixed(digits).replace('.', ',') : String(Math.round(v))) : '–');
 
+/** Trainingslast in einer Zeile für den Coach (nur Training, ohne Alltag). */
+export function loadLine(d) {
+  const parts = [];
+  if (d.load) {
+    const t = loadTier(d.load.ratio);
+    parts.push(`Verhältnis akut/chronisch ${fmtN(d.load.ratio, 2)} (EWMA, akut von gestern gegen chronisch von vor 7 Tagen) → ${t.label}; Stufen: unter 0,8 Erholen, bis 1,0 Erhalten, bis 1,3 Aufbauen, darüber Überlastung – ein grober Hinweis, keine Verletzungsvorhersage`);
+  } else parts.push('Verhältnis akut/chronisch: noch zu wenig Daten (ab 4 Wochen)');
+  if (d.pmc) parts.push(`Fitness ${fmtN(d.pmc.ctl)}, Ermüdung ${fmtN(d.pmc.atl)}, Form ${signed(d.pmc.tsb)} (TRIMP am Tag, 42 bzw. 7 Tage)`);
+  if (d.mono && isNum(d.mono.value)) parts.push(`Monotonie ${fmtN(d.mono.value, 1)}, Wochenbelastung ${fmtN(d.mono.foster)}${isNum(d.mono.p90) ? ` (persönliche Schwelle ${fmtN(d.mono.p90)}${d.mono.high ? ', darüber' : ''})` : ''}`);
+  if (isNum(d.trainTrimp)) parts.push(`Training heute bisher ${fmtN(d.trainTrimp)} TRIMP, Alltag ${fmtN(d.lifeTrimp)} TRIMP`);
+  return `Trainingslast (nur Training): ${parts.join('; ')}.`;
+}
+
 /** Kompakte Text-Zusammenfassung aller Daten für den Coach (ohne Rohdaten). */
 export function coachContext(model, journal = {}, i = model.days.length - 1, profile = {}, training = '', { nowMin = null } = {}) {
   const S = model.settings;
@@ -2420,7 +2728,7 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
     if (d.hrvAcute) L('- HRV heute deutlich unter dem erwarteten Niveau (akuter Einbruch, z. B. Alkohol oder Infekt-Beginn).');
     for (const p of d.penalties) L(`- Abzug ${p.key === 'resp' ? 'Atemfrequenz' : 'Hauttemperatur'}: −${fmtN(p.points)} Punkte (${signed(p.delta, 1)}).`);
     if (d.alarm) L(`- WARNSIGNALE aktiv (Infekt-Modell und Last): ${Object.entries(d.flags).filter(([, v]) => v).map(([k]) => k).join(', ')}.`);
-    L(`Ziel-Strain heute ${fmtN(d.target.low, 1)}–${fmtN(d.target.high, 1)}${d.target.notes.length ? ` (Anpassung: ${d.target.notes.join(', ')})` : ''}.`);
+    L(`Ziel-Strain heute ${fmtN(d.target.low, 1)}–${fmtN(d.target.high, 1)}${isNum(d.target.trimp) ? ` (Training ≈ ${d.target.trimp} TRIMP über dem Alltag)` : ''}${d.target.notes.length ? ` – Anpassung: ${d.target.notes.join(', ')}` : ''}. Grund: ${d.target.why}`);
   } else {
     L('Recovery: noch keine Schlafdaten für heute.');
   }
@@ -2457,8 +2765,12 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
   L(`Körper-Check: ${v.items.map((x) => `${x.label} ${x.digits ? fmtN(x.value, 1) : fmtN(x.value)} ${x.unit} (${x.status})`).join(', ')}.`);
   const bl = bodyLine(bodyValues(model, i, { journal }));
   if (bl) L(`Körperwerte: ${bl}`);
-  if (d.load) L(`Trainingslast: akut/chronisch ${d.load.ratio.toFixed(2)} (optimal 0,8–1,3).`);
-  if (d.hrv7) L(`HRV-Trend: 7-Tage-Schnitt ${fmtN(d.hrv7)} ms${d.hrvNormal ? `, Normalbereich ${fmtN(d.hrvNormal[0])}–${fmtN(d.hrvNormal[1])} ms (${d.hrvTrend})` : ''}.`);
+  L(loadLine(d));
+  const hs = d.hrvStatus;
+  if (hs?.state) {
+    const cv = isNum(hs.cv) ? `; Schwankung CV7 ${fmtN(hs.cv, 1)} %${hs.cvBand ? ` (normal ${fmtN(hs.cvBand[0], 1)}–${fmtN(hs.cvBand[1], 1)} %${hs.cvHigh ? ', deutlich erhöht' : ''})` : ''}` : '';
+    L(`HRV-Status (SWC-Regel): Niveau ${fmtN(hs.level)} ms (Kalman-gefiltert), Normalbereich ${fmtN(hs.swc[0])}–${fmtN(hs.swc[1])} ms → ${{ low: 'unter normal', high: 'über normal', normal: 'normal' }[hs.state]}${cv}; 7-Tage-Schnitt ${fmtN(d.hrv7)} ms.`);
+  } else if (d.hrv7) L(`HRV: 7-Tage-Schnitt ${fmtN(d.hrv7)} ms (Normalbereich ab 3 Wochen Daten).`);
   const ins = buildInsights(model, i, journal);
   if (ins.length) L(`Hinweise der App: ${ins.map((x) => `${x.title} (${x.text})`).join(' | ')}`);
   L();
@@ -2527,6 +2839,10 @@ export function dayDetails(model, date, journal = {}) {
     warnings: d.alarm ? d.flags : null,
     strain: d.strain != null ? Math.round(d.strain * 10) / 10 : null,
     target: d.target,
+    trainingLoad: d.load ? { ratio: Math.round(d.load.ratio * 100) / 100, tier: loadTier(d.load.ratio).label, acute: Math.round(d.load.acute), chronic: Math.round(d.load.chronic) } : null,
+    fitness: d.pmc ? { fitness: Math.round(d.pmc.ctl), fatigue: Math.round(d.pmc.atl), form: Math.round(d.pmc.tsb) } : null,
+    trainingTrimp: Math.round(d.trainTrimp ?? 0),
+    hrvStatus: d.hrvStatus?.state ? { level: Math.round(d.hrvStatus.level), normal: d.hrvStatus.swc.map(Math.round), state: d.hrvStatus.state, cv7: isNum(d.hrvStatus.cv) ? Math.round(d.hrvStatus.cv * 10) / 10 : null, cvHigh: !!d.hrvStatus.cvHigh } : null,
     coach: coach.state === 'nodata' ? coach.text : { headline: coach.headline, plan: coach.plan, remaining: coach.remaining?.text },
     sleep: d.sleep
       ? {
@@ -2572,6 +2888,8 @@ export function daysTable(model, from, to, journal = {}) {
       sleepPerf: d.perf != null ? Math.round(d.perf) : null,
       sleepScore: d.sleepScore?.value ?? null,
       strain: d.strain != null ? Math.round(d.strain * 10) / 10 : null,
+      trainingTrimp: Math.round(d.trainTrimp ?? 0),
+      loadRatio: d.load ? Math.round(d.load.ratio * 100) / 100 : null,
       steps: d.stats?.steps ?? null,
       ...(d.pad ? { walkingPad: { steps: d.pad.total, addedToWatch: d.pad.added, minutes: d.pad.minutes } } : {}),
       stress: d.stats?.stress ?? null,

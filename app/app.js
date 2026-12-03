@@ -246,7 +246,7 @@ const INFO = {
   training: ['Training heute', 'Puls lernt aus deinen Garmin-Aktivitäten der letzten 6 Wochen, was du trainierst (z. B. Gym im Push/Pull-Wechsel und Rad), wie lange du fährst und mit welchem Puls. Daraus und aus Recovery, HRV-Trend, Schlaf, Trainingslast und Infekt-Zeichen wird die Empfehlung: Rad mit Dauer und Puls, Gym mit Volumen und Wiederholungen in Reserve. Benenne deine Gym-Einheiten in Garmin „Push“ und „Pull“ – oder tippe es einmal hier an.'],
   illness: ['Infekt-Frühwarnung', 'Ein lernendes Modell: Jede Nacht vergleicht Puls Ruhepuls, HRV, Atemfrequenz, Hauttemperatur und Sauerstoff mit deinem eigenen Normalwert und rechnet aus, wie wahrscheinlich in den nächsten 3 Tagen ein Infekt beginnt. Startwerte kommen aus Studien (Ruhepuls und Atmung steigen oft 1–3 Tage vor den Symptomen); mit jedem Infekt, den du erlebst, lernt Puls dein persönliches Muster. Alkohol, Reisen und harte Trainingstage rechnet es heraus. Ab „erhöht“ zeigt Puls nie volle Recovery an. Eine Schätzung, keine Diagnose.'],
   recovery: ['Recovery', 'Wie erholt dein Körper heute ist (0–100 %). Grün = bereit für harte Belastung, Gelb = moderat, Rot = Erholung. Berechnet aus deiner HRV (über mehrere Nächte gefiltert), deinem Ruhepuls und deinem Schlaf gegen deinen Bedarf – verglichen mit deinen letzten 30 gesunden Nächten. Das ± zeigt, wie genau der Wert heute ist. Kleine Änderungen, die im normalen Schwanken liegen, heißen „unverändert“.'],
-  strain: ['Strain', 'Wie stark du Herz und Kreislauf heute belastest (0–21). Der äußere Bogen ist dein Tagesziel – passend zu deiner Recovery. Ab 14 ist ein harter Tag, ab 18 sehr hart.'],
+  strain: ['Strain', 'Wie stark du Herz und Kreislauf heute belastest (0–21) – der ganze Tag zählt. Der äußere Bogen ist dein Tagesziel: dein gewohntes Training, angepasst an deine Recovery, plus dein normaler Alltag. Steigt deine Trainingslast schon schnell, deckelt Puls das Ziel. Ab 14 ist ein harter Tag, ab 18 sehr hart.'],
   sleep: ['Schlaf', 'Wie viel deines Schlafbedarfs du geschafft hast. Deine Basis lernt Puls aus Nächten, in denen du ausschlafen konntest. Der Bedarf steigt nach harten Tagen und wenn dir Schlaf fehlt, ein Nickerchen senkt ihn. Der Schlafplaner sagt dir, wann du ins Bett solltest.'],
   sleepscore: ['Schlaf-Score', 'Wie gut deine Nacht war (0–100) – Puls rechnet ihn selbst aus Messwerten, es ist nicht Garmins Bewertung. Punkte gibt es für die Dauer gegen deinen Bedarf (35), Effizienz (15), wenige Unterbrechungen (15), Tief- und REM-Schlaf gegen deinen eigenen Schnitt der letzten 30 Tage (je 10), regelmäßige Schlafzeiten (10) und Timing passend zu deinem Chronotyp (5). Fehlt ein Teil, zählen die anderen mehr. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.'],
   chrono: ['Rhythmus & Chronotyp', 'Der Sleep Regularity Index (SRI) misst Minute für Minute, ob du zur gleichen Uhrzeit wie am Vortag schläfst oder wach bist (100 = jeden Tag gleich). In großen Studien (UK Biobank) sagt er das Sterberisiko stärker voraus als die Schlafdauer – Ziel ab 80. Dein Chronotyp ist deine Schlafmitte an freien Tagen (Wochenende), korrigiert um Nachholschlaf (nach Roenneberg). Sozialer Jetlag ist der Abstand zwischen deiner Schlafmitte an freien und an Arbeitstagen – ab 1 Std. lohnt es sich, ihn zu verkleinern.'],
@@ -254,7 +254,9 @@ const INFO = {
   body: ['Körperwerte', 'Je Wert die letzten 7 Nächte als Punkte, das helle Band ist dein persönlicher Normalbereich. Liegt ein Wert daneben, schaut Puls auf den Vortag: Alkohol, Sauna, spätes Essen, Reisen oder ein harter Trainingstag erklären viele Ausreißer. Mehrere auffällige Werte zugleich ohne solchen Grund deuten eher auf einen Infekt hin. Der Gesundheits-Check darunter vergleicht 7 Tage mit deinen 2 Monaten davor.'],
   stress: ['Stress', 'Die Uhr misst über den Tag deine HRV und leitet daraus einen Stresswert ab (0–100) – das ist ein Messwert. Garmins eigene Bewertungen wie Body Battery nutzt Puls bewusst nicht; Erholung und Belastung rechnet Puls selbst aus.'],
   age: ['Puls-Alter', 'Eine Schätzung, wie alt dein Körper wirkt – aus Ruhepuls, Schlafdauer, Schlafrhythmus (SRI), Zeit in den Pulszonen, Krafttraining und Schritten der letzten 30 Tage. Jeder Faktor zählt nur ein paar Jahre. Kein medizinischer Wert.'],
-  load: ['Trainingslast', 'Deine Belastung der letzten 7 Tage im Vergleich zu den letzten 28. Zwischen 0,8 und 1,3 machst du Fortschritte, darüber steigt das Verletzungsrisiko.'],
+  load: ['Trainingslast', 'Wie viel du zuletzt trainiert hast im Vergleich zu deinem gewohnten Training. Es zählt nur Training (Garmin-Aktivitäten und Walking-Pad), nicht der Alltag – sonst würde jede Trainingsspitze verwässert. Unter 0,8 erholst du dich, 0,8–1,0 hältst du deine Fitness, 1,0–1,3 baust du auf, darüber steigerst du schnell. Die gestrichelten Linien zeigen die nächsten 4 Tage: mit deinem Plan von heute oder mit Pause. Monotonie: wie gleichförmig deine Woche war (ab 2 sehr gleichförmig); Wochenbelastung = Wochenlast × Monotonie, deine Schwelle ist dein eigener 90-%-Wert. Ein grober Hinweis, keine Vorhersage von Verletzungen.'],
+  form: ['Fitness & Form', 'Fitness ist der Schnitt deiner Trainingslast der letzten rund 6 Wochen, Ermüdung der der letzten 7 Tage (Banister-Modell). Form = Fitness − Ermüdung: positiv heißt frisch, negativ heißt, du steckst mitten im Training. Für einen wichtigen Tag lohnt es sich, ein paar Tage vorher weniger zu machen, damit die Form steigt.'],
+  hrvstatus: ['HRV-Status', 'Dein HRV-Niveau (über mehrere Nächte gefiltert) gegen deinen Normalbereich aus den letzten 60 Tagen: Schnitt ± eine halbe Streuung – die kleinste Änderung, die etwas bedeutet. Darunter: höchstens moderat trainieren. Darüber ist meist gut – steigt aber gleichzeitig deine Last schnell, kann es auch Ermüdung sein, dann locker. Die Schwankung (CV) zeigt, wie unruhig deine HRV über 7 Nächte war; ist sie deutlich höher als sonst, besser kein Maximaltraining (nach Javaloyes 2019 und Plews 2012).'],
   pad: ['Walking-Pad', 'Schritte von deinem Walking-Pad – von Hand eingetragen (Kilometer aus PitPat, umgerechnet mit deiner Schrittlänge) oder über Apple Health und den Kurzbefehl. Wenn du am Schreibtisch läufst, zählt die Uhr kaum mit, weil der Arm still bleibt. Puls zieht ab, was die Uhr in der Zeit schon gezählt hat, und addiert nur den Rest. So zählt nichts doppelt.'],
   food: ['Tages-Check Ernährung', 'Puls vergleicht, was du gegessen hast, mit deinen Tageszielen (aus deinem Garmin-Verbrauch, Training und Ziel) und prüft Eiweiß und seine Verteilung, Ballaststoffe (≥ 30 g), Obst & Gemüse (≥ 400 g), Zucker (WHO: unter 10 % der Kalorien), gesättigte Fette (unter 10 %), Salz (max. 6 g), Alkohol, Hochverarbeitetes und das Timing (letzte Mahlzeit 3 Std. vor dem Schlafen, Koffein-Grenze). Der Score kommt abends, wenn der Tag komplett ist. Die Werte schätzt Claude aus deinen Fotos – gut für Tendenzen, nicht aufs Gramm.'],
   report: ['Dein Bericht – passend zur Uhrzeit', 'Der KI-Coach (Claude) schaut sich alle deine Werte an – wie ein Arzt, Trainer und Ernährungscoach zusammen – und schreibt je nach Tageszeit: morgens (4–11 Uhr) Nacht, Erholung und Plan für heute; mittags (11–15 Uhr) Bilanz des Vormittags und was noch ansteht; nachmittags (15–18 Uhr) Training und Essen bis zum Abend; abends (ab 18 Uhr) Tagesbilanz mit deinem Training, Schlafenszeit und Ausblick auf morgen. Ein neuer Bericht entsteht nur, wenn du die App in einer neuen Tageszeit öffnest (oder ein Training dazukommt) – höchstens etwa 4 am Tag, je ca. 5–15 Cent über deinen Claude-Schlüssel (mit Sonnet etwa die Hälfte). Keine ärztliche Diagnose.'],
@@ -3559,19 +3561,21 @@ function recTrendCard(m, i) {
     .join('');
   let body = '';
   if (k === 'hrv') {
-    const hrvNote = d.hrv7 && d.hrvNormal
-      ? `7-Tage-Schnitt ${Math.round(d.hrv7)} ms – ${d.hrvTrend === 'low' ? '<span class="down">unter</span>' : d.hrvTrend === 'high' ? '<span class="up">über</span>' : 'in'} deinem Normalbereich (${Math.round(d.hrvNormal[0])}–${Math.round(d.hrvNormal[1])}). Trend: ${trendWord(E.trend(span.map((x) => x.hrv))) || '–'}. Höher ist besser.`
+    // Linie = gefiltertes HRV-Niveau – dasselbe, das der HRV-Status gegen den Normalbereich prüft
+    const hs = d.hrvStatus;
+    const hrvNote = hs?.state && d.hrvNormal
+      ? `HRV-Niveau ${Math.round(hs.level)} ms – ${hs.state === 'low' ? '<span class="down">unter</span>' : hs.state === 'high' ? '<span class="up">über</span>' : 'in'} deinem Normalbereich (${Math.round(d.hrvNormal[0])}–${Math.round(d.hrvNormal[1])}). Trend: ${trendWord(E.trend(span.map((x) => x.hrv))) || '–'}. Höher ist besser.`
       : 'Höher ist besser. Der Normalbereich erscheint nach 3 Wochen Daten.';
     body = `${lazyChart(() => lines({
       series: [
         { values: span.map((x) => x.hrv), color: 'var(--c-hr)', width: 1.2, opacity: 0.5, dots: state.range <= 30 },
-        { values: span.map((x) => x.hrv7), color: 'var(--c-hr)', width: 2.5 },
+        { values: span.map((x) => x.hrvStatus?.level ?? null), color: 'var(--c-hr)', width: 2.5 },
       ],
       band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) },
       labels,
       every,
       unit: 'ms',
-    }))}<div class="legend"><span>● Nacht</span><span>— 7-Tage-Schnitt</span><span><i style="background:var(--band)"></i>dein Normalbereich</span></div>${note(hrvNote)}`;
+    }))}<div class="legend"><span>● Nacht</span><span>— Niveau (gefiltert)</span><span><i style="background:var(--band)"></i>dein Normalbereich</span></div>${note(hrvNote)}`;
   } else if (k === 'rhr') {
     const rhrs = span.map((x) => x.rhr).filter(isNum);
     body = `${lazyChart(() => lines({ series: [{ values: span.map((x) => x.rhr), color: 'var(--c-hr)', width: 1.2, opacity: 0.55, dots: state.range <= 30 }, { values: span.map((x) => x.rhr3), color: 'var(--c-hr)', width: 2.5 }], labels, every, unit: 'bpm' }))}
@@ -4018,6 +4022,73 @@ function stagesCard(d) {
 
 // ------------------------------------------------------------------ Belastung
 
+const de2 = (v) => (isNum(v) ? v.toFixed(2).replace('.', ',') : '–');
+const LOAD_WEEKS = 8;
+
+/**
+ * Trainingslast: Verhältnis akut zu chronisch (nur Training) der letzten 8 Wochen mit dem Band 0,8–1,3 und – heute –
+ * gestrichelt die nächsten 4 Tage: „Plan heute“ (heute dein Ziel, danach wie gewohnt) und „Pause“.
+ */
+function loadCard(m, i, isToday) {
+  const d = m.days[i];
+  if (!d.load) {
+    return d.pmc ? card('Trainingslast', '<p class="muted small">Puls vergleicht dein Training mit deinem gewohnten Niveau, sobald es 4 Wochen Daten mit Training gibt.</p>', '', 'load') : '';
+  }
+  const r = d.load.ratio;
+  const t = E.loadTier(r);
+  const color = r > E.LOAD.spike ? 'var(--red)' : t.key === 'over' ? 'var(--yellow)' : t.key === 'rest' ? 'var(--strain)' : 'var(--green)';
+  const span = m.days.slice(Math.max(0, i - LOAD_WEEKS * 7 + 1), i + 1);
+  const ahead = isToday ? 4 : 0;
+  let pause = null;
+  let plan = null;
+  if (ahead) {
+    const now = d.trainTrimp ?? 0;
+    const lead = [...Array(span.length - 1).fill(null), r];
+    const rest = E.loadForecast(m, i, [now, 0, 0, 0]);
+    if (rest?.every(isNum)) pause = [...lead, ...rest];
+    if (isNum(d.target?.trimp) && !d.alarm) {
+      const C = d.load.chronicNow;
+      const go = E.loadForecast(m, i, [Math.max(now, d.target.trimp), C, C, C]);
+      if (go?.every(isNum)) plan = [...lead, ...go];
+    }
+  }
+  const values = [...span.map((x) => x.load?.ratio ?? null), ...Array(ahead).fill(null)];
+  const labels = [...span.map((x) => shortDate(x.date)), ...Array.from({ length: ahead }, (_, k) => shortDate(E.addDays(d.date, k + 1)))];
+  const series = [{ values, color: 'var(--c-strain)', width: 2.5 }];
+  if (plan) series.push({ values: plan, color: 'var(--c-strain)', width: 2, dash: true });
+  if (pause) series.push({ values: pause, color: 'var(--muted)', width: 2, dash: true });
+  const band = { lo: values.map(() => E.LOAD.tiers[0]), hi: values.map(() => E.LOAD.tiers[2]) };
+  const legend = `<div class="legend"><span><i style="background:var(--band)"></i>0,8–1,3</span><span>— Verlauf</span>${plan ? '<span style="color:var(--c-strain)">- - Plan heute</span>' : ''}${pause ? '<span>- - Pause</span>' : ''}</div>`;
+  const ahead4 = [plan && `mit deinem Plan heute etwa ${de2(plan[plan.length - 1])}`, pause && `mit Pause ${de2(pause[pause.length - 1])}`].filter(Boolean);
+  const mono = d.mono && isNum(d.mono.value)
+    ? `<p class="small" style="margin-top:6px">Monotonie <b>${de1(d.mono.value)}</b> ${d.mono.value >= 2 ? '– sehr gleichförmig' : '– abwechslungsreich'} · Wochenbelastung <b>${int(d.mono.foster)}</b>${isNum(d.mono.p90) ? ` ${d.mono.high ? '<span class="down">über</span>' : 'unter'} deiner Schwelle ${int(d.mono.p90)}` : ''}</p>`
+    : '';
+  return card('Trainingslast', `<div class="row between"><div class="bignum">${de2(r)}</div><div style="color:${color};font-weight:750">${t.label}</div></div>
+    ${lazyChart(() => lines({ series, band, labels, every: 14, height: 150, fmt: (v) => v.toFixed(2).replace(/0$/, '').replace('.', ',') }), 150)}${legend}
+    ${note(`${t.text} Verglichen werden deine letzten Tage mit deinem gewohnten Training – nur Training, ohne Alltag.${ahead4.length ? ` In 4 Tagen ${ahead4.join(', ')}.` : ''} Ein grober Hinweis, keine Vorhersage von Verletzungen.`)}${mono}`, '', 'load');
+}
+
+/** Fitness (42 Tage), Ermüdung (7 Tage) und Form = Fitness − Ermüdung, aus deiner Trainingslast. */
+function formCard(m, i) {
+  const d = m.days[i];
+  if (!d.pmc?.ready) return '';
+  const { ctl, atl, tsb } = d.pmc;
+  const rel = ctl > 0 ? tsb / ctl : 0;
+  const [word, text] = rel > 0.1
+    ? ['frisch', 'Du bist ausgeruht – gut für einen harten Tag.']
+    : rel < -0.3
+      ? ['sehr müde', 'Die Ermüdung liegt weit über deiner Fitness – ein paar lockere Tage helfen.']
+      : rel < -0.1
+        ? ['im Training', 'Du trainierst gerade mehr, als du erholst – normal beim Aufbau, plane aber Ruhetage ein.']
+        : ['ausgeglichen', 'Fitness und Ermüdung halten sich die Waage.'];
+  const span = m.days.slice(Math.max(0, i - LOAD_WEEKS * 7 + 1), i + 1);
+  const cell = (label, v, sub) => `<div class="mcell"><span>${label}</span><b>${v}</b><em class="muted">${sub}</em></div>`;
+  return card('Fitness & Form', `<div class="mgrid">${cell('Fitness', int(ctl), '6 Wochen')}${cell('Ermüdung', int(atl), '7 Tage')}${cell('Form', sign(tsb), word)}</div>
+    ${lazyChart(() => lines({ series: [{ values: span.map((x) => x.pmc?.ctl ?? null), color: 'var(--c-strain)', width: 2.5 }, { values: span.map((x) => x.pmc?.atl ?? null), color: 'var(--c-hr)', width: 1.6 }], labels: span.map((x) => shortDate(x.date)), every: 14 }), 140)}
+    <div class="legend"><span style="color:var(--c-strain)">— Fitness</span><span style="color:var(--c-hr)">— Ermüdung</span></div>
+    ${note(`${text} Fitness ist dein Trainings-Schnitt der letzten 6 Wochen, Ermüdung der letzten 7 Tage (TRIMP am Tag). Form = Fitness − Ermüdung.`)}`, '', 'form');
+}
+
 function viewStrain(anim) {
   const m = state.model;
   const i = state.sel;
@@ -4046,7 +4117,8 @@ function viewStrain(anim) {
     safe(() => card(
       'Strain-Coach',
       `${d.target ? `<div class="row between"><span class="muted small">${isToday ? 'Dein Ziel heute' : 'Dein Ziel an diesem Tag'}</span><span class="target-pill">${de1(d.target.low)}–${de1(d.target.high)}</span></div>${strainGauge(d.strain, d.target)}` : '<p class="muted small">Ohne Recovery kein Ziel.</p>'}
-      ${d.target && d.strain != null && isToday ? `<p class="small" style="margin-bottom:4px">Bisher <b>${de1(d.strain)}</b> von deinem Ziel <b>${de1(d.target.low)}–${de1(d.target.high)}</b> (passend zu Recovery ${d.recovery ?? '–'} %).</p>` : ''}
+      ${d.target && d.strain != null && isToday ? `<p class="small" style="margin-bottom:4px">Bisher <b>${de1(d.strain)}</b> von deinem Ziel <b>${de1(d.target.low)}–${de1(d.target.high)}</b>.</p>` : ''}
+      ${d.target?.why ? `<p class="small muted" style="margin-bottom:4px">${esc(d.target.why)}</p>` : ''}
       ${coach.remaining ? `<p class="small"><b>${esc(coach.remaining.text)}</b></p>` : ''}
       ${coach.plan ? `<p class="small muted" style="margin-top:6px">${esc(coach.plan)}</p>` : ''}
       ${askLink(isToday ? 'Wie viel sollte ich heute noch trainieren?' : `Wie war meine Belastung am ${shortDate(d.date)}?`)}`,
@@ -4077,15 +4149,8 @@ function viewStrain(anim) {
     parts.push(safe(() => card('Zeit in Pulszonen', `${zones.map((z, k) => `<div class="zonebar"><span>Z${z.zone}</span><div class="bar"><i style="width:${(100 * d.zoneMin[k]) / max}%;background:${colors[k]}"></i></div><span class="m">${d.zoneMin[k]} Min.</span></div>`).join('')}
       <p class="muted small" style="margin-top:8px">${zones.map((z) => `Z${z.zone} ${z.lo}–${z.hi}`).join(' · ')} bpm</p>`)));
   }
-  if (d.load) {
-    const r = d.load.ratio;
-    const [label, color] = r > 1.5 ? ['Belastungsspitze', 'var(--red)'] : r > 1.3 ? ['Steigt schnell', 'var(--yellow)'] : r >= 0.8 ? ['Optimal', 'var(--green)'] : ['Erholungsphase', 'var(--strain)'];
-    const pos = Math.max(0, Math.min(100, ((r - 0.4) / 1.4) * 100));
-    parts.push(safe(() => card('Trainingslast', `<div class="row between"><div class="bignum">${r.toFixed(2).replace('.', ',')}</div><div style="color:${color};font-weight:750">${label}</div></div>
-      <div class="acwr"><i></i><i></i><i></i><i></i><b style="left:${pos}%"></b></div>
-      <div class="acwr-l"><span>0,4</span><span>0,8</span><span>1,3</span><span>1,5</span><span>1,8</span></div>
-      ${note(`Deine letzten 7 Tage im Vergleich zu den 4 Wochen davor. ${r > 1.5 ? 'Du hast deutlich mehr gemacht als gewohnt – jetzt nicht weiter steigern.' : r > 1.3 ? 'Du steigerst gerade schnell – gut beobachten.' : r >= 0.8 ? 'Genau richtig: Du baust Fitness auf, ohne dich zu überlasten.' : 'Weniger als sonst – gut zur Erholung, auf Dauer verlierst du aber Fitness.'}`)}`, '', 'load')));
-  }
+  parts.push(safe(() => loadCard(m, i, isToday)));
+  parts.push(safe(() => formCard(m, i)));
   const { span, labels, every } = trendSpan();
   const avg7 = span.map((x) => {
     const w = m.days.slice(Math.max(0, x.i - 6), x.i + 1).map((y) => y.strain).filter(isNum);
@@ -4139,6 +4204,31 @@ function habitsCard(m) {
   return card('Gewohnheiten · 30 Tage', `${rows || '<p class="muted small">Noch nichts angekreuzt.</p>'}<p class="note">An ${t.answered} von 30 Tagen beantwortet.</p>`);
 }
 
+/** HRV-Status: gefiltertes HRV-Niveau gegen deinen Normalbereich (SWC, 60 Tage), dazu die Schwankung CV7. */
+function hrvStatusCard(m, span) {
+  const d = m.days[m.days.length - 1];
+  const hs = d.hrvStatus;
+  const lvl = span.map((x) => x.hrvStatus?.level ?? null);
+  if (!lvl.some(isNum)) return '';
+  const st = hs?.state;
+  const busy = d.load?.ratio > E.LOAD.tiers[2];
+  const [label, color, text] = st === 'low'
+    ? ['Unter normal', 'var(--red)', 'Dein HRV-Niveau liegt unter deinem Normalbereich – heute höchstens moderat trainieren.']
+    : st === 'high'
+      ? busy
+        ? ['Über normal', 'var(--yellow)', 'Über normal, aber deine Last steigt schnell – das kann Ermüdung sein. Heute locker.']
+        : ['Über normal', 'var(--green)', 'Über normal – du verkraftest dein Training gut.']
+      : st === 'normal'
+        ? ['Normal', 'var(--text)', 'Im Normalbereich – trainiere nach Plan.']
+        : [null, null, 'Der Normalbereich erscheint nach 3 Wochen Daten.'];
+  const cv = isNum(hs?.cv)
+    ? ` Schwankung über 7 Nächte (CV) ${de1(hs.cv)} %${hs.cvBand ? `, normal ${de1(hs.cvBand[0])}–${de1(hs.cvBand[1])} %` : ''}${hs.cvHigh ? ' – deutlich erhöht, heute kein Maximaltraining' : ''}.`
+    : '';
+  const head = label ? `<div class="row between"><div class="bignum">${int(hs.level)} <small class="muted">ms</small></div><div style="color:${color};font-weight:750">${label}</div></div>` : '';
+  return card('HRV-Status · 3 Monate', `${head}${lazyChart(() => lines({ series: [{ values: lvl, color: 'var(--c-hr)', width: 2.5 }], band: { lo: span.map((x) => x.hrvStatus?.swc?.[0] ?? null), hi: span.map((x) => x.hrvStatus?.swc?.[1] ?? null) }, labels: span.map((x) => shortDate(x.date)), every: 21, unit: 'ms' }))}
+    <div class="legend"><span>— HRV-Niveau (gefiltert)</span><span><i style="background:var(--band)"></i>dein Normalbereich</span></div>${note(`${text}${cv}`)}`, '', 'hrvstatus');
+}
+
 function viewTrends() {
   const m = state.model;
   const last = m.days.length - 1;
@@ -4173,7 +4263,7 @@ function viewTrends() {
   parts.push(safe(() => habitsCard(m)));
   parts.push(safe(() => journalListCard(m)));
   const span = m.days.slice(Math.max(0, last - 89));
-  parts.push(safe(() => card('HRV · 3 Monate', `${lazyChart(() => lines({ series: [{ values: span.map((x) => x.hrv7), color: 'var(--c-hr)', width: 2.5 }], band: { lo: span.map((x) => x.hrvNormal?.[0] ?? null), hi: span.map((x) => x.hrvNormal?.[1] ?? null) }, labels: span.map((x) => shortDate(x.date)), every: 21, unit: 'ms' }))}`)));
+  parts.push(safe(() => hrvStatusCard(m, span)));
   const weeks = [];
   for (let k = last; k >= 0 && weeks.length < 13; k -= 7) weeks.unshift(m.days.slice(Math.max(0, k - 6), k + 1));
   const wavg = (f) => weeks.map((wk) => {
@@ -5485,9 +5575,10 @@ function viewSettings() {
   <section class="card"><h2>So rechnet Puls</h2>
     <details><summary>Recovery</summary><p>${recoveryMethod()}</p></details>
     <details><summary>Strain</summary><p>Herz-Kreislauf-Belastung aus deinem Tagespuls (Banister-TRIMP), logarithmisch von 0 bis 21. Ruhetag 4–8, Training 10–14, sehr hart ab 17.</p></details>
-    <details><summary>Training heute</summary><p>Puls schaut sich deine Garmin-Aktivitäten der letzten 6 Wochen an: was du trainierst (Gym, Rad …), wie oft, wie lange deine Fahrten sind und mit welchem Puls. Gym oder Rad hängt davon ab, was länger her ist als üblich und ob die Muskeln vom Vortag noch Ruhe brauchen (rund 48 Std.); bei Push/Pull kommt der jeweils andere Split. Die Dosis: Recovery unter 34 % locker, unter 50 % moderat, ab 80 % hart – eine Stufe weniger bei kurzer Nacht, HRV-Wochenschnitt unter normal oder stark gestiegener Last. Rad: Dauer aus deiner typischen Fahrt, passend zum Ziel-Strain, Puls aus deinen eigenen lockeren, normalen und zügigen Fahrten. Gym: −40 %, −20 %, volles Volumen oder +1 Satz, mit Wiederholungen in Reserve (HRV-gesteuertes Training, Autoregulation über RIR).</p></details>
+    <details><summary>Training heute</summary><p>Puls schaut sich deine Garmin-Aktivitäten der letzten 6 Wochen an: was du trainierst (Gym, Rad …), wie oft, wie lange deine Fahrten sind und mit welchem Puls. Gym oder Rad hängt davon ab, was länger her ist als üblich und ob die Muskeln vom Vortag noch Ruhe brauchen (rund 48 Std.); bei Push/Pull kommt der jeweils andere Split. Die Dosis: Recovery unter 34 % locker, unter 50 % moderat, ab 80 % hart – eine Stufe weniger bei kurzer Nacht oder deutlich gestiegener Last (über 1,5), nicht hart bei Last über 1,3. HRV-Status nach der SWC-Regel (Javaloyes 2019): HRV-Niveau unter deinem Normalbereich höchstens moderat; darüber bei Last über 1,3 locker (kann Ermüdung sein); stark schwankende HRV (CV deutlich über deinem Normalband) kein Maximaltraining. Rad: Dauer aus deiner typischen Fahrt, passend zum Ziel-Strain, Puls aus deinen eigenen lockeren, normalen und zügigen Fahrten. Gym: −40 %, −20 %, volles Volumen oder +1 Satz, mit Wiederholungen in Reserve (HRV-gesteuertes Training, Autoregulation über RIR).</p></details>
     <details><summary>Infekt-Frühwarnung</summary><p>Ein lernendes Modell (Bayes). <b>Basis:</b> Für Ruhepuls, HRV, Atemfrequenz, Hauttemperatur und Sauerstoff rechnet Puls deinen Normalwert aus den Tagen −60 bis −3 – Median und MAD (robust gegen Ausreißer), ohne Krankheitstage, ab 10 Nächten. Jede Nacht zählt die Abweichung davon, zwei Nächte geglättet. <b>Störfaktoren:</b> Alkohol, unterwegs schlafen und harte Trainingstage verschieben die Werte auch ohne Infekt – wie stark bei dir, misst Puls an deinen Tagen und zieht es ab. <b>Gelernte Verschiebungen:</b> Startwerte aus Studien (wie weit ein Signal vor einem Infekt abweicht) zählen wie 2 Infekte; jeder echte Infekt rückt sie zu deinem Muster. Daraus, aus der Grundrate (Studien: 2,5 Infekte im Jahr, plus deine eigene Häufigkeit) und Risikofaktoren (wenig Schlaf, Lastspitze) entsteht die Wahrscheinlichkeit, dass in den nächsten 3 Tagen ein Infekt beginnt. „Angeschlagen“ oder „krank“ im Morgen-Check zählt stark (Chance × 6). <b>Persönliche Schwelle:</b> Standard 15 %; ab 2 Infekten stellt der Rückblick sie so ein, dass möglichst viele Infekte vorher erkannt werden und Fehlalarme selten sind. Ab der halben Schwelle „beobachten“, ab der Schwelle „erhöht“ (Recovery höchstens 55 %, nur lockeres Training), ab dem 2,5-Fachen (mind. 40 %) „hoch“ (Recovery höchstens 33 %, Pause).</p></details>
-    <details><summary>Ziel-Strain</summary><p>Mitte = 5,5 + 0,125 × Recovery, Bereich ±1,5. Gesenkt, wenn deine Last stark steigt oder Warnsignale da sind.</p></details>
+    <details><summary>Trainingslast</summary><p>${loadMethod()}</p></details>
+    <details><summary>Ziel-Strain</summary><p>Training heute = dein gewohntes Training (chronische Last) × (1 + 0,5 × (Recovery − 50) ÷ 50): bei 50 % so viel wie gewohnt, bei 100 % das 1,5-Fache, bei 0 % die Hälfte. Höchstens so viel, dass deine Trainingslast danach 1,3 nicht übersteigt – an roten Tagen 1,0. Dazu kommt dein normaler Alltag (Median der letzten 4 Wochen), denn der Strain-Ring zählt den ganzen Tag; der Ring selbst bleibt, wie er ist. Bereich ±1,5 (gedeckelt: die Grenze ist das obere Ende). In den ersten 4 Wochen: Mitte = 5,5 + 0,125 × Recovery. Warnsignale deckeln das Ziel (Alarm 7, Infekt-Zeichen 9). Den Grund nennt die Strain-Karte.</p></details>
     <details><summary>Schlafbedarf</summary><p><b>Basis:</b> Puls lernt sie selbst (Garmins Schlafbedarf zählt nicht) – aus deinen freien Nächten der letzten 90 Tage: mindestens 1 Std. später aufgewacht als an Werktagen üblich, vorher weniger als 1 Std. Schlafschuld, kein Alkohol am Vorabend, nicht krank. Basis = (Anzahl × Median + 5 × 8 Std.) ÷ (Anzahl + 5), zwischen 7 und 9 Std. – bei wenigen freien Nächten bleibt sie nah am Startwert 8 Std. <b>Bedarf:</b> Basis + 2 Min. je Strain-Punkt über 10 am Vortag + ein Drittel deiner Schlafschuld (max. 60 Min.) + 15 Min. nach roter Recovery − Nickerchen am Vortag (max. 60 Min.). Für heute Nacht rechnet Puls mit mindestens der Mitte deines Ziel-Strains. <b>Schlafschuld:</b> jede Nacht Basis − Schlaf − Nickerchen dazu, die alte Schuld verblasst um knapp ein Fünftel (× e<sup>−1/5</sup>); bis zu 1 Std. Vorrat zählt mit. <b>Schlafenszeit</b> = Weckzeit − Bedarf ÷ Schlafeffizienz − 10 Min.; „spätestens“ gilt für 85 % des Bedarfs.</p></details>
     <details><summary>Schlaf-Score</summary><p>Puls rechnet ihn selbst aus Messwerten – Garmins Schlaf-Bewertung zählt nicht. 0–100 Punkte aus 7 Beiträgern: <b>Dauer</b> gegen deinen Bedarf (35; je 10 % zu wenig kosten 25 % der Punkte), <b>Effizienz</b> (15; voll ab 95 % Schlaf zwischen Einschlafen und Aufwachen, null bei 75 %), <b>Unterbrechungen</b> (15; aus Wachphasen ab der zweiten und Wachminuten über 15), <b>Tief</b>- und <b>REM-Schlaf</b> (je 10; z-Wert gegen deinen eigenen Schnitt der letzten 30 Tage statt fester Grenzen – am Handgelenk wären feste Grenzen Dauerwarnungen; Startwerte von 16 % Tief und 21 % REM zählen wie 5 Nächte mit, damit die Basis anfangs nicht springt), <b>Regelmäßigkeit</b> (10; SRI der letzten 7 Tage, voll ab 80) und <b>Timing</b> (5; Schlafmitte bis 1 Std. neben deinem Chronotyp voll, ab 3 Std. null). Fehlt ein Teil – etwa eine Nacht ohne Schlafphasen –, zählen die anderen anteilig mehr. Die Punkte der Beiträger ergeben zusammen genau den Score; der größte Abzug steht als Satz dabei. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.</p></details>
     <details><summary>Regelmäßigkeit & Chronotyp</summary><p><b>Sleep Regularity Index (SRI, Phillips 2017):</b> Puls legt jede Nacht als Minutenraster von 12 bis 12 Uhr an (Schlaf von Einschlafen bis Aufwachen, an den letzten 14 Tagen ohne die Wachphasen der Nacht) und zählt, in wie vielen Minuten du im selben Zustand warst wie 24 Std. davor: SRI = −100 + 200 × Anteil gleicher Minuten. 100 = jeden Tag gleich, 0 = Zufall. Über 7 und 14 Tage, Ziel ab 80. Nickerchen fehlen, weil Garmin für sie keine Uhrzeit liefert. <b>Chronotyp</b> (nach Roenneberg): deine Schlafmitte an freien Tagen (Nächte auf Samstag und Sonntag, Median der letzten 6 Wochen), korrigiert um Nachholschlaf – in 5 Stufen von „ausgeprägter Frühtyp“ (vor 2:30) bis „ausgeprägter Spättyp“ (ab 5:30). <b>Sozialer Jetlag</b> = Abstand der Schlafmitte an freien und an Arbeitstagen; ab 1 Std. gibt Puls einen Hinweis.</p></details>
@@ -5508,6 +5599,20 @@ function viewSettings() {
   </section>`;
 }
 
+/** „So rechnet Puls“ – Trainingslast, direkt aus den Konstanten der Engine. */
+function loadMethod() {
+  const L = E.LOAD;
+  const n = (v) => String(Math.round(v * 1000) / 1000).replace('.', ',');
+  const n1 = (v) => v.toFixed(1).replace('.', ',');
+  const H = E.HRV_STATUS;
+  return `<b>Nur Training:</b> Die Last zählt Garmin-Aktivitäten und das Walking-Pad – nicht den Alltag. Im 24-Std.-Puls steckt fast die Hälfte Alltag; der würde jede Trainingsspitze verwässern. Der Strain-Ring zählt weiter den ganzen Tag. `
+    + `<b>TRIMP je Aktivität</b> (Banister) aus der Form deines Pulses statt nur aus dem Ø-Puls: aus deiner eigenen Pulskurve im Zeitfenster der Aktivität, sonst aus Garmins Minuten je Pulszone (Zonenmitte nach Karvonen), beides aufs Niveau deines Ø-Pulses geschoben (höchstens ±${n(L.shift)}) – so zählen harte Intervalle so viel, wie sie wirklich kosten. Walking-Pad: deine Pulskurve in der Lauf-Zeit, sonst Gehen mit ${Math.round(L.padHrr * 100)} % der Herzfrequenzreserve. `
+    + `<b>Verhältnis</b> akut zu chronisch als gleitende Schnitte (EWMA, Williams 2017): akut λ = ${n(L.acute)}, chronisch λ = 2 ÷ 29; entkoppelt – akut von gestern gegen chronisch von vor ${L.lag} Tagen, damit die letzte Woche nicht in beiden steckt. Ab ${L.minDays} Tagen Daten. Tage ohne Messung (Uhr nicht getragen) zählen nicht als Ruhetag – die Schnitte bleiben stehen; nach mehr als ${L.maxGap} Tagen ohne Messung lernt Puls neu.Unter ${n1(L.tiers[0])} Erholen, bis ${n1(L.tiers[1])} Erhalten, bis ${n1(L.tiers[2])} Aufbauen, darüber Überlastung, ab ${n1(L.spike)} eine Lastspitze. Das Verhältnis ist ein grober Hinweis, keine Vorhersage von Verletzungen (Impellizzeri 2020). Die Prognose rechnet 4 Tage weiter: „Plan heute“ = heute dein Ziel, danach wie gewohnt; „Pause“ = ab jetzt kein Training. `
+    + `<b>Fitness, Ermüdung, Form</b> (Banister): gleitende Schnitte mit ${L.ctl} bzw. ${L.atl} Tagen, Form = Fitness − Ermüdung; frisch ab +10 % der Fitness, „im Training“ ab −10 %, sehr müde ab −30 %. `
+    + `<b>Monotonie</b> (Foster 1998) = Ø ÷ Streuung der Trainingslast der letzten 7 Tage (Ruhetage zählen mit 0, Tage ohne Messung nicht); Wochenbelastung = Wochenlast × Monotonie. Deine Schwelle ist dein eigenes ${Math.round(L.pctl * 100)}. Perzentil der letzten ${L.pctlDays} Tage. `
+    + `<b>HRV-Status</b> (SWC-Regel, Javaloyes 2019): dein HRV-Niveau aus dem Kalman-Filter gegen deinen Normalbereich μ ± ${n(H.swc)} σ der Nächte der letzten ${H.days} Tage (ohne Infekt-Phasen, ab ${H.min} Nächten). Schwankung: CV = Streuung ÷ Mittel von ln RMSSD über 7 Nächte, mit eigenem Normalband; „deutlich erhöht“ ab μ + ${n(H.cvHigh)} σ.`;
+}
+
 /** „So rechnet Puls“ – Recovery, direkt aus den Konstanten der Engine. */
 function recoveryMethod() {
   const R = E.RECOVERY;
@@ -5518,7 +5623,7 @@ function recoveryMethod() {
     + `<b>Zusammensetzung:</b> Drei z-Werte (Abstand zum Normalwert in eigenen Streuungen): HRV-Niveau, Ruhepuls (niedriger ist besser) und Schlaf gegen deinen Bedarf ((Schlaf − Bedarf) ÷ deine Streuung davon, ${R.sleepSd[0]}–${R.sleepSd[1]} Min.). S = ${n(R.w.hrv.toFixed(2))} × z HRV + ${n(R.w.rhr.toFixed(2))} × z Ruhepuls + ${n(R.w.sleep.toFixed(2))} × z Schlaf – korrigiert um die Korrelation der z-Werte (letzte ${R.corrDays} Tage, zur Einheitsmatrix geschrumpft mit λ = ${n(R.lambda)}), damit zwei Werte, die dasselbe sagen, nicht doppelt zählen. Atemfrequenz und Hauttemperatur ziehen ab, wenn sie mehr als ${n(R.pen.resp.from)} Streuungen über normal liegen. Recovery = 100 × Φ(S + ${n(R.offset)}): Ein ganz normaler Tag ergibt ${Math.round(E.recNeutral())} %, im Schnitt landen echte Tage bei 55–60 %. Die Punkte in „Woraus sie sich ergibt“ zeigen den Abstand zu diesem normalen Tag, die Prozente den echten Anteil an deinen Schwankungen. `
     + `<b>Genauigkeit:</b> Das ± kommt aus Messfehler (HRV-Filter, ±${R.noise.sleep} Min. Schlaf am Handgelenk) und der Zahl deiner Nächte. Änderungen unter der kleinsten bedeutsamen Änderung (${pct(R.swc)} % deiner eigenen Streuung, mindestens ${R.swcMin} Punkte) heißen „unverändert“. `
     + `<b>Wenig Daten:</b> In den ersten ${R.calibNights} Nächten rechnet Puls wie bisher (HRV ${pct(R.oldWeights.hrv)} %, Ruhepuls ${pct(R.oldWeights.rhr)} %, Schlaf ${pct(R.oldWeights.sleep)} %, nur die einzelne Nacht). HRV und Ruhepuls zählen ab ${R.minNights} eigenen Nächten, vorher „lernt noch“ (kein Garmin-Normalbereich als Ersatz). `
-    + `<b>Warnsignale:</b> Es gibt nur ein Alarmsystem – die Infekt-Frühwarnung plus deine Trainingslast. Ab „erhöht“ höchstens ${R.cap.ill} % und nur locker, ab „hoch“ (oder „erhöht“ zusammen mit einer Lastspitze: 7 zu 28 Tage über ${n(R.loadSpike)}) höchstens ${R.cap.alarm} % und Pause. Grün ab ${E.ZONE_LIMITS.green} %, Gelb ab ${E.ZONE_LIMITS.yellow} %.`;
+    + `<b>Warnsignale:</b> Es gibt nur ein Alarmsystem – die Infekt-Frühwarnung plus deine Trainingslast. Ab „erhöht“ höchstens ${R.cap.ill} % und nur locker, ab „hoch“ (oder „erhöht“ zusammen mit einer Lastspitze: Trainingslast über ${n(R.loadSpike)}) höchstens ${R.cap.alarm} % und Pause. Grün ab ${E.ZONE_LIMITS.green} %, Gelb ab ${E.ZONE_LIMITS.yellow} %.`;
 }
 
 function saveSetting(el) {
