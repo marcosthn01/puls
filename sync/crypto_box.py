@@ -2,13 +2,18 @@
 
 Das Format ist so gewählt, dass die App es im Browser mit WebCrypto entschlüsseln kann
 (siehe app/crypto.js). Die Datei auf der Webseite ist ohne Passwort nur Datensalat.
+
+Format v2: das JSON wird vor dem Verschlüsseln mit gzip gepackt (Feld ``z: "gzip"``) –
+730 Tage sind dann etwa ein Siebtel so groß. Gelesen wird v1 (ungepackt) und v2.
 """
 
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import os
+import zlib
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
@@ -60,23 +65,28 @@ def encrypt_json(
     *,
     salt: bytes | None = None,
     iterations: int = ITERATIONS,
+    compress: bool = True,
 ) -> dict[str, Any]:
     """Verschlüsselt ein JSON-Objekt. Wird ``salt`` wiederverwendet, bleibt der
-    abgeleitete Schlüssel gleich und die App muss ihn nicht neu berechnen."""
+    abgeleitete Schlüssel gleich und die App muss ihn nicht neu berechnen.
+    ``compress``: vorher mit gzip packen (Format v2); ``False`` schreibt das alte Format v1."""
     salt = salt or os.urandom(16)
     iv = os.urandom(12)
     key = derive_key(passphrase, salt, iterations)
     plaintext = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode()
+    if compress:
+        plaintext = gzip.compress(plaintext, compresslevel=9, mtime=0)
     ciphertext = AESGCM(key).encrypt(iv, plaintext, None)
-    return {
-        "v": 1,
+    box: dict[str, Any] = {"v": 2, "z": "gzip"} if compress else {"v": 1}
+    box.update({
         "alg": "AES-256-GCM",
         "kdf": "PBKDF2-SHA256",
         "iter": iterations,
         "salt": _b64(salt),
         "iv": _b64(iv),
         "data": _b64(ciphertext),
-    }
+    })
+    return box
 
 
 def box_salt(box: dict[str, Any]) -> bytes:
@@ -96,6 +106,15 @@ def decrypt_json(box: dict[str, Any], passphrase: str) -> Any:
         plaintext = AESGCM(key).decrypt(iv, ciphertext, None)
     except InvalidTag as e:
         raise CryptoError("Falsches Passwort oder beschädigte Datei") from e
+    # Passwort stimmt – was jetzt schiefgeht, ist ein kaputter Inhalt (ValueError, nicht „Passwort“)
+    packing = box.get("z")
+    if packing == "gzip":
+        try:
+            plaintext = gzip.decompress(plaintext)
+        except (OSError, EOFError, zlib.error) as e:
+            raise ValueError("Inhalt nicht entpackbar") from e
+    elif packing is not None:
+        raise ValueError("unbekannte Packart")
     return json.loads(plaintext.decode("utf-8"))
 
 

@@ -165,7 +165,7 @@ Venu 4S ──► Garmin-Connect-App ──► Garmin-Cloud
                                        │  GitHub Actions holt die Daten:
                                        │  beim Öffnen der App + morgens bis die Nacht da ist
                                        ▼
-                        data.enc.json (AES-256 verschlüsselt) auf GitHub Pages
+                 data.enc.json (gepackt, AES-256 verschlüsselt) auf GitHub Pages
                                        │
                                        ▼
                      Puls auf dem iPhone: entschlüsselt und rechnet auf dem Gerät
@@ -383,7 +383,7 @@ sync/         Garmin-Abruf (Python 3.12+)
   puls_sync.py    Ablauf: laden, abrufen, verdichten, verschlüsseln
   garmin_auth.py  Login inkl. Bestätigungscode und Token-Erneuerung
   garmin_data.py  Garmin-Antworten → kompaktes Tagesformat
-  crypto_box.py   AES-256-GCM + PBKDF2
+  crypto_box.py   gzip + AES-256-GCM + PBKDF2 (Format v2; liest auch v1 – die App braucht dafür iOS 16.4 oder neuer)
   notify.mjs      Benachrichtigungen (Web Push)
   package.json, package-lock.json   web-push mit fest gepinnten Unterpaketen (npm ci ohne Secrets)
   walkpad.py      Walking-Pad-Schritte vom iPhone-Kurzbefehl (ohne Doppelzählung)

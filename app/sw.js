@@ -1,5 +1,6 @@
 // Schneller Start: App-Dateien sofort aus dem Speicher (im Hintergrund aufgefrischt),
 // Daten zuerst aus dem Netz – aber höchstens 2,5 s warten, sonst erst der letzte Stand.
+// Die Daten fragt Puls mit ETag/Last-Modified nach (cache: 'no-cache'): unverändert kommt nur „304“ ohne Inhalt.
 // Neue Versionen kommen über eine neue VERSION: Installieren lädt alles frisch, die App lädt sich neu, sobald du nicht tippst.
 const VERSION = 'puls-v5.33.0';
 // Der letzte gute Datenstand liegt getrennt und überlebt Versionswechsel (sonst startet Puls nach einem Update offline leer)
@@ -18,16 +19,17 @@ self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
-/** Ist das unsere verschlüsselte Datenbox {v, iv, data}? (Nicht die HTML-Seite einer WLAN-Anmeldung oder von GitHub.) */
-async function isBox(res) {
-  if (!res || !res.ok) return false;
+/** Unsere verschlüsselte Datenbox {v, iv, data} aus der Antwort – oder null (z. B. HTML einer WLAN-Anmeldung oder von GitHub). */
+async function boxOf(res) {
+  if (!res || !res.ok) return null;
   try {
     const x = await res.clone().json();
-    return !!x && typeof x === 'object' && !Array.isArray(x) && x.v != null && typeof x.iv === 'string' && typeof x.data === 'string';
+    return !!x && typeof x === 'object' && !Array.isArray(x) && x.v != null && typeof x.iv === 'string' && typeof x.data === 'string' ? x : null;
   } catch {
-    return false;
+    return null;
   }
 }
+const isBox = async (res) => !!(await boxOf(res));
 
 const dataKey = () => new Request(new URL('data.enc.json', self.registration.scope).pathname);
 /** Frisch aus dem Netz (eine Seitenanfrage lässt sich nicht mit Optionen kopieren – dann über die Adresse). */
@@ -62,27 +64,41 @@ async function stale(res, why = '') {
   return new Response(await res.blob(), { status: res.status, statusText: res.statusText, headers });
 }
 
+// Zuletzt vom Netz bestätigter Stand: ist er gerade erst gekommen (Netz war nur zu langsam), gilt die Kopie als frisch
+let confirmed = { iv: null, at: 0 };
+
 function dataResponse(e, url) {
   const key = dataKey();
   const fromCache = async (why) => {
     const hit = await (await caches.open(DATA_CACHE)).match(key);
-    return hit ? stale(hit, why) : null;
+    if (!hit) return null;
+    if (why === 'slow' && confirmed.iv && Date.now() - confirmed.at < 60e3 && (await boxOf(hit))?.iv === confirmed.iv) return hit;
+    return stale(hit, why);
   };
-  // Nur eine gültige Box wird zum neuen „letzten Stand“ – Fehlerseiten (503, HTML mit 200) nie
-  const net = noStore(e, url).then(async (res) => {
-    const ok = await isBox(res);
-    if (ok) {
+  // Nur eine gültige Box wird zum neuen „letzten Stand“ – Fehlerseiten (503, HTML mit 200) nie. Gefragt wird ohne
+  // „?t=…“ und mit Nachfrage beim Server (no-cache): unverändert antwortet er 304, der Browser nimmt seine Kopie.
+  let done = false;
+  const net = fetch(new URL(key.url, url).href, { cache: 'no-cache', credentials: 'same-origin' }).then(async (res) => {
+    const box = await boxOf(res);
+    if (box) {
+      confirmed = { iv: box.iv, at: Date.now() };
       const copy = res.clone();
-      await caches
+      const fresh = await caches
         .open(DATA_CACHE)
-        .then((c) => c.put(key, copy))
-        .catch(() => {});
+        .then(async (c) => {
+          // Nur ein neuer Stand (neue iv) wird geschrieben – derselbe Stand bleibt einfach liegen
+          if ((await boxOf(await c.match(key)))?.iv === box.iv) return false;
+          await c.put(key, copy);
+          return true;
+        })
+        .catch(() => false);
+      // Die App zeigt schon den alten Stand (Netz war zu langsam): Bescheid geben, dass ein neuer da ist
+      if (fresh && done) await tellClients({ type: 'data' });
     }
-    return { res, ok };
+    return { res, ok: !!box };
   });
   e.waitUntil(net.then(() => {}, () => {})); // Netz im Hintergrund zu Ende laden, auch nach der Antwort
   return new Promise((resolve) => {
-    let done = false;
     const finish = (res) => {
       if (!done && res) {
         done = true;
@@ -102,6 +118,14 @@ function dataResponse(e, url) {
       },
     );
   });
+}
+
+async function tellClients(msg) {
+  try {
+    for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage(msg);
+  } catch {
+    /* ohne Fenster nichts zu tun */
+  }
 }
 
 /** Laufzeitdateien vom Abruf (push.json, …): immer zuerst aus dem Netz, gespeichert nur als Notfall ohne Netz. */

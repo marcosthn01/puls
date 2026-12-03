@@ -11,7 +11,6 @@ import * as T from './training.js';
 import * as Sp from './sport.js';
 import * as Food from './food.js';
 import * as Life from './lifestyle.js';
-import { widgetScript } from './widget.js';
 import { cachedStorage } from './lscache.js';
 import * as H from './heute.js';
 import * as U from './ui.js';
@@ -107,6 +106,7 @@ const state = {
   recapYm: null, // Monatsrückblick: gewählter Monat (null = letzter ganzer Monat)
   chat: { busy: false, stream: null, status: '', error: '' },
   sync: null, // { t0, stage } während eines Abrufs
+  quick: false, // gezeigt wird der Sofortstart-Stand aus dem Speicher, der frische Abruf läuft noch
 };
 
 const app = document.getElementById('app');
@@ -202,13 +202,20 @@ const nowLocal = () => {
   return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, minutes: d.getHours() * 60 + d.getMinutes() };
 };
 const asDate = (iso) => new Date(iso + 'T12:00:00');
+// Datumsformate einmal anlegen und wiederverwenden (toLocaleDateString baut bei jedem Aufruf ein neues)
+const FMT = {
+  weekday: new Intl.DateTimeFormat('de-DE', { weekday: 'long' }),
+  long: new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: 'numeric', month: 'long' }),
+  full: new Intl.DateTimeFormat('de-DE', { day: 'numeric', month: 'long', year: 'numeric' }),
+  clock: new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' }),
+};
 function dayTitle(iso) {
   const t = todayIso();
   if (iso === t) return 'Heute';
   if (iso === E.addDays(t, -1)) return 'Gestern';
-  return asDate(iso).toLocaleDateString('de-DE', { weekday: 'long' });
+  return FMT.weekday.format(asDate(iso));
 }
-const longDate = (iso) => asDate(iso).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long' });
+const longDate = (iso) => FMT.long.format(asDate(iso));
 const shortDate = (iso) => `${Number(iso.slice(8, 10))}.${Number(iso.slice(5, 7))}.`;
 const wdShort = (iso) => ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][E.weekday(iso)];
 function ago(ts) {
@@ -462,7 +469,9 @@ const sickFor = (i) => (state.model && !state.model.empty ? E.returnPlan(state.m
 const sickNow = () => E.sickMode(pauses(), sickDate());
 const questions = () => E.journalQuestions(ls.get(LS.customQ, []));
 // Das Tagebuch wird nur gelesen (Änderungen über saveJournal): einmal entpacken, nicht bei jedem Neuzeichnen mehrfach
-const journal = () => (state.demo ? state.demoJournal : ls.shared(LS.journal, {}));
+// Ohne Einträge immer dasselbe leere Objekt – sonst verpassen die gemerkten Auswertungen (Lifestyle, Rückblicke) jeden Treffer
+const NO_JOURNAL = Object.freeze({});
+const journal = () => (state.demo ? state.demoJournal : ls.shared(LS.journal, NO_JOURNAL));
 
 // ------------------------------------------------------------------ Infekt-Lernen: deine Angaben
 
@@ -508,11 +517,16 @@ function illnessLabels() {
 const illnessForModel = (store = state.store) => ({ ...illnessLabels(), cal: store?.illness?.cal || [] });
 /** Zum Abruf: deine Angaben + die private iCal-Adresse (leer = Kalender getrennt). */
 const illnessUpload = () => ({ ...illnessLabels(), ics: icsUrl() });
-function analyzeStore(store, settings) {
+function analyzeInput(store) {
   // Von dir korrigierte Sportarten (z. B. Krafttraining → Indoor-Rad) gelten sofort, nicht erst nach dem Abruf
   const fixed = Sp.applySportLabels(store, { ...(store.labels || {}), ...ownSplits() });
   // Anstrengung je Einheit (Tagebuch, nur auf dem Gerät) fließt in die Gym-Last
-  state.model = E.analyze({ ...fixed, illness: illnessForModel(store), rpe: Life.rpeMap(journal()) }, settings);
+  return { ...fixed, illness: illnessForModel(store), rpe: Life.rpeMap(journal()) };
+}
+let modelGen = 0; // zählt jedes sofort gerechnete Modell – eine Rechnung in Etappen merkt so, dass sie überholt ist
+function analyzeStore(store, settings) {
+  modelGen++;
+  state.model = E.analyze(analyzeInput(store), settings);
 }
 function refreshModel() {
   if (state.store) analyzeStore(state.store, ls.get(LS.settings, {}));
@@ -525,10 +539,64 @@ function saveJournal(date, answers) {
 
 // ------------------------------------------------------------------ Daten laden
 
+/** Gewählter Tag vor dem Tausch: bleibt gewählt (oder wieder der neueste). */
+function selKeep() {
+  return {
+    prevDate: state.model && !state.model.empty && state.sel != null ? state.model.days[state.sel]?.date : null,
+    wasLatest: !state.model || state.model.empty || state.sel === state.model.days.length - 1,
+  };
+}
+
 function setStore(store, { animate = true } = {}) {
-  const prevDate = state.model && !state.model.empty && state.sel != null ? state.model.days[state.sel]?.date : null;
-  const wasLatest = !state.model || state.model.empty || state.sel === state.model.days.length - 1;
+  slice.id++; // eine noch laufende Auswertung in Etappen ist damit überholt
+  const keep = selKeep();
   state.store = store;
+  adoptStore(store);
+  if (!state.demo) noteAcks();
+  analyzeStore(store, ls.get(LS.settings, {}));
+  showStore(keep, animate);
+}
+
+const slice = { id: 0 };
+/**
+ * Wie setStore, aber die Auswertung läuft in Etappen: beim Laden mit vielen Tagen sonst ein langer Block, in dem
+ * nichts reagiert. Bis sie fertig ist, bleibt die Ansicht, wie sie war. false: ein neuerer Stand oder die Demo kam
+ * dazwischen (oder ``stop()``).
+ */
+async function setStoreSliced(store, { animate = true, stop = () => false } = {}) {
+  const id = ++slice.id;
+  const gone = () => id !== slice.id || state.demo || stop();
+  adoptStore(store);
+  const gen = modelGen;
+  const model = await E.analyzeSliced(analyzeInput(store), ls.get(LS.settings, {}), { stop: gone });
+  if (!model || gone()) return false;
+  const keep = selKeep();
+  const before = { store: state.store, model: state.model, sel: state.sel };
+  state.store = store;
+  if (!state.demo) noteAcks();
+  // Inzwischen sofort neu gerechnet (z. B. Einstellung geändert): mit dem jetzigen Stand noch einmal
+  if (gen !== modelGen) analyzeStore(store, ls.get(LS.settings, {}));
+  else state.model = model;
+  const sel = state.model.empty ? 0 : selFor(keep);
+  if (!state.model.empty) state.sel = sel; // Modell und gewählter Tag passen jederzeit zusammen
+  // Teure, gemerkte Teile von „Heute“ vorab in eigenen Etappen – das erste Zeichnen bleibt kurz
+  const warm = [() => (E.setInfluenceFood(foodList()), E.strongestLever(state.model, journal())), yearHintRow, () => highlightsFor(state.model, sel)];
+  for (const fn of state.model.empty ? [] : [...warm, null]) {
+    await E.nextTask();
+    if (state.store !== store) return false; // Demo oder ein anderer Stand wurde schon gezeigt
+    if (gone()) {
+      // Ein neuerer Stand ist unterwegs: diesen nicht mehr einblenden (sonst zwei Einblendungen nacheinander) – alles wie vorher
+      Object.assign(state, before);
+      return false;
+    }
+    if (fn) safe(fn);
+  }
+  showStore(keep, animate);
+  return true;
+}
+
+/** Was die Daten mitbringen und dieses Gerät noch nicht kennt (neues Gerät) – vor dem Auswerten. */
+function adoptStore(store) {
   prunePadPending(store);
   // Neues Gerät: gelernte Infekte aus den (verschlüsselten) Daten übernehmen
   if (!state.demo && ls.get(LS.illness, null) == null && store.illness) {
@@ -542,14 +610,20 @@ function setStore(store, { animate = true } = {}) {
   if (!state.demo && ls.get(LS.pushPrefs, null) == null && plain(store.pushPrefs)) ls.set(LS.pushPrefs, store.pushPrefs);
   if (!state.demo && ls.get(LS.goals, null) == null && plain(store.goals)) ls.set(LS.goals, store.goals);
   if (!state.demo && ls.get(LS.pauses, null) == null && Array.isArray(store.pauses) && store.pauses.length) ls.set(LS.pauses, E.cleanPauses(store.pauses));
-  if (!state.demo) noteAcks();
-  analyzeStore(store, ls.get(LS.settings, {}));
+}
+
+/** Welcher Tag nach dem Tausch gewählt ist. */
+function selFor({ prevDate, wasLatest }) {
+  const last = state.model.days.length - 1;
+  return wasLatest || prevDate == null || state.model.index[prevDate] == null ? last : state.model.index[prevDate];
+}
+
+function showStore(keep, animate) {
   state.lastFetch = Date.now();
   if (state.model.empty) {
     state.view = 'nodata';
   } else {
-    const last = state.model.days.length - 1;
-    state.sel = wasLatest || prevDate == null || state.model.index[prevDate] == null ? last : state.model.index[prevDate];
+    state.sel = selFor(keep);
     state.view = 'main';
     if (!ls.get(LS.onboarded) && state.onboarding == null) state.onboarding = 0;
   }
@@ -604,7 +678,7 @@ function loadFailed(kind, { silent = false, status = null, err = null } = {}) {
   scheduleRetry();
 }
 
-const DATA_FAULTS = ['data', 'decrypt', 'analyze']; // Daten kamen an, ließen sich aber nicht öffnen/auswerten
+const DATA_FAULTS = ['data', 'decrypt', 'analyze', 'gzip']; // Daten kamen an, ließen sich aber nicht öffnen/auswerten
 let loading = null;
 /** Daten holen und öffnen. Läuft schon ein Abruf, wird auf ihn gewartet. */
 function loadData(opts = {}) {
@@ -623,25 +697,41 @@ async function restartHangingLoad() {
   await loading;
 }
 
-async function fetchData({ silent = false } = {}) {
+/** Vom Inline-Script in index.html schon gestarteter Abruf (nur beim Öffnen, höchstens 20 s alt) – oder null. */
+function takePrefetch() {
+  const pre = window.__pulsPre;
+  window.__pulsPre = null;
+  return pre?.net && pre.ctl && Date.now() - pre.t0 < 20e3 ? pre : null;
+}
+
+async function fetchData({ silent = false, swap: swapNew = false } = {}) {
   let res;
   let box;
-  const ctl = new AbortController();
-  fetchCtl = { ctl, t0: Date.now() };
+  const pre = takePrefetch();
+  const ctl = pre?.ctl || new AbortController();
+  fetchCtl = { ctl, t0: pre?.t0 || Date.now() };
   const failed = (err) => (ctl.signal.reason === 'neu' ? null : loadFailed(err?.name === 'AbortError' || ctl.signal.aborted ? 'timeout' : 'offline', { silent, err }));
   // Server antwortet gar nicht: nicht ewig im Kreisel (30 s bis zur Antwort, 2 Min. für die Daten selbst)
-  let timer = setTimeout(() => ctl.abort(), 30e3);
+  let timer = setTimeout(() => ctl.abort(), Math.max(0, 30e3 - (Date.now() - fetchCtl.t0)));
+  let error = null;
   try {
-    res = await fetch(`${DATA_URL}?t=${Date.now()}`, { cache: 'no-store', signal: ctl.signal });
+    // no-cache statt no-store: der Browser fragt mit ETag/Last-Modified nach – unverändert kommt nur „304“ ohne Inhalt
+    res = await (pre?.net || fetch(DATA_URL, { cache: 'no-cache', signal: ctl.signal }));
     clearTimeout(timer);
     timer = setTimeout(() => ctl.abort(), 120e3);
     box = await res.json().catch((err) => (err?.name === 'SyntaxError' ? undefined : Promise.reject(err)));
   } catch (err) {
-    return state.demo ? null : failed(err);
+    error = err;
   } finally {
     clearTimeout(timer);
     fetchCtl = null;
   }
+  // Der Sofortstart zeigt gleich den letzten Stand: abwarten – außer es kam ein anderer, gültiger Stand (der gilt dann)
+  if (quickRun && (error || !res.ok || !isBox(box) || box.iv === state.box?.iv)) await quickRun;
+  if (error) return state.demo ? null : failed(error);
+  // Nach dem Sofortstart (letzter Stand aus dem Speicher): ein neuer Stand kommt ohne Animation, mit kurzem „Aktualisiert“
+  const swap = (state.quick || swapNew) && !!state.model;
+  state.quick = false;
   if (state.demo) return; // inzwischen läuft die Demo: nichts dazwischenschieben, keine Neuversuche
   if (res.status === 404) {
     resetRetry();
@@ -666,7 +756,8 @@ async function fetchData({ silent = false } = {}) {
   if (old) scheduleRetry();
   else resetRetry();
   // Antippen des Hinweises (oder „Erneut laden“) brachte nichts Neues: kurz Bescheid geben
-  if (old && !silent && state.store) toast('Noch nichts Neues erreichbar – Puls versucht es gleich nochmal.');
+  // (Nicht beim Öffnen nach dem Sofortstart – da hast du nichts angetippt.)
+  if (old && !silent && state.store && !swap) toast('Noch nichts Neues erreichbar – Puls versucht es gleich nochmal.');
   const wasStale = state.stale;
   if (state.store && state.box && state.box.iv === box.iv) {
     // unverändert – ein kaputter neuer Stand bleibt kaputt, der Hinweis darauf bleibt
@@ -677,10 +768,38 @@ async function fetchData({ silent = false } = {}) {
   }
   state.stale = old ? { kind: oldKind } : null;
   state.box = box;
-  await unlock(box, ls.get(LS.pass), { animate: !silent || !state.model });
+  await unlock(box, ls.get(LS.pass), { animate: swap ? false : !silent || !state.model, swap });
   if (old) state.lastFetch = 0; // gleich wieder fragen, sobald du zurückkommst
   applyIntent(); // z. B. Widget-Tipp, während noch die Fehleransicht zu sehen war
 }
+
+/**
+ * Sofortstart (wie WHOOP/Oura): beim Öffnen den letzten Stand aus dem Speicher des Service Workers sofort zeigen,
+ * während der frische Abruf parallel läuft. Nur mit gemerktem Schlüssel (Passwort ableiten dauert). Kam der frische
+ * Stand schon an, passiert nichts. Kein „letzter Stand“-Hinweis: der kommt nur, wenn das Netz wirklich nicht liefert.
+ */
+async function quickStart() {
+  if (state.demo || typeof caches === 'undefined') return false;
+  const cache = ls.get(LS.key);
+  if (!cache?.key) return false;
+  const pre = window.__pulsPre?.cached;
+  const hit = await (pre ||
+    caches.has('puls-data').then((has) => (has ? caches.open('puls-data').then((c) => c.match(new URL(DATA_URL, location.href).pathname)) : null)));
+  if (!hit || state.box || state.demo) return false;
+  const box = await hit.json().catch(() => null);
+  if (!isBox(box) || box.salt !== cache.salt || box.iter !== cache.iter) return false;
+  const { data } = await openBox(box, null, cache);
+  if (state.box || state.demo || state.view !== 'loading') return false; // frische Daten oder Demo waren schneller
+  const store = E.sanitizeStore(data);
+  state.box = box;
+  // In Etappen auswerten; kommt währenddessen ein anderer Stand vom Netz (state.box neu), gilt der
+  if (!(await setStoreSliced(store, { stop: () => state.box !== box }))) return false;
+  state.quick = true;
+  state.lastFetch = 0; // nicht frisch: beim Zurückkommen gleich wieder fragen
+  applyIntent();
+  return true;
+}
+let quickRun = null; // laufender Sofortstart (Promise) – der frische Abruf wartet bei gleichem Stand auf ihn
 
 /** Fehleransicht ohne Daten: Laden oder Auswerten ging schief. */
 function showError(kind, err) {
@@ -690,7 +809,7 @@ function showError(kind, err) {
   render();
 }
 
-async function unlock(box, passphrase, { animate = true } = {}) {
+async function unlock(box, passphrase, { animate = true, swap = false } = {}) {
   let opened;
   try {
     opened = await openBox(box, passphrase, ls.get(LS.key));
@@ -703,7 +822,7 @@ async function unlock(box, passphrase, { animate = true } = {}) {
       render();
       return;
     }
-    return dataFailed(e.message === 'BAD_DATA' ? 'data' : 'decrypt', e);
+    return dataFailed({ BAD_DATA: 'data', NO_GZIP: 'gzip' }[e.message] || 'decrypt', e);
   }
   ls.set(LS.key, opened.cache);
   if (passphrase) ls.set(LS.pass, passphrase);
@@ -715,8 +834,8 @@ async function unlock(box, passphrase, { animate = true } = {}) {
     const fresh = prev.store && store.generated !== prev.store.generated;
     // Neue Werte nach einem Abruf zählen wieder hoch (sonst nur beim ersten Zeichnen der Sitzung) –
     // nur in den Tages-Ansichten; Coach, Trends und Einstellungen bauen sich dabei nicht neu auf
-    setStore(store, { animate: animate || (fresh && state.syncing && prev.view === 'main' && DAY_TABS.includes(state.tab)) });
-    if (fresh && state.syncing) toast('Aktualisiert.');
+    const shown = await setStoreSliced(store, { animate: animate || (fresh && state.syncing && prev.view === 'main' && DAY_TABS.includes(state.tab)) });
+    if (shown && fresh && (state.syncing || swap)) toast('Aktualisiert.');
   } catch (e) {
     // Neue Daten lassen sich nicht auswerten: den letzten guten Stand behalten (oder keinen)
     Object.assign(state, prev);
@@ -1005,6 +1124,22 @@ async function ghStage(gh, run) {
   }
 }
 
+/**
+ * Hat der fertige Lauf neue Daten veröffentlicht? true (Schritt „Veröffentlichen“ geklappt), false (übersprungen
+ * oder fehlgeschlagen – dann gibt es nichts Neues zu holen) oder null (unbekannt, z. B. GitHub-API gestört).
+ */
+async function ghPublished(gh, run) {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${gh.repo}/actions/runs/${run.id}/jobs`, { headers: ghHeaders(gh.token), cache: 'no-store' });
+    const job = res.ok ? ((await res.json()).jobs || []).find((j) => j.name === 'sync') : null;
+    const steps = (job?.steps || []).filter((st) => /^Veröffentlichen/.test(st.name || ''));
+    if (!steps.length) return null;
+    return steps.some((st) => st.conclusion === 'success');
+  } catch {
+    return null;
+  }
+}
+
 /** Abruf starten und bis zum Ende verfolgen: Stufe und Sekunden sichtbar, Fehler werden gemeldet. */
 async function triggerSync(inputs = {}, { quiet = false, mfa = false } = {}) {
   if (state.demo || state.syncing) return;
@@ -1036,12 +1171,15 @@ async function triggerSync(inputs = {}, { quiet = false, mfa = false } = {}) {
         if (!run && k >= 8) apiOk = false; // GitHub-API nicht erreichbar: nur noch nach Daten schauen
       }
       if (run?.status === 'completed') {
-        // Fertig: Daten holen (GitHub Pages braucht manchmal ein paar Sekunden)
+        // Fertig: erst nachsehen, ob der Lauf etwas veröffentlicht hat – sonst genügt ein Blick auf die Daten.
+        // Mit Veröffentlichung: holen, bis der neue Stand da ist (GitHub Pages braucht manchmal ein paar Sekunden;
+        // jeder Versuch ohne Neues ist nur ein „304“ ohne Inhalt).
         state.sync.stage = 'Fast fertig';
         updateSyncBanner();
-        for (let j = 0; j < 8 && !arrived(); j++) {
+        const tries = (await ghPublished(gh, run)) === false ? 1 : 8;
+        for (let j = 0; j < tries && !arrived(); j++) {
           await loadData({ silent: true });
-          if (!arrived()) await sleepMs(3000);
+          if (!arrived() && j < tries - 1) await sleepMs(3000);
         }
         if (run.conclusion !== 'success' && !arrived()) {
           if (!quiet || run.conclusion === 'failure') toast('Der Abruf hat nicht geklappt – zieh nach unten, um es nochmal zu versuchen.');
@@ -1436,6 +1574,8 @@ const FAULT_TEXT = {
   data: 'Deine Daten sind beschädigt oder haben ein unbekanntes Format. Meist hilft der nächste Garmin-Abruf.',
   decrypt: 'Deine Daten ließen sich nicht entschlüsseln.',
   analyze: 'Deine Daten ließen sich nicht auswerten.',
+  // Ältere iOS-Versionen (vor 16.4) können die gepackten Daten (Format v2) nicht entpacken
+  gzip: 'Dein iPhone kann die neuen, gepackten Daten nicht öffnen. Bitte aktualisiere iOS (ab Version 16.4) – danach klappt es wieder.',
 };
 const LOAD_FAULTS = ['offline', 'timeout', 'server', 'invalid'];
 
@@ -1467,7 +1607,7 @@ function standLabel(ts) {
 function staleChip() {
   if (!state.stale || state.demo) return '';
   const kind = state.stale.kind === 'cache' && navigator.onLine === false ? 'offline' : state.stale.kind;
-  const why = { offline: 'Offline', timeout: 'Keine Antwort', server: 'Server-Fehler', invalid: 'Falsche Antwort', data: 'Neue Daten fehlerhaft', decrypt: 'Neue Daten fehlerhaft', analyze: 'Neue Daten fehlerhaft' }[kind];
+  const why = { offline: 'Offline', timeout: 'Keine Antwort', server: 'Server-Fehler', invalid: 'Falsche Antwort', data: 'Neue Daten fehlerhaft', decrypt: 'Neue Daten fehlerhaft', analyze: 'Neue Daten fehlerhaft', gzip: 'iOS-Update nötig' }[kind];
   return `<button class="chip stalechip" data-act="reload" aria-label="Neu laden">${I.alert}<span>${why ? `${why} · ` : ''}letzter Stand von ${esc(standLabel(state.store?.generated))}</span></button>`;
 }
 
@@ -2899,7 +3039,7 @@ function reportCard(m, i) {
   // Sichtbar: der wichtigste Hinweis (und jeder „ärztlich abklären“), der Rest steht im aufgeklappten Bericht
   const shownNotes = hs.filter((h, k) => k === 0 || h.stufe === 'arzt');
   const noteHtml = (list) => (list.length ? `<div class="rp-notes">${list.map((h) => `<div class="rp-note"><i style="background:${(level[h.stufe] || level.info)[0]}"></i><div><b>${(level[h.stufe] || level.info)[1]}</b> ${rich(h.text)}</div></div>`).join('')}</div>` : '');
-  const when = new Date(today.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  const when = FMT.clock.format(new Date(today.at));
   const label = Coach.MODELS[today.model]?.label || 'Claude';
   const stale = outdated ? `Gleich kommt dein ${esc(now.label)} (oder ↻ tippen)` : fresh ? '' : 'Neue Daten seit dem Bericht · ↻ für neuen';
   return `<section class="card report">
@@ -4946,7 +5086,7 @@ function recordsCard(m) {
   const rows = prs
     .map((r) => `<button class="pr-row" data-act="act" data-idx="${r.idx}" data-date="${esc(r.date)}"><span class="pr-ic">${I.trophy}</span><span class="pr-main"><b>${esc(r.label)}</b><span>${esc(r.title)} · ${esc(when(r.date))}</span></span><span class="pr-val">${esc(r.text)}</span></button>`)
     .join('');
-  const since = asDate(m.days[0].date).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' });
+  const since = FMT.full.format(asDate(m.days[0].date));
   return card('Persönliche Rekorde', `${rows}${note(`Deine Bestwerte seit ${since}. Unplausible Messungen (z. B. GPS-Sprünge) zählen nicht. Antippen öffnet die Einheit.`)}`);
 }
 
@@ -5187,9 +5327,9 @@ function memo(key, fn) {
 const HL_KIND = { week: 'Woche', month: '30 Tage', best: 'Bestwert', record: 'Rekord', streak: 'Serie' };
 
 /** Highlights auf „Heute“: die 3 stärksten Veränderungen als Karussell – je 2 Balken (vorher/jetzt) und ein Satz. */
+const highlightsFor = (m, i) => memo(`hl|${i}|${todayIso()}`, () => E.highlights(m, i, { journal: journal(), pauses: pauses(), partial: m.days[i].date === todayIso() }));
 function highlightsCard(m, i) {
-  const d = m.days[i];
-  const list = memo(`hl|${i}|${todayIso()}`, () => E.highlights(m, i, { journal: journal(), pauses: pauses(), partial: d.date === todayIso() }));
+  const list = highlightsFor(m, i);
   if (!list?.length) return '';
   const item = (h) => {
     const vs = h.bars.map((b) => b.v).filter(isNum);
@@ -6732,12 +6872,14 @@ async function widgetSetup() {
   return { url, keyHex: await hex('puls-widget-key-v1'), app: new URL('./', base).href };
 }
 
+let widgetMod = null; // widget.js – erst in den Einstellungen geladen (schnellerer Start)
 function widgetCard() {
   if (state.demo) return '';
   if (state.widget === undefined) {
     state.widget = null;
-    widgetSetup()
-      .then((w) => {
+    Promise.all([widgetSetup(), import('./widget.js')])
+      .then(([w, mod]) => {
+        widgetMod = mod;
         state.widget = w || '';
         if (state.tab === 'settings') render();
       })
@@ -7402,8 +7544,8 @@ app.addEventListener('click', async (e) => {
       break;
     }
     case 'widget-copy':
-      if (state.widget) {
-        const code = widgetScript(state.widget);
+      if (state.widget && widgetMod) {
+        const code = widgetMod.widgetScript(state.widget);
         navigator.clipboard?.writeText(code).then(
           () => toast('Widget-Code kopiert – jetzt in Scriptable einfügen.'),
           () => toast('Kopieren ging nicht.'),
@@ -7604,6 +7746,11 @@ function applyIntent() {
 // Mitteilung angetippt, während Puls schon offen war: der Service Worker schickt die Adresse
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', (e) => {
+    // Das Netz war zu langsam, der Service Worker hat inzwischen einen neuen Stand: ohne Animation austauschen
+    if (e.data?.type === 'data') {
+      if (!state.demo && state.store) loadData({ silent: true, swap: true });
+      return;
+    }
     if (e.data?.type !== 'open' || typeof e.data.url !== 'string') return;
     try {
       const q = new URL(e.data.url, location.href).searchParams;
@@ -7768,6 +7915,10 @@ window.__puls = {
   Hud.enablePings();
   Hud.boot();
   render();
+  // Sofortstart aus dem Speicher und frischer Abruf laufen parallel (wer zuerst da ist, zeichnet)
+  quickRun = quickStart()
+    .catch(() => false)
+    .finally(() => (quickRun = null));
   await loadData();
   applyIntent();
   autoSync();

@@ -55,9 +55,11 @@ function startSW(net, caches0 = {}) {
     },
   };
   const calls = [];
-  async function fetchMock(req) {
+  const inits = [];
+  async function fetchMock(req, init) {
     const url = keyOf(req);
     calls.push(url);
+    inits.push(init || null);
     return net(url, req);
   }
   // Relative Adressen wie im Browser auflösen (Node kennt keine Basis-URL)
@@ -67,12 +69,13 @@ function startSW(net, caches0 = {}) {
     }
   }
   const handlers = {};
+  const posted = [];
   const self = {
     addEventListener: (type, fn) => {
       handlers[type] = fn;
     },
     registration: { scope: SCOPE },
-    clients: { claim: async () => {} },
+    clients: { claim: async () => {}, matchAll: async () => [{ postMessage: (m) => posted.push(m) }] },
     skipWaiting: async () => {},
   };
   const ctx = vm.createContext({
@@ -108,7 +111,7 @@ function startSW(net, caches0 = {}) {
     const res = store.get(name)?.get(url);
     return res ? res.clone().text() : null;
   };
-  return { request, lifecycle, cached, names: () => [...store.keys()], calls };
+  return { request, lifecycle, cached, names: () => [...store.keys()], calls, inits, posted, raw: (name, url) => store.get(name)?.get(url) };
 }
 
 const swVersion = /const VERSION = '([^']+)'/.exec(swSource)[1];
@@ -122,12 +125,52 @@ test('VERSION in sw.js passt zu app.js, alle Module stehen im Offline-Paket', ()
   for (const f of shell.filter((x) => x !== './')) assert.ok(fs.existsSync(new URL(f, APP)), `${f} aus SHELL gibt es nicht`);
 });
 
+test('index.html: modulepreload genau für die statisch geladenen Module (Widget und Demo erst bei Bedarf)', () => {
+  const index = fs.readFileSync(new URL('index.html', APP), 'utf8');
+  const pre = [...index.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map((m) => m[1]).sort();
+  const seen = new Set();
+  const todo = ['app.js'];
+  while (todo.length) {
+    const f = todo.shift();
+    if (seen.has(f)) continue;
+    seen.add(f);
+    for (const m of fs.readFileSync(new URL(f, APP), 'utf8').matchAll(/^import[^'"]*['"]\.\/([^'"]+)['"]/gm)) todo.push(m[1]);
+  }
+  assert.deepEqual(pre, [...seen].sort());
+  assert.ok(!seen.has('widget.js') && !seen.has('demo.js'), 'widget.js und demo.js nur per import()');
+  assert.match(appSource, /import\('\.\/widget\.js'\)/);
+  // Der Abruf startet schon im Kopf der Seite – vor den Modulen
+  assert.ok(index.indexOf("fetch('data.enc.json'") < index.indexOf('modulepreload'));
+});
+
 test('Daten: eine gültige Box kommt frisch und wird der neue letzte Stand', async () => {
   const sw = startSW(() => json(BOX));
   const res = await sw.request(`${DATA}?t=1`);
   assert.equal(res.headers.get('x-puls-stale'), null);
   assert.deepEqual(await res.json(), BOX);
   assert.deepEqual(JSON.parse(await sw.cached('puls-data', DATA)), BOX);
+});
+
+test('Daten: mit ETag nachfragen (no-cache, ohne ?t=), Speicher nur bei neuer iv neu schreiben', async () => {
+  let netBox = BOX;
+  const old = json({ ...BOX, mark: 1 }); // gleicher Stand (gleiche iv), am Merkmal erkennbar
+  const sw = startSW(() => json(netBox), { 'puls-data': { [DATA]: old } });
+  const res = await sw.request(`${DATA}?t=99`); // ältere App mit Zeitstempel: der Service Worker fragt trotzdem ohne
+  assert.deepEqual(await res.json(), BOX);
+  assert.equal(sw.calls.at(-1), DATA);
+  assert.equal(sw.inits.at(-1)?.cache, 'no-cache');
+  // gleiche iv: der gespeicherte Stand bleibt unangetastet (kein Schreiben bei jedem Öffnen)
+  assert.equal(sw.raw('puls-data', DATA), old);
+  assert.equal(JSON.parse(await sw.cached('puls-data', DATA)).mark, 1);
+  // neue iv: wird der neue letzte Stand
+  netBox = { ...BOX, iv: 'bmV1' };
+  await sw.request(DATA);
+  assert.equal(JSON.parse(await sw.cached('puls-data', DATA)).iv, 'bmV1');
+  // App-Code fragt die Daten mit no-cache an (ETag/304) und hängt keinen Zeitstempel mehr an
+  assert.match(appSource, /fetch\(DATA_URL, \{ cache: 'no-cache'/);
+  assert.doesNotMatch(appSource, /DATA_URL\}\?t=/);
+  const index = fs.readFileSync(new URL('index.html', APP), 'utf8');
+  assert.match(index, /fetch\('data\.enc\.json', \{ cache: 'no-cache'/);
 });
 
 test('Daten: HTML mit 200 (WLAN-Anmeldung) – letzter Stand mit x-puls-stale, Speicher unverändert', async () => {
@@ -184,6 +227,25 @@ test('Daten: langsames Netz – erst der letzte Stand, die frische Box landet tr
   assert.deepEqual(JSON.parse(await sw.cached('puls-data', DATA)), fresh);
 });
 
+test('Daten: Netz zu langsam, danach neuer Stand – die App erfährt es; eben bestätigt gilt die Kopie als frisch', async () => {
+  const fresh = { ...BOX, iv: 'bmV1' };
+  const sw = startSW(() => new Promise((r) => setTimeout(() => r(json(fresh)), 120)), { 'puls-data': { [DATA]: json(BOX) } });
+  const res = await sw.request(DATA);
+  assert.equal(res.headers.get('x-puls-why'), 'slow');
+  assert.deepEqual(sw.posted.map((m) => m.type), ['data']);
+  // Gleich noch einmal, Netz wieder langsam: die eben vom Netz bestätigte Kopie kommt ohne „älterer Stand“
+  const res2 = await sw.request(DATA);
+  assert.equal(res2.headers.get('x-puls-stale'), null);
+  assert.deepEqual(await res2.json(), fresh);
+  assert.equal(sw.posted.length, 1, 'gleicher Stand: keine zweite Meldung');
+  // Schnelles Netz mit neuem Stand: keine Meldung (die App bekommt ihn direkt)
+  const fast = startSW(() => json(fresh), { 'puls-data': { [DATA]: json(BOX) } });
+  assert.deepEqual(await (await fast.request(DATA)).json(), fresh);
+  assert.deepEqual(fast.posted, []);
+  // App: Meldung „data“ lädt still nach und tauscht ohne Animation
+  assert.match(appSource, /e\.data\?\.type === 'data'[\s\S]{0,120}loadData\(\{ silent: true, swap: true \}\)/);
+});
+
 test('Versionswechsel: der Datenstand überlebt; aus dem alten Versions-Speicher nur eine gültige Box', async () => {
   const sw = startSW(() => json(BOX), { 'puls-v5.11.0': { [DATA]: json(BOX), [`${SCOPE}app.js`]: new Response('alt') }, [swVersion]: {} });
   await sw.lifecycle('activate');
@@ -221,4 +283,13 @@ test('App-Dateien: sofort aus dem Speicher; HTML statt Code wird nie gespeichert
   assert.equal(await sw.cached(swVersion, `${SCOPE}app.js`), '// gut'); // Hintergrund-Abfrage brachte HTML – nicht übernommen
   // Fremde Adressen und andere Methoden fasst der Service Worker nicht an
   assert.equal(await sw.request('https://api.anthropic.com/v1/messages'), null);
+});
+
+test('P25 Review: Demo/Import überholt eine laufende Rechnung in Etappen; leeres Tagebuch ist immer dasselbe Objekt', () => {
+  // setStore (Demo, Import) zählt die Etappen-Rechnung weiter – ein älterer Stand kann danach nichts mehr überschreiben
+  const body = appSource.slice(appSource.indexOf('function setStore('), appSource.indexOf('const slice = { id: 0 };'));
+  assert.match(body, /slice\.id\+\+/);
+  // Ohne Tagebuch-Einträge dasselbe (eingefrorene) leere Objekt: gemerkte Auswertungen treffen auch dann
+  assert.match(appSource, /const NO_JOURNAL = Object\.freeze\(\{\}\);/);
+  assert.match(appSource, /ls\.shared\(LS\.journal, NO_JOURNAL\)/);
 });

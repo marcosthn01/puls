@@ -15,6 +15,38 @@
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/barlow-condensed-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
   <script>try{document.documentElement.dataset.theme=JSON.parse(localStorage.getItem('puls.look'))==='scifi'?'hud':'premium'}catch(e){document.documentElement.dataset.theme='premium'}</script>
+  <script>
+    // Daten sofort holen, noch bevor die Module geladen sind: frisch (mit ETag – unverändert kommt nur „304“)
+    // und der letzte Stand aus dem Speicher für den Sofortstart. app.js übernimmt beides (takePrefetch, quickStart).
+    (function () {
+      try {
+        if (localStorage.getItem('puls.demo') === 'true') return;
+        var ctl = new AbortController();
+        var pre = { ctl: ctl, t0: Date.now(), net: fetch('data.enc.json', { cache: 'no-cache', signal: ctl.signal }) };
+        pre.net.catch(function () {});
+        if (window.caches) pre.cached = caches.has('puls-data').then(function (has) {
+          return has ? caches.open('puls-data').then(function (c) { return c.match(new URL('data.enc.json', location.href).pathname); }) : null;
+        }).catch(function () { return null; });
+        window.__pulsPre = pre;
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="modulepreload" href="app.js">
+  <link rel="modulepreload" href="engine.js">
+  <link rel="modulepreload" href="charts.js">
+  <link rel="modulepreload" href="crypto.js">
+  <link rel="modulepreload" href="infekt.js">
+  <link rel="modulepreload" href="einfluss.js">
+  <link rel="modulepreload" href="sport.js">
+  <link rel="modulepreload" href="food.js">
+  <link rel="modulepreload" href="ui.js">
+  <link rel="modulepreload" href="lifestyle.js">
+  <link rel="modulepreload" href="training.js">
+  <link rel="modulepreload" href="coach.js">
+  <link rel="modulepreload" href="hud.js">
+  <link rel="modulepreload" href="heute.js">
+  <link rel="modulepreload" href="backup.js">
+  <link rel="modulepreload" href="lscache.js">
   <link rel="stylesheet" href="styles.css">
   <title>Puls</title>
 </head>

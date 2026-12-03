@@ -252,6 +252,18 @@ def test_sync_wartet_auf_tests_und_veroeffentlicht_nur_gespeicherte_daten():
     assert "steps.deploy1.outcome == 'failure'" in str(named["Veröffentlichen (2. Versuch)"].get("if"))
 
 
+def test_app_erkennt_veroeffentlichung_am_laufende():
+    """Die App (ghPublished in app/app.js) liest am Lauf-Ende die Schritte „Veröffentlichen…“ im Job „sync“."""
+    job = load(WORKFLOW_DIR / "sync.yml")["jobs"]["sync"]
+    names = [str(s.get("name") or "") for s in job["steps"]]
+    deploys = [n for n in names if n.startswith("Veröffentlichen")]
+    assert deploys and all("deploy-pages" in str(s.get("uses")) for s in job["steps"] if str(s.get("name") or "").startswith("Veröffentlichen"))
+    app = (ROOT / "app" / "app.js").read_text(encoding="utf-8")
+    body = app[app.index("async function ghPublished"):]
+    body = body[: body.index("\n}\n")]
+    assert "j.name === 'sync'" in body and "/^Veröffentlichen/" in body
+
+
 def test_wache_sichert_die_erneuerte_anmeldung_vor_dem_abruf():
     """Garmin wechselt beim Erneuern den Token: die Wache sichert ihn, bevor sie den Abruf startet."""
     steps_ = load(WORKFLOW_DIR / "wache.yml")["jobs"]["wache"]["steps"]

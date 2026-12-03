@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
-import { dueMessages, localNow, morningReport, needsNightWatch, planRun, seal, sleepScoreLine, unseal } from '../sync/notify.mjs';
+import { dueMessages, localNow, morningReport, needsNightWatch, planRun, readStore, saveToStore, seal, sleepScoreLine, unseal } from '../sync/notify.mjs';
 
 const store = makeDemoStore({ now: new Date('2026-11-09T16:30:00') });
 const model = E.analyze(store, {});
@@ -196,6 +196,39 @@ test('Zustand wird verschlüsselt und wieder gelesen', async () => {
   assert.ok(!JSON.stringify(box).includes('https://x'));
   assert.deepEqual(await unseal(box, 'test-passwort-123'), { a: 1, sub: { endpoint: 'https://x' } });
   await assert.rejects(unseal(box, 'falsch-falsch'));
+});
+
+test('Datenbox: v1 und v2 (gzip) werden gelesen, notify schreibt data.enc.json gepackt', async () => {
+  const obj = { a: [1, 'ä'], days: { '2026-11-01': { rhr: 50 } } };
+  const v1 = await seal(obj, 'test-passwort-123', 1000);
+  const v2 = await seal(obj, 'test-passwort-123', 1000, { zip: true });
+  assert.equal(v1.v, 1);
+  assert.equal(v1.z, undefined);
+  assert.deepEqual([v2.v, v2.z], [2, 'gzip']);
+  assert.deepEqual(await unseal(v1, 'test-passwort-123'), obj);
+  assert.deepEqual(await unseal(v2, 'test-passwort-123'), obj);
+  await assert.rejects(unseal({ ...v1, z: 'brotli' }, 'test-passwort-123'));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'puls-p25-'));
+  try {
+    // Alter Stand (v1) im Zwischenspeicher: lesbar; nach dem Speichern liegt er gepackt (v2) da – gleicher Salt
+    const P = 'test-passwort-123';
+    const old = await seal(structuredClone(store), P, 1000);
+    fs.writeFileSync(path.join(dir, 'data.enc.json'), JSON.stringify(old));
+    const got = await readStore(dir, P);
+    assert.equal(Object.keys(got.data.days).length, Object.keys(store.days).length);
+    assert.equal(await saveToStore(dir, got, { vapid: { publicKey: 'pk', privateKey: 'sk' }, sent: {} }, P), true);
+    const box = JSON.parse(fs.readFileSync(path.join(dir, 'data.enc.json'), 'utf8'));
+    assert.deepEqual([box.v, box.z, box.salt, box.iter], [2, 'gzip', old.salt, old.iter]); // Schlüssel bleibt
+    const again = await readStore(dir, P);
+    assert.equal(Object.keys(again.data.days).length, Object.keys(store.days).length);
+    assert.ok(again.data.push && (await unseal(again.data.push, P)).vapid);
+    // Gepackt deutlich kleiner als ungepackt
+    const plain = JSON.stringify(await seal(again.data, P, 1000));
+    assert.ok(JSON.stringify(box).length < plain.length * 0.35, `${JSON.stringify(box).length} / ${plain.length}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('Lokale Zeit in Berlin', () => {

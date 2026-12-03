@@ -31,6 +31,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { openBox, sealBox } from '../app/crypto.js';
 import * as E from '../app/engine.js';
 import * as T from '../app/training.js';
@@ -43,22 +44,27 @@ const b64 = (buf) => Buffer.from(buf).toString('base64');
 const unb64 = (s) => new Uint8Array(Buffer.from(s, 'base64'));
 
 // ------------------------------------------------------------------ Verschlüsselung (wie crypto_box.py)
+// Format v1: JSON verschlüsselt · v2: JSON erst mit gzip gepackt (z: 'gzip'). Gelesen wird beides.
 
 async function aesKey(passphrase, salt, iterations) {
   const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
-export async function seal(obj, passphrase, iterations = 200_000) {
+export async function seal(obj, passphrase, iterations = 200_000, { zip = false } = {}) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await aesKey(passphrase, salt, iterations);
-  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj)));
-  return { v: 1, alg: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', iter: iterations, salt: b64(salt), iv: b64(iv), data: b64(data) };
+  let plain = Buffer.from(JSON.stringify(obj));
+  if (zip) plain = zlib.gzipSync(plain, { level: 9 });
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
+  return { ...(zip ? { v: 2, z: 'gzip' } : { v: 1 }), alg: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', iter: iterations, salt: b64(salt), iv: b64(iv), data: b64(data) };
 }
 export async function unseal(box, passphrase) {
   const key = await aesKey(passphrase, unb64(box.salt), box.iter);
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, key, unb64(box.data));
-  return JSON.parse(new TextDecoder().decode(plain));
+  let plain = Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, key, unb64(box.data)));
+  if (box.z === 'gzip') plain = zlib.gunzipSync(plain);
+  else if (box.z != null) throw new Error('unbekannte Packart');
+  return JSON.parse(plain.toString('utf8'));
 }
 
 // ------------------------------------------------------------------ Zeit
@@ -832,7 +838,8 @@ export async function saveToStore(cacheDir, store, state, pass) {
   data.status = status;
   if (Object.keys(ack).length) status.ack = ack;
   else delete status.ack;
-  writeAtomic(path.join(cacheDir, 'data.enc.json'), JSON.stringify(await sealBox(data, store.cache)));
+  // Gepackt (v2) wie vom Abruf – sonst wüchse die Datei bis zum nächsten Abruf auf das Siebenfache
+  writeAtomic(path.join(cacheDir, 'data.enc.json'), JSON.stringify(await sealBox(data, store.cache, { zip: true })));
   return true;
 }
 

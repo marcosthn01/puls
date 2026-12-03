@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { decryptBox, isBox, openBox } from '../app/crypto.js';
+import { canGunzip, decryptBox, isBox, openBox } from '../app/crypto.js';
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
 import * as Sp from '../app/sport.js';
@@ -158,15 +158,52 @@ test('Python-Verschlüsselung lässt sich in der App öffnen', async () => {
 import json, sys
 sys.path.insert(0, ${JSON.stringify(join(here, '..', 'sync'))})
 from crypto_box import encrypt_json
-print(json.dumps(encrypt_json(json.load(open(sys.argv[1])), "test-passwort-123", iterations=1000)))
+obj = json.load(open(sys.argv[1]))
+print(json.dumps([encrypt_json(obj, "test-passwort-123", iterations=1000), encrypt_json(obj, "test-passwort-123", iterations=1000, compress=False)]))
 `, plain]).toString();
-  const box = JSON.parse(out);
+  // v2 (gzip, neu) und v1 (ungepackt, ältere Dateien) – beide lesbar
+  const [box, boxV1] = JSON.parse(out);
+  assert.deepEqual([box.v, box.z, boxV1.v, boxV1.z], [2, 'gzip', 1, undefined]);
   const { data, cache } = await openBox(box, 'test-passwort-123', null);
   assert.deepEqual(data, { hallo: 'Grüße', n: [1, 2, 3] });
   const again = await openBox(box, null, cache); // mit gespeichertem Schlüssel, ohne Passwort
   assert.deepEqual(again.data, data);
+  assert.deepEqual((await openBox(boxV1, 'test-passwort-123', null)).data, data);
   await assert.rejects(openBox(box, 'falsch-falsch', null), /WRONG_PASSPHRASE/);
   await assert.rejects(openBox(box, null, null), /NEED_PASSPHRASE/);
+});
+
+test('Datenbox v2: gzip in der App, Fehler sind BAD_DATA, ohne Entpacker NO_GZIP', async () => {
+  const { webcrypto } = await import('node:crypto');
+  const zlib = await import('node:zlib');
+  const raw = Buffer.alloc(32, 9);
+  const key = await webcrypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+  const iv = Buffer.alloc(12, 3);
+  const seal = async (bytes, extra = {}) => ({ v: 2, z: 'gzip', ...extra, salt: 's', iter: 1, iv: iv.toString('base64'), data: Buffer.from(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes)).toString('base64') });
+  const cache = { salt: 's', iter: 1, key: raw.toString('base64') };
+  const obj = { days: { '2026-01-01': { rhr: 50, note: 'Grüße' } } };
+  assert.deepEqual((await openBox(await seal(zlib.gzipSync(JSON.stringify(obj))), null, cache)).data, obj);
+  // Kaputtes gzip oder unbekannte Packart: Inhalt kaputt, kein falsches Passwort
+  await assert.rejects(openBox(await seal(Buffer.from('kein gzip')), null, cache), /BAD_DATA/);
+  await assert.rejects(openBox(await seal(Buffer.from('{}'), { z: 'brotli' }), null, cache), /BAD_DATA/);
+  // Eigener Schreiber (notify.mjs): sealBox mit zip → v2, ohne → v1; beides wieder lesbar
+  const { sealBox } = await import('../app/crypto.js');
+  const p2 = await sealBox(obj, cache, { zip: true });
+  const p1 = await sealBox(obj, cache);
+  assert.deepEqual([p2.v, p2.z, p1.v, p1.z], [2, 'gzip', 1, undefined]);
+  assert.deepEqual((await openBox(p2, null, cache)).data, obj);
+  assert.deepEqual((await openBox(p1, null, cache)).data, obj);
+  // Älteres iOS ohne DecompressionStream: eigene Meldung statt „falsches Passwort“; v1 geht weiter
+  const DS = globalThis.DecompressionStream;
+  try {
+    delete globalThis.DecompressionStream;
+    assert.equal(canGunzip(), false);
+    await assert.rejects(openBox(p2, null, cache), /NO_GZIP/);
+    assert.deepEqual((await openBox(p1, null, cache)).data, obj);
+  } finally {
+    globalThis.DecompressionStream = DS;
+  }
+  assert.equal(canGunzip(), true);
 });
 
 test('Körper-Check: normale Tage grün, Erkältung auffällig', () => {
@@ -3095,4 +3132,29 @@ test('P24 Review: Teilen-Text nur mit Erfolgen, kein „0 Hm“, Einzahl im Mona
   // genau ein grüner Tag im Monat: Einzahl
   const t = E.monthRecapText({ ym: '2026-11', green: 1, sessions: 0, hours: 0, sports: [], records: [], bests: [], bestNight: null, hardest: null, prev: null, rows: [] });
   assert.match(t.body, /^1 grüner Tag · kein Training\./);
+});
+
+test('P25 analyzeSliced: gleiches Modell wie analyze, Pausen nach Zeitbudget, Abbruch per stop()', async () => {
+  const s = makeDemoStore({ now: NOW, days: 200 });
+  const settings = { sport: 'rad' };
+  const plain = (m) => JSON.stringify({ ...m, influences: undefined });
+  const a = E.analyze(s, settings);
+  let pauses = 0;
+  const b = await E.analyzeSliced(s, settings, { budget: 0, pause: async () => void pauses++ });
+  assert.equal(plain(b), plain(a));
+  assert.ok(pauses > 3 * 150, `Pausen je Tag in allen drei Schleifen (${pauses})`);
+  // Abbruch: nach der zweiten Pause kommt nichts mehr
+  let n = 0;
+  const stopped = await E.analyzeSliced(s, settings, { budget: 0, pause: async () => void n++, stop: () => n >= 2 });
+  assert.equal(stopped, null);
+  assert.equal(n, 2);
+  // Ohne Tage wie analyze
+  assert.deepEqual(await E.analyzeSliced({ days: {} }), E.analyze({ days: {} }));
+  // nextTask löst auf (MessageChannel/setTimeout in Node)
+  await E.nextTask();
+  // Median: Zahlen schnell, sonst wie bisher (null/Text: Sortierung mit Vergleichsfunktion)
+  assert.equal(E.median([3, 1, 2]), 2);
+  assert.equal(E.median([4, 1, 3, 2]), 2.5);
+  assert.equal(E.median([]), null);
+  assert.equal(E.median([2, null, 1]), 1);
 });

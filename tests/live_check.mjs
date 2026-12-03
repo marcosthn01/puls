@@ -153,6 +153,46 @@ await browser.close();
   }
 }
 
+// Datendatei: lesbar (Format v1 ungepackt oder v2 gzip) und bei unveränderter Datei 304 ohne Inhalt?
+// Ins Log nur Format, Größe in KB und OK/Fehler – keine Werte, keine Daten.
+{
+  const { isBox, openBox } = await import('../app/crypto.js');
+  const dataUrl = new URL('data.enc.json', url.endsWith('/') ? url : url + '/');
+  const res = await fetch(dataUrl, { cache: 'no-store' });
+  if (!res.ok) {
+    errors.push(`Datendatei nicht erreichbar (${res.status}).`);
+  } else {
+    const text = await res.text();
+    let box = null;
+    try {
+      box = JSON.parse(text);
+    } catch {
+      box = null;
+    }
+    if (!isBox(box)) {
+      errors.push('Datendatei hat nicht die Form der Datenbox.');
+    } else {
+      try {
+        const { data } = await openBox(box, pass, null);
+        if (!data?.days) errors.push('Datendatei ohne Tage.');
+        else console.log(`Datendatei: OK, Format v${box.v}${box.z ? ` (${box.z})` : ''}, ${Math.round(text.length / 1024)} KB.`);
+      } catch (e) {
+        errors.push(`Datendatei nicht lesbar: ${e.message}`);
+      }
+      // Bedingter Abruf wie in der App (ETag/Last-Modified): unverändert → 304 ohne Inhalt. Nur Hinweis, kein Fehler.
+      const etag = res.headers.get('etag');
+      const lm = res.headers.get('last-modified');
+      if (etag || lm) {
+        const again = await fetch(dataUrl, { cache: 'no-store', headers: { ...(etag ? { 'If-None-Match': etag } : {}), ...(lm ? { 'If-Modified-Since': lm } : {}) } });
+        const body = again.status === 304 ? (await again.arrayBuffer()).byteLength : null;
+        console.log(again.status === 304 ? `Datendatei: unverändert → 304 (${body} Bytes Inhalt).` : `Hinweis: unverändert kam ${again.status} statt 304 (Datei hat sich evtl. gerade geändert).`);
+      } else {
+        console.log('Hinweis: Server schickt weder ETag noch Last-Modified – jeder Abruf lädt die ganze Datei.');
+      }
+    }
+  }
+}
+
 if (errors.length) {
   console.log(`\n${errors.length} Problem(e):`);
   for (const e of [...new Set(errors)]) console.log(' - ' + e);

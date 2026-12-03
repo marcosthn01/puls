@@ -115,7 +115,8 @@ def write_atomic(path: Path, text: str) -> None:
 
 
 def _write_enc(path: Path, obj: Any, passphrase: str) -> None:
-    write_atomic(path, json.dumps(encrypt_json(obj, passphrase, iterations=200_000)))
+    # Klein: ungepackt (v1) – so bleibt die Anmeldung auch mit älterem Code lesbar
+    write_atomic(path, json.dumps(encrypt_json(obj, passphrase, iterations=200_000, compress=False)))
 
 
 def save_tokens(api: Any, cache_dir: Path, passphrase: str) -> None:

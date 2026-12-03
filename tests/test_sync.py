@@ -7,6 +7,8 @@ import datetime as dt
 import io
 import json
 import re
+import shutil
+import subprocess
 import sys
 import types
 import urllib.error
@@ -91,6 +93,92 @@ def test_salt_is_reused_when_given():
     box1 = crypto_box.encrypt_json({}, PASS, iterations=1000)
     box2 = crypto_box.encrypt_json({}, PASS, salt=crypto_box.box_salt(box1), iterations=1000)
     assert box1["salt"] == box2["salt"] and box1["iv"] != box2["iv"]
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NODE = shutil.which("node")
+
+
+def _node(script: str, stdin: str = "") -> str:
+    """Kleines ES-Modul mit Node ausführen (Pfade relativ zum Repo), Ausgabe zurück."""
+    out = subprocess.run([NODE, "--input-type=module", "-e", script], input=stdin, capture_output=True, text=True, cwd=ROOT, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    return out.stdout
+
+
+def test_box_v2_is_gzip_and_v1_still_readable():
+    obj = {"days": {f"2026-01-{d:02d}": {"rhr": 50 + d % 3, "hrv": 40.5, "sleep": {"min": 420}} for d in range(1, 29)}}
+    v2 = crypto_box.encrypt_json(obj, PASS, iterations=1000)
+    v1 = crypto_box.encrypt_json(obj, PASS, iterations=1000, compress=False)
+    assert v2["v"] == 2 and v2["z"] == "gzip"
+    assert v1["v"] == 1 and "z" not in v1
+    assert crypto_box.decrypt_json(v2, PASS) == obj
+    assert crypto_box.decrypt_json(v1, PASS) == obj
+    assert len(v2["data"]) < len(v1["data"])
+    # Falsches Passwort bleibt CryptoError, kaputter Inhalt bei richtigem Passwort ist ValueError („beschädigt“)
+    with pytest.raises(crypto_box.CryptoError):
+        crypto_box.decrypt_json(v2, "falsches-passwort!")
+    with pytest.raises(ValueError):
+        crypto_box.decrypt_json({**v1, "z": "gzip"}, PASS)
+    with pytest.raises(ValueError):
+        crypto_box.decrypt_json({**v1, "z": "brotli"}, PASS)
+
+
+def test_sync_writes_v2_and_reads_v1_store(tmp_path):
+    mod, _ = fake_module()
+    assert run(tmp_path, mod, GARMIN_EMAIL="a@b.de", GARMIN_PASSWORD="pw") == 0
+    cache = tmp_path / "cache" / "data.enc.json"
+    box = json.loads(cache.read_text())
+    assert box["v"] == 2 and box["z"] == "gzip"
+    # Älterer Stand im Zwischenspeicher (v1, ungepackt): wird gelesen und als v2 neu geschrieben
+    store = crypto_box.decrypt_json(box, PASS)
+    cache.write_text(json.dumps(crypto_box.encrypt_json(store, PASS, salt=crypto_box.box_salt(box), compress=False)))
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=1)) == 0
+    again = json.loads(cache.read_text())
+    assert again["v"] == 2 and again["salt"] == box["salt"]
+    assert set(store["days"]) <= set(crypto_box.decrypt_json(again, PASS)["days"])
+
+
+@pytest.mark.skipif(NODE is None, reason="Node fehlt")
+def test_box_v2_at_most_quarter_of_v1_for_730_days():
+    # Realistische Werte wie in der App-Demo (730 Tage mit Nachtkurven, Schlafphasen, Einheiten)
+    text = _node(
+        "const { makeDemoStore } = await import('./app/demo.js');"
+        "const s = makeDemoStore({ now: new Date('2026-12-02T08:00:00'), days: 730 }); delete s.journal; delete s.demo;"
+        "process.stdout.write(JSON.stringify(s));"
+    )
+    store = json.loads(text)
+    v1 = json.dumps(crypto_box.encrypt_json(store, PASS, iterations=1000, compress=False), separators=(",", ":"))
+    v2 = json.dumps(crypto_box.encrypt_json(store, PASS, iterations=1000), separators=(",", ":"))
+    assert len(v2) <= 0.25 * len(v1), (len(v1), len(v2))
+    assert crypto_box.decrypt_json(json.loads(v2), PASS) == store
+
+
+@pytest.mark.skipif(NODE is None, reason="Node fehlt")
+def test_box_roundtrip_python_and_node():
+    obj = {"a": [1, 2, "ä", "😀"], "b": {"c": None, "d": 1.5}}
+    boxes = {"v1": crypto_box.encrypt_json(obj, PASS, iterations=1000, compress=False), "v2": crypto_box.encrypt_json(obj, PASS, iterations=1000)}
+    # Python → Node: App (crypto.js) und notify.mjs (unseal) lesen beide Formate
+    out = _node(
+        "import { openBox, sealBox } from './app/crypto.js';"
+        "import { unseal, seal } from './sync/notify.mjs';"
+        "let t = ''; for await (const c of process.stdin) t += c; const { boxes, pass } = JSON.parse(t);"
+        "const read = {};"
+        "for (const [k, b] of Object.entries(boxes)) read[k] = { app: (await openBox(b, pass, null)).data, notify: await unseal(b, pass) };"
+        "const { cache } = await openBox(boxes.v1, pass, null);"
+        "const made = { appV1: await sealBox(read.v2.app, cache), appV2: await sealBox(read.v2.app, cache, { zip: true }),"
+        " nodeV1: await seal(read.v2.app, pass, 1000), nodeV2: await seal(read.v2.app, pass, 1000, { zip: true }) };"
+        "process.stdout.write(JSON.stringify({ read, made }));",
+        json.dumps({"boxes": boxes, "pass": PASS}),
+    )
+    res = json.loads(out)
+    for k in ("v1", "v2"):
+        assert res["read"][k] == {"app": obj, "notify": obj}
+    # Node → Python
+    made = res["made"]
+    assert made["appV1"]["v"] == 1 and made["appV2"]["v"] == 2 and made["appV2"]["z"] == "gzip" and made["nodeV2"]["z"] == "gzip"
+    for box in made.values():
+        assert crypto_box.decrypt_json(box, PASS) == obj
 
 
 def test_short_passphrase_rejected():
@@ -576,8 +664,11 @@ def test_diagnosis_is_only_readable_with_the_private_key(capsys):
 
     puls_sync.log_diagnosis(fetch, store, dt.date(2026, 11, 9), pub)
     out = capsys.readouterr().out
-    assert "indoor_cycling" not in out and "Gym" not in out
-    box = json.loads(out.split("Diagnose (verschlüsselt): ", 1)[1].strip())
+    head, _, rest = out.partition("Diagnose (verschlüsselt): ")
+    boxline, _, tail = rest.partition("\n")
+    # Klartext nur außerhalb der Box prüfen (davor und danach) – Base64 enthält sonst ab und zu zufällig „Gym“
+    assert "indoor_cycling" not in head + tail and "Gym" not in head + tail
+    box = json.loads(boxline.strip())
     data = crypto_box.open_import(box, key)
     assert data["garmin"][0]["activityType"]["typeKey"] == "indoor_cycling" and "averageHR" not in data["garmin"][0]
     assert data["kinds"] == {"2026-11-09": ["bike"]}

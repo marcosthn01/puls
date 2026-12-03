@@ -936,7 +936,7 @@ def write_store(
     write_atomic(cache_dir / STORE_FILE, text)
     if extra_out:
         write_atomic(extra_out / STORE_FILE, text)
-    log(f"Gespeichert: {len(store['days'])} Tage, {len(text) // 1024} KB (verschlüsselt).")
+    log(f"Gespeichert: {len(store['days'])} Tage, {len(text) // 1024} KB (gepackt und verschlüsselt).")
     return True
 
 

@@ -32,7 +32,20 @@ export function sd(a) {
   return Math.sqrt(a.reduce((s, v) => s + (v - m) ** 2, 0) / (a.length - 1));
 }
 export function median(a) {
-  if (!a.length) return null;
+  const n = a.length;
+  if (!n) return null;
+  // Nur Zahlen: als Float64Array sortieren (ohne Vergleichsfunktion, ~3× schneller, gleiches Ergebnis)
+  const t = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = a[i];
+    if (typeof v !== 'number' || !Number.isFinite(v)) return medianAny(a);
+    t[i] = v;
+  }
+  t.sort();
+  const k = n >> 1;
+  return n % 2 ? t[k] : (t[k - 1] + t[k]) / 2;
+}
+function medianAny(a) {
   const s = [...a].sort((x, y) => x - y);
   const k = Math.floor(s.length / 2);
   return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2;
@@ -1781,6 +1794,53 @@ export function sanitizeStore(store, { now = new Date() } = {}) {
 }
 
 export function analyze(store, userSettings = {}) {
+  const it = analyzeSteps(store, userSettings);
+  let r = it.next();
+  while (!r.done) r = it.next();
+  return r.value;
+}
+
+const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+/** Nächster Task: andere Arbeit (Zeichnen, Tippen) kommt dazwischen. */
+export function nextTask() {
+  if (typeof globalThis.scheduler?.yield === 'function') return globalThis.scheduler.yield();
+  if (typeof MessageChannel === 'function') {
+    return new Promise((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        resolve();
+      };
+      ch.port2.postMessage(0);
+    });
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * Wie analyze, aber in Etappen von höchstens ``budget`` ms: dazwischen bleibt die Seite bedienbar (beim Start mit
+ * vielen Tagen sonst ein langer Block). Gleiches Ergebnis wie analyze. ``stop()`` = true bricht ab (Ergebnis null).
+ */
+export async function analyzeSliced(store, userSettings = {}, { budget = 40, pause = nextTask, stop = () => false } = {}) {
+  const it = analyzeSteps(store, userSettings);
+  let t = nowMs();
+  let r = it.next();
+  while (!r.done) {
+    if (nowMs() - t >= budget) {
+      await pause();
+      if (stop()) {
+        it.return();
+        return null;
+      }
+      t = nowMs();
+    }
+    r = it.next();
+  }
+  return r.value;
+}
+
+// Die Rechnung selbst: ``yield`` markiert Stellen, an denen analyzeSliced eine Pause einlegen darf
+function* analyzeSteps(store, userSettings) {
   const keys = Object.keys(store?.days || {}).filter(isDayKey).sort();
   if (!keys.length) return { empty: true, status: store?.status || null, generated: store?.generated || null };
   const lastKey = keys[keys.length - 1];
@@ -1798,22 +1858,32 @@ export function analyze(store, userSettings = {}) {
   S.sleepNeedAuto = learned.base;
   S.sleepNeed = S.sleepBase.manual ? S.sleepNeed : learned.base;
   S.sleepBase = { ...learned, base: S.sleepNeed, learned: learned.base, manual: S.sleepBase.manual };
+  yield;
   const days = [];
-  dates.forEach((date, i) => days.push(computeDay(i, date, raws[i], days, S)));
+  for (let i = 0; i < dates.length; i++) {
+    days.push(computeDay(i, dates[i], raws[i], days, S));
+    yield;
+  }
   // Trainingslast mit deiner Anstrengung (bleibt auf dem Gerät bzw. kommt verschlüsselt mit dem Zustand der App)
   const rpe = cleanRpe(store.rpe);
   const cal = rpeCalibration(days, rpe);
   const conf = isObj(store.illness?.conf) ? store.illness.conf : {};
-  days.forEach((d, i) => loadDay(d, i, days, { rpe, cal, conf }));
+  for (let i = 0; i < days.length; i++) {
+    loadDay(days[i], i, days, { rpe, cal, conf });
+    yield;
+  }
   // Infekt-Modell braucht keine Recovery – es läuft vorher, damit die Recovery-Basis Infekt-Tage auslassen kann
   const fit = Infekt.fitIllness(days, store.illness || {});
+  yield;
   const mask = Infekt.baseMask(days, store.illness || {}, { levels: fit.days.map((x) => x.level) });
   const ctx = { mask, kf: {}, corr: (i) => zCorr(days, i, mask) };
   INF_MASK.set(days, mask);
-  days.forEach((d, i) => {
-    d.ill = fit.days[i];
+  yield;
+  for (let i = 0; i < days.length; i++) {
+    days[i].ill = fit.days[i];
     scoreDay(i, days, S, ctx);
-  });
+    yield;
+  }
   const illness = fit.model;
   let infl = null;
   return {

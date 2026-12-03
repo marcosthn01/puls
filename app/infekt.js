@@ -29,6 +29,82 @@ const median = (a) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 const logit = (p) => Math.log(p / (1 - p));
+
+// Gleitende Fenster ohne Sortieren je Tag: ein sortierter Puffer, in den der neue Tag per Binärsuche hinein- und der
+// alte hinausfällt. Median, MAD und Quantile kommen dann ohne neues Sortieren – mit denselben Werten wie vorher.
+const lowerBound = (a, x) => {
+  let lo = 0;
+  let hi = a.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (a[m] < x) lo = m + 1;
+    else hi = m;
+  }
+  return lo;
+};
+export const sortedAdd = (a, x) => a.splice(lowerBound(a, x), 0, x);
+export function sortedDel(a, x) {
+  const k = lowerBound(a, x);
+  if (a[k] === x) a.splice(k, 1);
+}
+/** Median eines sortierten Felds. */
+export const sortedMedian = (s) => {
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+/** Median der Abstände zum Median (MAD, ohne Faktor) aus einem sortierten Feld: von der Mitte nach außen zusammenführen. */
+export function sortedMad(s, med) {
+  const n = s.length;
+  const want = n >> 1;
+  let lo = lowerBound(s, med) - 1; // letzter Wert unter dem Median
+  let hi = lo + 1;
+  let prev = 0;
+  let cur = 0;
+  for (let r = 0; r <= want; r++) {
+    const dl = lo >= 0 ? med - s[lo] : Infinity;
+    const dh = hi < n ? s[hi] - med : Infinity;
+    prev = cur;
+    if (dh <= dl) {
+      cur = dh;
+      hi++;
+    } else {
+      cur = dl;
+      lo--;
+    }
+  }
+  return n % 2 ? cur : (prev + cur) / 2;
+}
+
+/**
+ * Basis je Tag i aus den Tagen i−60 … i−3 (ohne ausgeschlossene Tage und ohne fehlende Werte): { med, mad } –
+ * mad ohne den Faktor 1,4826. null, wo der Tag selbst fehlt oder weniger als 10 Werte im Fenster liegen.
+ */
+export function windowBase(values, excluded) {
+  const n = values.length;
+  const out = new Array(n).fill(null);
+  const hist = [];
+  const ok = (k) => k >= 0 && !excluded[k] && values[k] != null;
+  for (let i = 0; i < n; i++) {
+    if (ok(i - 3)) sortedAdd(hist, values[i - 3]);
+    if (ok(i - 61)) sortedDel(hist, values[i - 61]);
+    if (values[i] == null || hist.length < 10) continue;
+    const med = sortedMedian(hist);
+    out[i] = { med, mad: sortedMad(hist, med) };
+  }
+  return out;
+}
+
+/** 85-%-Wert des Strains der Tage i−61 … i−2 (nur Zahlen) je Tag – null unter 14 Werten. */
+export function strainP85(strains) {
+  const out = new Array(strains.length).fill(null);
+  const hist = [];
+  for (let i = 0; i < strains.length; i++) {
+    if (i >= 2 && isNum(strains[i - 2])) sortedAdd(hist, strains[i - 2]);
+    if (i >= 62 && isNum(strains[i - 62])) sortedDel(hist, strains[i - 62]);
+    if (hist.length >= 14) out[i] = hist[Math.floor(hist.length * 0.85)];
+  }
+  return out;
+}
 const sigmoid = (x) => 1 / (1 + Math.exp(-x));
 const addDays = (iso, n) => {
   const d = new Date(`${iso}T12:00:00Z`);
@@ -132,11 +208,27 @@ export function baseMask(days, illness = {}, { levels = null, minLevel = 2, epis
   return out;
 }
 
+/** Alles, was fitIllness von den Tagen liest – gleicher Schlüssel heißt gleiches Ergebnis. */
+function fitKey(days, illness) {
+  const parts = [JSON.stringify(illness ?? {})];
+  for (const d of days) parts.push(`${d.date}|${d.rhr}|${d.hrv}|${d.resp}|${d.skinTemp}|${d.stats?.spo2}|${d.hrLo}|${d.strain}|${d.sleepMin}|${d.load?.ratio}|${d.rpeDrift ? 1 : 0}`);
+  return parts.join('\n');
+}
+let fitMemo = { key: null, out: null };
+
 /**
  * Passt das Modell an deine Tage an. ``days`` = Tage aus engine.analyze (aufsteigend, lückenlos).
  * Ergebnis: { days: [Tagesergebnis je Tag], model: Zusammenfassung fürs Lernen und die App }
+ * Gemerkt wird das letzte Ergebnis: dieselben Werte und Angaben (z. B. neu zeichnen nach einer Tagebuch-Eingabe,
+ * die nichts am Modell ändert) rechnen nicht noch einmal. Das Ergebnis nie verändern.
  */
 export function fitIllness(days, illness = {}) {
+  const key = fitKey(days, illness);
+  if (fitMemo.key !== key) fitMemo = { key, out: fitIllnessNow(days, illness) };
+  return fitMemo.out;
+}
+
+function fitIllnessNow(days, illness) {
   const n = days.length;
   const L = normLabels(illness);
   const index = Object.fromEntries(days.map((d, i) => [d.date, i]));
@@ -155,14 +247,12 @@ export function fitIllness(days, illness = {}) {
   const z = FEATURES.map(() => new Array(n).fill(null));
   const baseInfo = FEATURES.map(() => new Array(n).fill(null));
   FEATURES.forEach((f, fi) => {
+    const wb = windowBase(raw[fi], excluded); // Basis der Tage −60 … −3 ohne Krankheitsphasen
     for (let i = 0; i < n; i++) {
       const v = raw[fi][i];
-      if (v == null) continue;
-      const hist = [];
-      for (let k = Math.max(0, i - 60); k <= i - 3; k++) if (!excluded[k] && raw[fi][k] != null) hist.push(raw[fi][k]);
-      if (hist.length < 10) continue;
-      const med = median(hist);
-      const mad = median(hist.map((x) => Math.abs(x - med))) * 1.4826;
+      if (v == null || !wb[i]) continue;
+      const med = wb[i].med;
+      const mad = wb[i].mad * 1.4826;
       const sdv = Math.max(f.floor, mad || 0);
       z[fi][i] = clamp((f.dir * (v - med)) / sdv, -4, 6);
       baseInfo[fi][i] = { med, sd: sdv };
@@ -171,19 +261,14 @@ export function fitIllness(days, illness = {}) {
 
   // 2) Störfaktoren je Tag (Verhalten am Vortag wirkt auf die Nacht)
   const strains = days.map((d) => (isNum(d.strain) ? d.strain : null));
+  const p85 = strainP85(strains); // „harter Tag“: Strain über deinem 85-%-Wert der zwei Monate davor
   const confOn = days.map((d, i) => {
     const y = addDays(d.date, -1);
     const c = L.conf[y] || {};
     const out = {};
     if ((c.a || 0) > 0) out.alkohol = Math.min(2, c.a) / 2 + 0.25; // 1 Glas 0,75 · ab 2 Gläsern 1,25 (Faktor)
     if (c.u) out.unterwegs = 1;
-    if (i > 0 && strains[i - 1] != null) {
-      const hist = strains.slice(Math.max(0, i - 61), i - 1).filter(isNum);
-      if (hist.length >= 14) {
-        const p85 = [...hist].sort((a, b) => a - b)[Math.floor(hist.length * 0.85)];
-        if (strains[i - 1] >= Math.max(12, p85)) out.hart = 1;
-      }
-    }
+    if (i > 0 && strains[i - 1] != null && p85[i] != null && strains[i - 1] >= Math.max(12, p85[i])) out.hart = 1;
     return out;
   });
   // Persönliche Wirkung je Störfaktor: Ø Abweichung an solchen Morgen (ohne Krankheit, ohne anderen Störfaktor)

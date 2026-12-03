@@ -222,8 +222,20 @@ export const statusText = (it) => (it?.solid ? 'belastbar' : `Tendenz (${it?.ny 
  * Ruhepuls, Tiefschlaf, Puls-Tief), bereinigt um Training, Schlafdauer, Wochenende, Bettzeit und die anderen
  * Verhalten. Dazu Restkoffein und „Letzter Kaffee bis“, Alkohol nach Menge und spätes Essen.
  */
+// Gemerkt je Einfluss-Modell (influenceFit gibt für dieselben Tage, dasselbe Tagebuch und dasselbe Essen dasselbe
+// Objekt zurück) und Tagebuch-Stand: neu zeichnen rechnet die Auswertung nicht noch einmal. Ergebnis nie verändern.
+const LIFE_MEMO = new WeakMap();
 export function lifestyleInsights(model, journal = {}, extra = []) {
   const fit = influenceFit(model, journal);
+  const key = `${Object.keys(journal || {}).length}|${extra.map((q) => `${q.id}\u0001${q.label}`).join('\u0002')}`;
+  const hit = LIFE_MEMO.get(fit);
+  if (hit && hit.model === model && hit.journal === journal && hit.key === key) return hit.res;
+  const res = lifestyleInsightsNow(model, journal, extra, fit);
+  LIFE_MEMO.set(fit, { model, journal, key, res });
+  return res;
+}
+
+function lifestyleInsightsNow(model, journal, extra, fit) {
   const list = [...BEHAVIORS, ...extra.map((q) => ({ id: q.id, label: q.label, ask: q.label, icon: 'custom', mode: 'bool' }))];
   const items = [];
   for (const b of list) {
@@ -282,6 +294,19 @@ function cafCost(c) {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} und ${parts[parts.length - 1]}` : parts[0];
 }
 
+// Index Datum → Morgen danach, einmal je Tagesliste (statt je Tagebuch-Eintrag ein neues Datum zu rechnen)
+const NEXT_IDX = new WeakMap();
+function morningAfter(model, date) {
+  if (!model.index || !Array.isArray(model.days)) return null;
+  let m = NEXT_IDX.get(model.index);
+  if (!m) {
+    m = new Map();
+    for (const [d, i] of Object.entries(model.index)) m.set(addDays(d, -1), i);
+    NEXT_IDX.set(model.index, m);
+  }
+  return m.get(date) ?? null;
+}
+
 /** Teil-Residuen (Zielgröße ohne die übrigen Einflüsse) je Verhaltenstag. */
 const partialBy = (fit, key, id) => new Map(fit.partial(key, id).map((p) => [p.date, p.v]));
 
@@ -333,7 +358,7 @@ export function lateMeal(model, journal = {}, fit = influenceFit(model, journal)
   const close = [];
   const early = [];
   for (const [date, e] of Object.entries(journal || {})) {
-    const idx = model.index?.[addDays(date, 1)];
+    const idx = morningAfter(model, date);
     const x = idx != null ? model.days[idx] : null;
     const t = timesOf(e, 'spaetessen');
     if (!x || !t.length || !isNum(x.sleep?.bed) || !rec.has(date)) continue;

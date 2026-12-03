@@ -342,3 +342,28 @@ test('P22: Fortschritt statt leer – „noch 2 Abende mit Alkohol“ und „Ten
   assert.equal(L.needText(a), 'noch 1 Abend mit Alkohol');
   assert.equal(L.statusText(a), 'Tendenz (4 Tage)');
 });
+
+test('P25 lifestyleInsights: gleiche Daten → gemerktes Ergebnis, neues Tagebuch → neu gerechnet', () => {
+  const drinks = (i) => (i % 3 === 0 ? 1 : 0);
+  const model = makeModel(41, (i) => ({ recovery: 70 - 8 * (i > 0 ? drinks(i - 1) : 0) + jitter(i) }));
+  const journal = {};
+  for (let i = 0; i < 40; i++) journal[model.days[i].date] = drinks(i) ? L.addLog({ _done: true }, 'alkohol', '21:00') : { _done: true };
+  const a = L.lifestyleInsights(model, journal);
+  assert.equal(L.lifestyleInsights(model, journal), a, 'zweiter Aufruf ohne Änderung: gemerkt');
+  const copy = { ...journal };
+  const b = L.lifestyleInsights(model, copy);
+  assert.notEqual(b, a, 'neues Tagebuch-Objekt: neu gerechnet');
+  assert.deepEqual(JSON.parse(JSON.stringify(b)), JSON.parse(JSON.stringify(a)), 'gleicher Inhalt → gleiches Ergebnis');
+  const extra = [{ id: 'q1', label: 'Sauna' }];
+  assert.notEqual(L.lifestyleInsights(model, copy, extra), b, 'eigene Fragen gehören zum Schlüssel');
+  // Spätes Essen über den vorberechneten Morgen-Index: ohne Index kein Absturz
+  assert.equal(L.lateMeal({ days: model.days }, journal), L.lateMeal({ days: model.days }, journal));
+});
+
+test('P25 Review: leeres Tagebuch als festes Objekt – Ergebnis gemerkt, nichts verändert', () => {
+  const model = makeModel(41, (i) => ({ recovery: 60 + jitter(i) }));
+  const empty = Object.freeze({});
+  const a = L.lifestyleInsights(model, empty);
+  assert.equal(L.lifestyleInsights(model, empty), a);
+  assert.deepEqual(Object.keys(empty), []);
+});

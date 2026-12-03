@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { baseMask, fitIllness, illnessEpisodes, LOAD_LIMITS, MASK_AFTER, MASK_BEFORE, RPE_OR } from '../app/infekt.js';
+import { baseMask, fitIllness, illnessEpisodes, LOAD_LIMITS, MASK_AFTER, MASK_BEFORE, RPE_OR, sortedMad, sortedMedian, strainP85, windowBase } from '../app/infekt.js';
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
 
@@ -253,4 +253,67 @@ test('P21 Review: Alkohol wird auch beim Nachtpuls-Tief herausgerechnet (wie bei
   // nach Alkohol kein Nachtpuls-Tief als Infekt-Zeichen
   const flagged = alcohol.filter((i) => fit.days[i].signals.some((s) => s.key === 'hrlo')).length;
   assert.ok(flagged <= alcohol.length * 0.1, `${flagged} von ${alcohol.length}`);
+});
+
+// ---------------------------------------------------------------- P25: schneller rechnen, gleiche Ergebnisse
+
+// So rechnete fitIllness bis 5.33: je Tag das Fenster neu sammeln und zweimal sortieren
+const naiveMedian = (a) => {
+  const s = [...a].sort((x, y) => x - y);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+function naiveBase(values, excluded) {
+  return values.map((v, i) => {
+    if (v == null) return null;
+    const hist = [];
+    for (let k = Math.max(0, i - 60); k <= i - 3; k++) if (!excluded[k] && values[k] != null) hist.push(values[k]);
+    if (hist.length < 10) return null;
+    const med = naiveMedian(hist);
+    return { med, mad: naiveMedian(hist.map((x) => Math.abs(x - med))) };
+  });
+}
+function naiveP85(strains) {
+  return strains.map((_, i) => {
+    const hist = strains.slice(Math.max(0, i - 61), Math.max(0, i - 1)).filter((x) => typeof x === 'number');
+    return hist.length >= 14 ? [...hist].sort((a, b) => a - b)[Math.floor(hist.length * 0.85)] : null;
+  });
+}
+
+test('P25 Gleitende Fenster: Median, MAD und 85-%-Wert genau wie mit Sortieren je Tag', () => {
+  const r = rng(11);
+  for (let run = 0; run < 25; run++) {
+    const n = 40 + Math.floor(r() * 300);
+    // viele gleiche Werte (gerundet), Lücken und ausgeschlossene Tage
+    const step = [1, 0.5, 0.1, 0.01][run % 4];
+    const values = Array.from({ length: n }, () => (r() < 0.12 ? null : Math.round((50 + (r() - 0.5) * 12) / step) * step));
+    const excluded = Uint8Array.from({ length: n }, () => (r() < 0.1 ? 1 : 0));
+    assert.deepEqual(windowBase(values, excluded), naiveBase(values, excluded));
+    const strains = values.map((v) => (v == null ? null : v / 4));
+    assert.deepEqual(strainP85(strains), naiveP85(strains));
+  }
+  // Kleine Felder direkt
+  for (const a of [[1], [1, 2], [3, 1, 2], [5, 5, 5, 1], [1, 2, 9, 10], [-2, 0, 0, 7, 7, 7]]) {
+    const s = [...a].sort((x, y) => x - y);
+    const med = sortedMedian(s);
+    assert.equal(med, naiveMedian(a));
+    assert.equal(sortedMad(s, med), naiveMedian(a.map((x) => Math.abs(x - med))));
+  }
+});
+
+test('P25 fitIllness: gleiche Eingaben → gemerktes Ergebnis; andere Werte oder Angaben → neu gerechnet', () => {
+  const eps = [80, 150, 220];
+  const days = makeDays(260, { episodes: eps });
+  const a = fitIllness(days, lab(days, eps));
+  assert.equal(fitIllness(days.map((d) => ({ ...d })), lab(days, eps)), a); // neue Objekte, gleiche Werte
+  const b = fitIllness(days, lab(days, eps.slice(0, 2)));
+  assert.notEqual(b, a);
+  assert.notDeepEqual(b.model.episodes, a.model.episodes);
+  const changed = days.map((d, i) => (i === 200 ? { ...d, rhr: d.rhr + 9 } : d));
+  const c = fitIllness(changed, lab(days, eps.slice(0, 2)));
+  assert.notEqual(c, b);
+  assert.notEqual(c.days[200].p, b.days[200].p);
+  // Ergebnis wie ohne Merken (frisch gerechnet, nachdem etwas anderes dazwischen lag)
+  fitIllness(days, {});
+  assert.deepEqual(fitIllness(changed, lab(days, eps.slice(0, 2))), c);
 });
