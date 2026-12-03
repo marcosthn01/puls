@@ -1354,3 +1354,312 @@ def test_sync_removes_old_garmin_scores_once(tmp_path, capsys):
     assert not re.search(r"\d{4}-\d{2}-\d{2}", out)
     assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=2)) == 0
     assert "Garmin-Bewertungen" not in capsys.readouterr().out  # nur einmal
+
+
+# --- P21: Feindaten der Nacht, Uhr-Sync, Inventur, gestaffelter Neuabruf -------------------------------------
+#
+# Form wie in garminconnect (typed.py): get_sleep_data → dailySleepDTO (mit lowest/highestRespirationValue) plus die
+# rohen Listen; get_hrv_data → hrvSummary + hrvReadings (list[dict]); get_stats → u. a. sedentarySeconds.
+
+def hr_at(m):
+    """Schlafpuls: fällt bis Minute 170 nach dem Einschlafen auf das Tief und steigt danach langsam."""
+    return 47 + abs(m - 170) / 10
+
+
+def night_payload(day: dt.date):
+    raw = sleep_payload(day)
+    prev = day - dt.timedelta(days=1)
+    start = ms(prev.year, prev.month, prev.day, 23, 12)
+    end = ms(day.year, day.month, day.day, 6, 58)
+    minutes = (end - start) // 60_000  # 466
+    raw["sleepHeartRate"] = [{"value": round(hr_at(m), 1), "startGMT": start + m * 60_000} for m in range(0, minutes, 2)]
+    raw["restlessMomentsCount"] = 31
+    raw["dailySleepDTO"].update({"lowestRespirationValue": 11.0, "highestRespirationValue": 18.5})
+    spo2 = []
+    for m in range(minutes):
+        v = 95
+        if m in (100, 101, 200, 201, 300, 301):  # drei kurze Abfälle auf 91 (≥ 3 unter der Basis)
+            v = 91
+        if m in (400, 401, 402):  # ein Abfall unter 90
+            v = 87
+        t = dt.datetime.fromtimestamp((start + m * 60_000) / 1000, dt.timezone.utc)
+        spo2.append({"epochTimestamp": t.strftime("%Y-%m-%dT%H:%M:%S.0"), "epochDuration": 60, "spo2Reading": v, "readingConfidence": 10})
+    raw["wellnessEpochSPO2DataDTOList"] = spo2
+    return raw
+
+
+def hrv_payload(day: dt.date):
+    prev = day - dt.timedelta(days=1)
+    readings = []
+    for k in range(0, 466, 5):
+        t = dt.datetime(prev.year, prev.month, prev.day, 23, 12, tzinfo=TZ) + dt.timedelta(minutes=k)
+        # Tiefschlaf laut sleep_payload: 23:40–00:30 → dort HRV 70, sonst 40
+        deep = dt.datetime(prev.year, prev.month, prev.day, 23, 40, tzinfo=TZ) <= t < dt.datetime(day.year, day.month, day.day, 0, 30, tzinfo=TZ)
+        readings.append({"hrvValue": 70 if deep else 40, "readingTimeGMT": t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.0"),
+                         "readingTimeLocal": t.strftime("%Y-%m-%dT%H:%M:%S.0")})
+    return {"hrvSummary": {"lastNightAvg": 50, "weeklyAvg": 52, "status": "BALANCED"}, "hrvReadings": readings}
+
+
+NIGHT_KEYS = ("hrLo", "hrLoAt", "hrAvg", "hrvDeep", "restless", "spo2Lo", "spo2Min90", "odi", "respLo", "respHi")
+
+
+def test_night_details_from_garmin_shape():
+    day = dt.date(2026, 11, 8)
+    s = gd.normalize_sleep(night_payload(day), day, TZ, keep_levels=True, hrv=hrv_payload(day))
+    values = [hr_at(m) for m in range(0, 466, 2)]
+    assert s["hrLo"] == 47
+    assert s["hrLoAt"] == round((34 + 0.5) * 5 / 466, 2) == 0.37  # Tief im Abschnitt 170–175 Min.
+    assert s["hrAvg"] == round(sum(values) / len(values))
+    assert s["hrvDeep"] == 70  # Median der HRV in den Tiefschlaf-Phasen
+    assert s["restless"] == 31 and s["respLo"] == 11.0 and s["respHi"] == 18.5
+    assert s["spo2Lo"] == 87 and s["spo2Min90"] == 3
+    assert s["odi"] == round(4 / (466 / 60), 1)  # 4 Abfälle in 7,8 Std. Messung
+    # Kurven: 5-Min.-Werte ab Einschlafen, nur mit keep_levels
+    assert len(s["hrC"]) == 93 and s["hrC"][34] == 47 and s["hrC"][0] == round((hr_at(0) + hr_at(2) + hr_at(4)) / 3)
+    assert len(s["hrvC"]) == 94 and s["hrvC"][10] == 70 and s["hrvC"][0] == 40
+    # Ohne keep_levels: Zusammenfassung ja, Kurven nein
+    short = gd.normalize_sleep(night_payload(day), day, TZ, keep_levels=False, hrv=hrv_payload(day))
+    assert all(k in short for k in NIGHT_KEYS) and "hrC" not in short and "hrvC" not in short
+
+
+def test_night_details_accept_ms_or_text_times_and_skip_junk():
+    day = dt.date(2026, 11, 8)
+    raw = night_payload(day)
+    # Puls mit Text-Zeiten, einzelne kaputte Einträge, unplausible Werte
+    raw["sleepHeartRate"] = [{"value": x["value"], "startGMT": dt.datetime.fromtimestamp(x["startGMT"] / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.0")} for x in raw["sleepHeartRate"]]
+    raw["sleepHeartRate"] += ["kaputt", {"value": None, "startGMT": 1}, {"value": 300, "startGMT": raw["dailySleepDTO"]["sleepStartTimestampGMT"]}, {"value": "60"}]
+    s = gd.normalize_sleep(raw, day, TZ, keep_levels=False, hrv={"hrvReadings": "kaputt"})
+    assert s["hrLo"] == 47 and s["hrLoAt"] == 0.37 and "hrvDeep" not in s
+
+
+def test_answer_without_the_arrays_runs_without_error():
+    day = dt.date(2026, 11, 8)
+    plain = gd.normalize_sleep(sleep_payload(day), day, TZ, keep_levels=True, hrv={"hrvSummary": {"lastNightAvg": 50}})
+    assert plain["dur"] == 26100 and not any(k in plain for k in (*NIGHT_KEYS, "hrC", "hrvC"))
+    for junk in (None, "kaputt", [], {"hrvReadings": None}, {"hrvReadings": [None, 1, {"hrvValue": "x"}]}):
+        assert gd.normalize_sleep(sleep_payload(day), day, TZ, keep_levels=True, hrv=junk)["dur"] == 26100
+    weird = sleep_payload(day)
+    weird.update({"sleepHeartRate": "kaputt", "wellnessEpochSPO2DataDTOList": [{"spo2Reading": 95}], "restlessMomentsCount": None})
+    weird["dailySleepDTO"]["restlessMomentsCount"] = 12  # Fallback in der Zusammenfassung
+    s = gd.normalize_sleep(weird, day, TZ, keep_levels=True, hrv=None)
+    assert s["restless"] == 12 and "spo2Lo" not in s and "hrLo" not in s
+    # Ohne Schlafzeiten keine Kurven, aber auch kein Fehler
+    no_times = night_payload(day)
+    del no_times["dailySleepDTO"]["sleepStartTimestampGMT"]
+    s = gd.normalize_sleep(no_times, day, TZ, keep_levels=True, hrv=hrv_payload(day))
+    assert s["respLo"] == 11.0 and "hrLo" not in s and "hrC" not in s
+    # Zu wenige SpO₂-Werte (keine Pulsoximetrie im Schlaf): keine SpO₂-Werte
+    few = night_payload(day)
+    few["wellnessEpochSPO2DataDTOList"] = few["wellnessEpochSPO2DataDTOList"][:20]
+    assert "spo2Lo" not in gd.normalize_sleep(few, day, TZ, keep_levels=False)
+    # Atemspanne aus den Epochen, wenn die Zusammenfassung sie nicht hat
+    resp = sleep_payload(day)
+    start = resp["dailySleepDTO"]["sleepStartTimestampGMT"]
+    resp["wellnessEpochRespirationDataDTOList"] = [{"startTimeGMT": start + k * 120_000, "respirationValue": 12 + (k % 5)} for k in range(200)]
+    s = gd.normalize_sleep(resp, day, TZ, keep_levels=False)
+    assert s["respLo"] == 12.0 and s["respHi"] == 16.0
+
+
+def test_lasting_night_summary_is_small_and_curves_only_14_days():
+    day = dt.date(2026, 11, 8)
+    s = gd.normalize_sleep(night_payload(day), day, TZ, keep_levels=True, hrv=hrv_payload(day))
+    summary = {k: s[k] for k in NIGHT_KEYS}
+    size = len(json.dumps(summary, separators=(",", ":")))
+    assert size <= 150, size
+    stats = gd.normalize_stats({"sedentarySeconds": 41_000, "lowestSpo2": 88, "abnormalHeartRateAlertsCount": 2})
+    extra = {k: stats[k] for k in ("sit", "spo2Lo", "hrAlerts")}
+    assert len(json.dumps(extra, separators=(",", ":"))) <= 40
+    # Kurven bleiben nur 14 Tage (wie die Schlafphasen)
+    today = dt.date(2026, 11, 30)
+    store = {"days": {"2026-11-08": {"sleep": dict(s)}, "2026-11-29": {"sleep": dict(s)}}}
+    puls_sync.prune(store, today)
+    old = store["days"]["2026-11-08"]["sleep"]
+    assert not {"hrC", "hrvC", "levels"} & set(old) and all(k in old for k in NIGHT_KEYS)
+    assert {"hrC", "hrvC", "levels"} <= set(store["days"]["2026-11-29"]["sleep"])
+
+
+def test_stats_sitting_lowest_spo2_alerts_and_watch_sync():
+    s = gd.normalize_stats({"totalSteps": 9000, "sedentarySeconds": 34_560, "lowestSpo2": 89, "abnormalHeartRateAlertsCount": 0,
+                            "lastSyncTimestampGMT": "2026-11-09T05:12:34.0"})
+    assert s == {"steps": 9000, "sit": 576, "spo2Lo": 89}  # keine Alarme: Feld fehlt
+    assert gd.normalize_stats({"abnormalHeartRateAlertsCount": 2, "sedentarySeconds": -5, "lowestSpo2": 12}) == {"hrAlerts": 2}
+    assert gd.watch_sync({"lastSyncTimestampGMT": "2026-11-09T05:12:34.0"}) == "2026-11-09T05:12:34Z"
+    assert gd.watch_sync({"lastSyncTimestampGMT": ms(2026, 11, 9, 6, 12)}) == "2026-11-09T05:12:00Z"
+    for bad in (None, {}, {"lastSyncTimestampGMT": "gestern"}, {"lastSyncTimestampGMT": 1234}, "kaputt"):
+        assert gd.watch_sync(bad) is None
+
+
+def test_schema_has_only_structure_no_values():
+    day = dt.date(2026, 11, 8)
+    sch = gd.schema_of(night_payload(day), 4)
+    assert sch["sleepHeartRate"]["len"] == 233 and sch["sleepHeartRate"]["item"] == {"value": "float", "startGMT": "int"}
+    assert sch["dailySleepDTO"]["lowestRespirationValue"] == "float" and sch["restlessMomentsCount"] == "int"
+    assert sch["wellnessEpochSPO2DataDTOList"]["item"]["spo2Reading"] == "int"
+    text = json.dumps(sch)
+    assert "95" not in text and "47" not in text and "2026" not in text  # keine Messwerte, keine Daten
+    filtered = gd.schema_of(night_payload(day), 3, gd.GARMIN_RATING_KEY)
+    assert garmin_scores_in(filtered) == [] and "sleepHeartRate" in filtered
+
+
+def rich_module(**kw):
+    """Garmin-Attrappe mit Feindaten der Nacht und den neuen Tageswerten; zählt die Abfragen je Methode."""
+    mod, calls = fake_module(**kw)
+    count: dict[str, list[str]] = {}
+    base_sleep, base_hrv, base_stats = mod.Garmin.get_sleep_data, mod.Garmin.get_hrv_data, mod.Garmin.get_stats
+
+    def sleep(self, d):
+        count.setdefault("get_sleep_data", []).append(d)
+        return night_payload(dt.date.fromisoformat(d)) if base_sleep(self, d) else {}
+
+    def hrv(self, d):
+        count.setdefault("get_hrv_data", []).append(d)
+        return hrv_payload(dt.date.fromisoformat(d)) if base_hrv(self, d) else {}
+
+    def stats(self, d):
+        count.setdefault("get_stats", []).append(d)
+        out = base_stats(self, d)
+        out.update({"sedentarySeconds": 36_000, "lowestSpo2": 88, "lastSyncTimestampGMT": f"{d}T05:12:00.0"})
+        return out
+
+    mod.Garmin.get_sleep_data, mod.Garmin.get_hrv_data, mod.Garmin.get_stats = sleep, hrv, stats
+    return mod, calls, count
+
+
+def test_sync_stores_night_details_watch_sync_and_inventory(tmp_path):
+    mod, _, _ = rich_module()
+    assert run(tmp_path, mod, **CREDS) == 0
+    store = read_store(tmp_path)
+    today = store["days"]["2026-11-09"]
+    assert today["sleep"]["hrLo"] == 47 and today["sleep"]["hrvDeep"] == 70 and len(today["sleep"]["hrC"]) == 93
+    assert today["stats"]["sit"] == 600 and today["stats"]["spo2Lo"] == 88
+    assert store["watchSync"] == "2026-11-09T05:12:00Z"  # die neueste Synchronisierung gewinnt
+    inv = store["inventory"]
+    assert inv["sleep"]["sleepHeartRate"]["len"] == 233 and inv["hrv"]["hrvReadings"]["len"] == 94 and "sedentarySeconds" in inv["stats"]
+    assert garmin_scores_in(store) == []  # weder in den Tagen noch in der Inventur
+    assert store["daysV"] == puls_sync.DAYS_VERSION  # alles schon im neuen Format geholt
+
+
+def test_old_nights_are_fetched_again_60_per_run_only_sleep_and_hrv(tmp_path, capsys):
+    plain, _ = fake_module()
+    assert run(tmp_path, plain, BACKFILL_DAYS="130", **CREDS) == 0
+    cache = tmp_path / "cache" / "data.enc.json"
+    box = json.loads(cache.read_text())
+    store = crypto_box.decrypt_json(box, PASS)
+    assert "hrLo" not in store["days"]["2026-11-01"]["sleep"]
+    del store["daysV"]  # so sieht ein Speicher von vor P21 aus
+    cache.write_text(json.dumps(crypto_box.encrypt_json(store, PASS, salt=crypto_box.box_salt(box))))
+
+    mod, _, count = rich_module()
+    capsys.readouterr()
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=1)) == 0
+    st = read_store(tmp_path)
+    normal = {(NOW.date() - dt.timedelta(days=k)).isoformat() for k in range(3)}
+    refetched = [d for d in count["get_sleep_data"] if d not in normal]
+    assert len(refetched) == puls_sync.REFETCH_CHUNK == 60 and refetched == sorted(refetched, reverse=True)
+    assert sorted(d for d in count["get_hrv_data"] if d not in normal) == sorted(refetched)
+    assert set(count["get_stats"]) == normal  # nur Schlaf und HRV werden neu geholt
+    assert st["refetch"] == refetched[-1] and "daysV" not in st
+    assert st["days"][refetched[0]]["sleep"]["hrLo"] == 47 and "hrLo" not in st["days"]["2026-08-01"]["sleep"]
+    assert "hrC" not in st["days"][refetched[-1]]["sleep"]  # Kurven nur für die letzten 14 Tage
+    assert st["days"]["2026-11-05"]["sleep"]["hrC"]  # … dort aber schon
+    out = capsys.readouterr().out
+    assert "Nächte im neuen Format: 60 neu geholt" in out and not re.search(r"\d{4}-\d{2}-\d{2}", out)
+
+    # 429 mitten im zweiten Lauf: was geholt ist, bleibt; der nächste Lauf macht dort weiter
+    stop = refetched[-1]
+    seen: list[str] = []
+    base = mod.Garmin.get_sleep_data
+
+    def braking(self, d):
+        if d < stop and d not in normal:
+            seen.append(d)
+            if len(seen) > 10:
+                raise TooMany("429")
+        return base(self, d)
+
+    mod.Garmin.get_sleep_data = braking
+    assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=2)) == 0
+    st = read_store(tmp_path)
+    assert st["status"]["sync"] == "ok" and st["refetch"] == seen[9] and "daysV" not in st
+    assert st["days"][seen[9]]["sleep"]["hrLo"] == 47 and "hrLo" not in st["days"][seen[10]]["sleep"]
+    mod.Garmin.get_sleep_data = base
+    for k in range(3, 6):
+        assert run(tmp_path, mod, now=NOW + dt.timedelta(hours=k)) == 0
+    st = read_store(tmp_path)
+    assert st["daysV"] == puls_sync.DAYS_VERSION and "refetch" not in st
+    assert all("hrLo" in v["sleep"] for v in st["days"].values() if v.get("sleep"))
+
+
+def test_refetch_stops_when_garmin_does_not_answer():
+    store = {"days": {f"2026-10-{d:02d}": {"sleep": {"dur": 26000}} for d in range(1, 31)}}
+    calls = []
+
+    def fetch(name, *args):
+        calls.append(name)
+        return puls_sync.FAILED
+
+    assert puls_sync.refetch_nights(fetch, store, dt.date(2026, 11, 9), TZ, set()) == 0
+    assert len(calls) == 2 * puls_sync.REFETCH_MISSES and "refetch" not in store and "daysV" not in store
+    # Leerer Speicher: gleich fertig
+    empty = {"days": {}}
+    assert puls_sync.refetch_nights(fetch, empty, dt.date(2026, 11, 9), TZ, set()) == 0 and empty["daysV"] == puls_sync.DAYS_VERSION
+
+
+def test_diagnosis_contains_the_field_inventory(capsys):
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    key = X25519PrivateKey.generate()
+    pub = crypto_box.import_public(key)
+
+    def fetch(name, *args):
+        day = dt.date.fromisoformat(args[0]) if args and _is_date(args[0]) else dt.date(2026, 11, 9)
+        if name == "get_sleep_data":
+            return night_payload(day)
+        if name == "get_hrv_data":
+            return hrv_payload(day)
+        if name == "get_stats":
+            return {"totalSteps": 9000, "sedentarySeconds": 1, "lastSyncTimestampGMT": "2026-11-09T05:12:00.0"}
+        return []
+
+    puls_sync.log_diagnosis(fetch, {"days": {}}, dt.date(2026, 11, 9), pub)
+    out = capsys.readouterr().out
+    assert "sleepHeartRate" not in out  # auch die Feldnamen nur verschlüsselt
+    data = crypto_box.open_import(json.loads(out.split("Diagnose (verschlüsselt): ", 1)[1].strip()), key)
+    sch = data["schema"]
+    assert sch["heute"]["sleep"]["sleepHeartRate"]["len"] == 233 and sch["gestern"]["hrv"]["hrvReadings"]["item"]["hrvValue"] == "int"
+    assert sch["heute"]["stats"] == {"totalSteps": "int", "sedentarySeconds": "int", "lastSyncTimestampGMT": "str"}
+
+
+def _is_date(x):
+    return isinstance(x, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", x))
+
+
+def test_odi_counts_dips_after_a_lasting_lower_level():
+    # 30 Min. bei 96 %, dann dauerhaft 92 % (Lage gewechselt) mit zwei kurzen Abfällen auf 88 %
+    pts = [(k * 60_000.0, 96.0) for k in range(30)]
+    for k in range(30, 150):
+        v = 88.0 if k in (80, 81, 120, 121) else 92.0
+        pts.append((k * 60_000.0, v))
+    # erster Abfall (96 → 92) zählt, danach gilt 92 als Basis – beide Abfälle auf 88 zählen auch
+    assert gd._odi(pts) == 3
+    # kurzer Abfall mit Erholung: genau einer
+    assert gd._odi([(k * 60_000.0, 91.0 if k in (20, 21) else 95.0) for k in range(60)]) == 1
+
+
+def test_refetch_skips_nights_already_in_the_new_format():
+    days = {f"2026-10-{d:02d}": {"sleep": {"dur": 26000}} for d in range(1, 11)}
+    days["2026-10-05"]["sleep"]["restless"] = 20  # z. B. schon von einem Verlauf-Lauf im neuen Format geholt
+    days["2026-10-06"]["sleep"]["hrLo"] = 48
+    days["2026-10-07"] = {"stats": {"steps": 100}}  # ohne Schlaf: nichts zu holen
+    store = {"days": days}
+    keys = [d.isoformat() for d in puls_sync.refetch_batch(store, {"2026-10-10"})]
+    assert keys == ["2026-10-09", "2026-10-08", "2026-10-04", "2026-10-03", "2026-10-02", "2026-10-01"]
+
+
+def test_inventory_skips_garmin_sleep_need_and_alerts_only_positive():
+    day = dt.date(2026, 11, 8)
+    inv = gd.schema_of(night_payload(day), 3, gd.GARMIN_RATING_KEY)
+    assert "sleepNeed" not in inv["dailySleepDTO"] and "sleepScores" not in inv["dailySleepDTO"]
+    assert "sleepTimeSeconds" in inv["dailySleepDTO"] and "lowestRespirationValue" in inv["dailySleepDTO"]
+    # Puls-Alarme nur als positive Anzahl
+    assert gd.normalize_stats({"abnormalHeartRateAlertsCount": -1, "totalSteps": 10}) == {"steps": 10}

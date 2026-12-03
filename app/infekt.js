@@ -53,14 +53,18 @@ export const FEATURES = [
   { key: 'resp', label: 'Atemfrequenz', prior: 0.9, dir: 1, floor: 0.3, get: (d) => d.resp },
   { key: 'temp', label: 'Hauttemperatur', prior: 1.0, dir: 1, floor: 0.2, get: (d) => d.skinTemp },
   { key: 'spo2', label: 'Sauerstoff', prior: 0.4, dir: -1, floor: 0.7, get: (d) => d.stats?.spo2 },
+  // Optional (nur mit Puls-Kurve der Nacht): tiefster 5-Min.-Puls im Schlaf. Hängt eng mit dem Ruhepuls zusammen –
+  // ist der auch da, zählt dieses Signal nur halb (with: 'rhr').
+  { key: 'hrlo', label: 'Nachtpuls-Tief', prior: 0.6, dir: 1, floor: 1.5, get: (d) => d.hrLo, with: 'rhr' },
 ];
 const FKEYS = FEATURES.map((f) => f.key);
 
 /** Störfaktoren der Nacht davor: Studien-Annahme, wie stark sie die Signale verschieben (in Standardabweichungen). */
 export const CONFOUNDERS = [
-  { key: 'alkohol', label: 'Alkohol am Abend', prior: { hrv: 0.7, rhr: 0.6, temp: 0.2 } },
-  { key: 'hart', label: 'Hartes Training am Vortag', prior: { hrv: 0.4, rhr: 0.3, temp: 0.2 } },
-  { key: 'unterwegs', label: 'Unterwegs / fremdes Bett', prior: { hrv: 0.3, rhr: 0.3 } },
+  // hrlo (Nachtpuls-Tief) reagiert auf dieselben Störfaktoren wie der Ruhepuls
+  { key: 'alkohol', label: 'Alkohol am Abend', prior: { hrv: 0.7, rhr: 0.6, hrlo: 0.6, temp: 0.2 } },
+  { key: 'hart', label: 'Hartes Training am Vortag', prior: { hrv: 0.4, rhr: 0.3, hrlo: 0.3, temp: 0.2 } },
+  { key: 'unterwegs', label: 'Unterwegs / fremdes Bett', prior: { hrv: 0.3, rhr: 0.3, hrlo: 0.3 } },
 ];
 
 const K_PRIOR = 2; // so viele „Studien-Infekte“ zählen gegen deine echten
@@ -230,7 +234,7 @@ export function fitIllness(days, illness = {}) {
         if (xs.length >= 2) obs.push(mean(xs));
       });
       const post = (K_PRIOR * f.prior + obs.reduce((s, x) => s + x, 0)) / (K_PRIOR + obs.length);
-      mu[f.key] = { prior: f.prior, post: clamp(post, 0.1, 3), n: obs.length, mean: obs.length ? mean(obs) : null };
+      mu[f.key] = { prior: f.prior, post: clamp(post, 0.1, 3), n: obs.length, mean: obs.length ? mean(obs) : null, has: raw[fi].some((v) => v != null) };
     });
     return mu;
   };
@@ -268,10 +272,12 @@ export function fitIllness(days, illness = {}) {
     FEATURES.forEach((f, fi) => {
       const x = sm[fi][i];
       if (x == null) return;
-      used++;
+      // eng verwandtes Signal (Nachtpuls-Tief ↔ Ruhepuls): zählt nur halb, wenn das andere auch da ist
+      const half = f.with && sm[FKEYS.indexOf(f.with)]?.[i] != null ? 0.5 : 1;
+      used += half;
       const u = m[f.key].post;
       const xc = clamp(x, -2, 5);
-      const llr = Math.max(-0.6, u * xc - (u * u) / 2);
+      const llr = half * Math.max(-0.6, u * xc - (u * u) / 2);
       sum += llr;
       parts.push({ key: f.key, fi, x, llr });
     });
@@ -426,6 +432,7 @@ export function fitIllness(days, illness = {}) {
     if (f.key === 'rhr') return `Ruhepuls ${signed(v - b.med)} bpm über deinem Normalwert`;
     if (f.key === 'resp') return `Atemfrequenz ${signed(v - b.med, 1)} Atemzüge/Min. gegenüber normal`;
     if (f.key === 'temp') return `Hauttemperatur ${signed(v - b.med, 1)} °C gegenüber normal`;
+    if (f.key === 'hrlo') return `Nachtpuls-Tief ${signed(v - b.med)} bpm über deinem Normalwert`;
     return `Sauerstoffsättigung ${signed(v - b.med, 1)} %-Punkte gegenüber normal`;
   };
   const levelOf = (p) => (p == null ? 0 : p >= th3 ? 3 : p >= threshold ? 2 : p >= th1 ? 1 : 0);

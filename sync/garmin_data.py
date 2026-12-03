@@ -14,6 +14,7 @@ Zeitangaben für den Schlaf sind Minuten relativ zu Mitternacht des Aufwachtags:
 from __future__ import annotations
 
 import datetime as dt
+import re
 import statistics
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -83,9 +84,224 @@ def _find_skin_temp(*sources: dict[str, Any]) -> float | None:
     return None
 
 
+# ---------------------------------------------------------------- Feindaten der Nacht
+#
+# Aus Listen, die get_sleep_data und get_hrv_data ohnehin liefern. Die Feldnamen sind nicht an einer echten
+# Antwort der Venu 4S geprüft (garminconnect typisiert nur die Zusammenfassung) – deshalb defensiv: Fehlt eine
+# Liste oder hat sie ein anderes Format, fehlt nur der abgeleitete Wert, nie die Nacht. Die Inventur
+# (schema_of) zeigt, was Garmin wirklich schickt.
+
+NIGHT_STEP_MIN = 5  # Kurven der Nacht in 5-Minuten-Schritten
+NIGHT_MIN_SLOTS = 12  # Puls-Tief erst ab 1 Std. Puls in der Nacht
+SPO2_MIN_POINTS = 30  # SpO₂-Werte erst ab 30 Messungen in der Nacht
+ODI_DROP = 3  # Abfall um mind. 3 %-Punkte unter die gleitende Basis
+ODI_BASE_MS = 10 * 60 * 1000  # Basis = Median der letzten 10 Min. ohne Abfall
+
+
+def ts_ms(value: Any) -> float | None:
+    """Zeitpunkt in Millisekunden (UTC): Zahl in ms oder GMT-Text '2026-11-08T22:10:00.0'."""
+    v = num(value)
+    if v is not None:
+        return float(v) if v > 1e11 else None  # Sekunden oder Unsinn: nicht raten
+    t = parse_gmt(value)
+    return t.timestamp() * 1000 if t else None
+
+
+def _points(items: Any, value_keys: tuple[str, ...], time_keys: tuple[str, ...], lo: float, hi: float) -> list[tuple[float, float]]:
+    """[(ms, Wert)] aus einer Garmin-Liste von Objekten, nach Zeit sortiert; unplausible Werte fallen weg."""
+    out: list[tuple[float, float]] = []
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        t = next((x for k in time_keys if (x := ts_ms(item.get(k))) is not None), None)
+        v = next((x for k in value_keys if (x := num(item.get(k))) is not None), None)
+        if t is not None and v is not None and lo <= v <= hi:
+            out.append((t, float(v)))
+    out.sort()
+    return out
+
+
+def _find_list(raw: dict[str, Any], primary: str, *needles: str) -> Any:
+    """Liste unter ``primary`` – sonst die erste Liste, deren Name alle ``needles`` enthält (Groß/klein egal)."""
+    if isinstance(raw.get(primary), list):
+        return raw[primary]
+    for key, value in raw.items():
+        if isinstance(value, list) and needles and all(n in str(key).lower() for n in needles):
+            return value
+    return None
+
+
+def _slots(points: list[tuple[float, float]], start_ms: float, end_ms: float) -> dict[int, float]:
+    """Mittelwert je 5-Minuten-Abschnitt ab Einschlafen (nur Punkte innerhalb der Nacht)."""
+    acc: dict[int, list[float]] = {}
+    step = NIGHT_STEP_MIN * 60_000
+    for t, v in points:
+        if start_ms <= t < end_ms:
+            acc.setdefault(int((t - start_ms) // step), []).append(v)
+    return {k: sum(v) / len(v) for k, v in acc.items()}
+
+
+def _curve(slots: dict[int, float]) -> list[int | None] | None:
+    if not slots:
+        return None
+    return [round(slots[k]) if k in slots else None for k in range(max(slots) + 1)]
+
+
+def _deep_intervals(raw: dict[str, Any]) -> list[tuple[float, float]]:
+    out = []
+    for item in raw.get("sleepLevels") or []:
+        if not isinstance(item, dict) or num(item.get("activityLevel")) != 0:
+            continue
+        s, e = ts_ms(item.get("startGMT")), ts_ms(item.get("endGMT"))
+        if s is not None and e is not None and e > s:
+            out.append((s, e))
+    return out
+
+
+def _odi(points: list[tuple[float, float]]) -> int:
+    """Zahl der Abfälle um mind. 3 %-Punkte unter die gleitende Basis (Median der 10 Min. davor, ohne Abfälle).
+    Ein Abfall endet, wenn der Wert wieder bis 1 Punkt an seine Basis herankommt – oder nach 10 Min.: Dann gilt das
+    neue Niveau als Basis (sonst zählte nach einem dauerhaft tieferen Niveau kein weiterer Abfall mehr)."""
+    events = 0
+    base_pts: list[tuple[float, float]] = []
+    event_base: float | None = None
+    event_at = 0.0
+    for t, v in points:
+        base_pts = [p for p in base_pts if p[0] >= t - ODI_BASE_MS]
+        if event_base is not None:
+            if v >= event_base - 1 or t - event_at > ODI_BASE_MS:
+                event_base = None
+                base_pts.append((t, v))
+            continue
+        if len(base_pts) >= 3:
+            base = statistics.median(p[1] for p in base_pts)
+            if v <= base - ODI_DROP:
+                events += 1
+                event_base, event_at = base, t
+                continue
+        base_pts.append((t, v))
+    return events
+
+
+def night_details(
+    raw: dict[str, Any], hrv_raw: Any, start_ms: float | None, end_ms: float | None, keep_curves: bool
+) -> dict[str, Any]:
+    """Puls- und HRV-Verlauf, Unruhe, SpO₂ und Atemspanne einer Nacht – nur Messwerte, jede Bewertung rechnet die App.
+
+    hrLo: tiefster 5-Min.-Schnitt des Schlafpulses, hrLoAt: Anteil der Nacht bis dahin (0–1), hrAvg: Schnitt,
+    hrvDeep: Median der 5-Min.-HRV in Tiefschlaf-Phasen, restless: Unruhe-Momente, spo2Lo: tiefster SpO₂-Wert,
+    spo2Min90: Minuten unter 90 %, odi: Abfälle ≥ 3 % je Stunde Messung, respLo/respHi: Atemspanne.
+    Mit ``keep_curves`` (14 Tage) zusätzlich hrC/hrvC: 5-Min.-Werte ab Einschlafen (None = Lücke).
+    """
+    dto = raw.get("dailySleepDTO") if isinstance(raw.get("dailySleepDTO"), dict) else {}
+    out: dict[str, Any] = {
+        "restless": next((rnd(v, 0) for v in (raw.get("restlessMomentsCount"), dto.get("restlessMomentsCount")) if num(v) is not None), None),
+        "respLo": rnd(dto.get("lowestRespirationValue")),
+        "respHi": rnd(dto.get("highestRespirationValue")),
+    }
+    night = bool(start_ms and end_ms and end_ms > start_ms)
+    if not night:
+        return compact(out)
+    dur_min = (end_ms - start_ms) / 60_000
+
+    # Schlafpuls (etwa alle 2 Min.)
+    hr = _points(_find_list(raw, "sleepHeartRate", "sleep", "heartrate"), ("value",), ("startGMT",), 25, 220)
+    hr_slots = _slots(hr, start_ms, end_ms)
+    if len(hr_slots) >= NIGHT_MIN_SLOTS:
+        low = min(hr_slots, key=lambda k: (hr_slots[k], k))  # gleich tief: der frühere Abschnitt
+        inside = [v for t, v in hr if start_ms <= t < end_ms]
+        out["hrLo"] = round(hr_slots[low])
+        out["hrLoAt"] = round(min(1.0, max(0.0, (low + 0.5) * NIGHT_STEP_MIN / dur_min)), 2)
+        out["hrAvg"] = round(sum(inside) / len(inside))
+        if keep_curves:
+            out["hrC"] = _curve(hr_slots)
+
+    # HRV (RMSSD) alle 5 Min. aus get_hrv_data
+    readings = hrv_raw.get("hrvReadings") if isinstance(hrv_raw, dict) else None
+    hrv = _points(readings, ("hrvValue", "value"), ("readingTimeGMT", "startGMT"), 1, 300)
+    deep = _deep_intervals(raw)
+    in_deep = [v for t, v in hrv if any(s <= t < e for s, e in deep)]
+    if len(in_deep) >= 2:
+        out["hrvDeep"] = round(statistics.median(in_deep))
+    if keep_curves:
+        hrv_slots = _slots(hrv, start_ms, end_ms)
+        if len(hrv_slots) >= NIGHT_MIN_SLOTS:
+            out["hrvC"] = _curve(hrv_slots)
+
+    # SpO₂ (nur bei Pulsoximetrie im Schlaf)
+    spo2 = _points(_find_list(raw, "wellnessEpochSPO2DataDTOList", "spo2", "epoch"), ("spo2Reading", "value"), ("epochTimestamp", "startGMT"), 50, 100)
+    spo2 = [(t, v) for t, v in spo2 if start_ms <= t < end_ms]
+    if len(spo2) >= SPO2_MIN_POINTS:
+        gaps = [b[0] - a[0] for a, b in zip(spo2, spo2[1:]) if b[0] > a[0]]
+        step_min = min(5.0, max(1.0, statistics.median(gaps) / 60_000)) if gaps else 1.0
+        hours = len(spo2) * step_min / 60
+        out["spo2Lo"] = round(min(v for _, v in spo2))
+        out["spo2Min90"] = round(sum(step_min for _, v in spo2 if v < 90))
+        out["odi"] = round(_odi(spo2) / hours, 1) if hours >= 1 else None
+
+    # Atemspanne: aus der Zusammenfassung, sonst aus den Atem-Epochen
+    if out.get("respLo") is None or out.get("respHi") is None:
+        resp = _points(_find_list(raw, "wellnessEpochRespirationDataDTOList", "respiration"), ("respirationValue", "value"), ("startTimeGMT", "startGMT"), 4, 60)
+        resp = [v for t, v in resp if start_ms <= t < end_ms]
+        if len(resp) >= SPO2_MIN_POINTS:
+            out["respLo"] = out.get("respLo") if out.get("respLo") is not None else rnd(min(resp))
+            out["respHi"] = out.get("respHi") if out.get("respHi") is not None else rnd(max(resp))
+    return compact(out)
+
+
+# Schlüssel, die nach einer Garmin-Bewertung aussehen – die Inventur im Speicher lässt sie weg (Puls liest sie nie)
+GARMIN_RATING_KEY = re.compile(r"score|readiness|battery|vo2|feedback|qualifier|insight|baseline|status|need|^bb", re.I)
+
+
+def schema_of(value: Any, depth: int = 3, skip: re.Pattern[str] | None = None) -> Any:
+    """Nur der Aufbau einer Antwort, keine Werte: Schlüsselnamen, Listenlängen und Typen.
+    ``skip``: Schlüssel, die ganz wegfallen (z. B. Garmins Bewertungen)."""
+    if isinstance(value, dict):
+        if depth <= 0:
+            return f"dict[{len(value)}]"
+        return {str(k)[:60]: schema_of(v, depth - 1, skip) for k, v in list(value.items())[:150] if not (skip and skip.search(str(k)))}
+    if isinstance(value, (list, tuple)):
+        out: dict[str, Any] = {"len": len(value)}
+        item = next((x for x in value if x is not None), None)
+        if isinstance(item, dict):
+            out["item"] = schema_of(item, max(depth - 1, 1), skip)
+        elif item is not None:
+            out["item"] = f"list[{len(item)}]" if isinstance(item, (list, tuple)) else _type_name(item)
+        return out
+    return _type_name(value)
+
+
+def _type_name(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return "int"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, str):
+        return "str"
+    return type(value).__name__
+
+
+def watch_sync(raw: Any) -> str | None:
+    """Wann die Uhr zuletzt mit Garmin Connect synchronisiert hat (stats.lastSyncTimestampGMT) – als UTC-Zeit."""
+    if not isinstance(raw, dict):
+        return None
+    ms = ts_ms(raw.get("lastSyncTimestampGMT"))
+    if ms is None:
+        return None
+    return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def normalize_sleep(
-    raw: dict[str, Any] | None, day: dt.date, tz: ZoneInfo, keep_levels: bool
+    raw: dict[str, Any] | None, day: dt.date, tz: ZoneInfo, keep_levels: bool, hrv: Any = None
 ) -> dict[str, Any] | None:
+    """Schlaf einer Nacht. ``hrv`` = Antwort von get_hrv_data (für die HRV im Tiefschlaf und die HRV-Kurve);
+    ``keep_levels`` (14 Tage) behält Schlafphasen und die Puls-/HRV-Kurven der Nacht."""
     if not isinstance(raw, dict):
         return None
     dto = raw.get("dailySleepDTO") or {}
@@ -136,6 +352,8 @@ def normalize_sleep(
                 levels.append([s_min, e_min, SLEEP_LEVELS[int(level)]])
         out["levels"] = levels
 
+    # Feindaten der Nacht (Puls-Tief, HRV im Tiefschlaf, SpO₂, Atemspanne) – Kurven nur mit keep_levels
+    out.update(night_details(raw, hrv, start_ms, end_ms, keep_curves=keep_levels))
     return compact(out)
 
 
@@ -187,6 +405,16 @@ def normalize_stats(raw: dict[str, Any] | None) -> dict[str, Any] | None:
         v = rnd(raw.get(src), digits)
         if v is not None and not (key.startswith("stress") and v < 0):
             out[key] = v
+    # Sitzzeit in Minuten, tiefster SpO₂-Wert des Tages, Puls-Alarme der Uhr (nur wenn es welche gab)
+    sit = num(raw.get("sedentarySeconds"))
+    if sit is not None and 0 <= sit <= 86400:
+        out["sit"] = round(sit / 60)
+    spo2 = rnd(raw.get("lowestSpo2"), 0)
+    if spo2 is not None and 50 <= spo2 <= 100:
+        out["spo2Lo"] = spo2
+    alerts = rnd(raw.get("abnormalHeartRateAlertsCount"), 0)
+    if alerts is not None and 0 < alerts < 1000:
+        out["hrAlerts"] = alerts
     return out or None
 
 
@@ -418,14 +646,17 @@ def build_day(
     return record
 
 
+SLEEP_DETAILS = {"levels", "hrC", "hrvC"}  # Schlafphasen und Kurven der Nacht nur 14 Tage
+
+
 def strip_details(record: dict[str, Any], keep_steps: bool = False) -> dict[str, Any]:
     """Für ältere Tage nur noch Zusammenfassungen behalten (hält die Datei klein).
 
     ``keep_steps``: die Schritte je 15 Minuten bleiben (klein, 96 Zahlen) – für die erwarteten
     Schritte „sonst um diese Uhrzeit“ im Mittags-Hinweis."""
     out = dict(record)
-    if isinstance(out.get("sleep"), dict) and "levels" in out["sleep"]:
-        out["sleep"] = {k: v for k, v in out["sleep"].items() if k != "levels"}
+    if isinstance(out.get("sleep"), dict) and set(out["sleep"]) & SLEEP_DETAILS:
+        out["sleep"] = {k: v for k, v in out["sleep"].items() if k not in SLEEP_DETAILS}
     if isinstance(out.get("hr"), dict) and "series" in out["hr"]:
         out["hr"] = {k: v for k, v in out["hr"].items() if k != "series"}
     out.pop("stressDay", None)

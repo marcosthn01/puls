@@ -806,6 +806,61 @@ export function chronotype(days, i = days.length - 1, span = 42) {
 
 /** Gewichte der Beiträger (zusammen 100). Fehlt ein Beiträger, verteilt Puls sein Gewicht auf die anderen. */
 export const SLEEP_WEIGHTS = { dur: 35, eff: 15, wake: 15, deep: 10, rem: 10, reg: 10, timing: 5 };
+/**
+ * Zusätzliche Beiträger, die nur zählen, wenn die Uhr die Messwerte liefert (sonst bleibt der Score wie bisher):
+ * Erholsamkeit = wann dein Puls in der Nacht zur Ruhe kam (Erholungs-Index). Mit ihm werden alle Teile auf 100 umgerechnet.
+ */
+export const SLEEP_EXTRA = { calm: 5 };
+
+/**
+ * Erholungs-Index (wie Ouras „Recovery Index“): wann in der Nacht dein Puls am tiefsten war (tiefster 5-Min.-Schnitt,
+ * sleep.hrLoAt = Anteil der Nacht). Kommt der Puls vor der Hälfte der Nacht zur Ruhe, hat sich der Körper gut erholt;
+ * kurz vor dem Aufwachen heißt: er war lange beschäftigt (spätes Essen, Alkohol, hartes Training, Infekt).
+ * f (0–1): absolut (bis 50 % voll, ab 90 % null) und – ab 7 eigenen Nächten – gegen deine Basis (Median der letzten
+ * 30 Nächte: bis 5 %-Punkte später voll, ab 35 später null), je zur Hälfte.
+ */
+export const NIGHT_HR = { good: 0.5, zero: 0.9, late: 0.75, later: 0.15, baseNights: 30, baseSpan: 60, minBase: 7 };
+
+export function nightHr(sl, days = [], i = days.length) {
+  if (!sl || !isNum(sl.hrLoAt) || !isNum(sl.hrLo)) return null;
+  const at = clamp(sl.hrLoAt, 0, 1);
+  const span = isNum(sl.bed) && isNum(sl.wake) && sl.wake > sl.bed ? sl.wake - sl.bed : isNum(sl.dur) ? sl.dur / 60 : null;
+  const lowMin = span != null ? Math.round(at * span) : null;
+  const clock = lowMin != null && isNum(sl.bed) ? sl.bed + lowMin : null;
+  const prev = [];
+  for (let k = i - 1; k >= Math.max(0, i - NIGHT_HR.baseSpan) && prev.length < NIGHT_HR.baseNights; k--) {
+    const x = days[k]?.nightHr?.at;
+    if (isNum(x)) prev.push(x);
+  }
+  const base = prev.length >= NIGHT_HR.minBase ? median(prev) : null;
+  const abs = clamp(1 - (at - NIGHT_HR.good) / (NIGHT_HR.zero - NIGHT_HR.good), 0, 1);
+  const rel = base != null ? clamp(1 - (at - base - 0.05) / 0.3, 0, 1) : null;
+  const later = base != null ? at - base : null;
+  const state = at >= NIGHT_HR.late || (later != null && later >= 2 * NIGHT_HR.later) ? 'late' : at >= NIGHT_HR.good || (later != null && later >= NIGHT_HR.later) ? 'later' : 'good';
+  const when = clock != null ? `um ${fmtClock(clock)}` : `nach ${Math.round(at * 100)} % der Nacht`;
+  const usual = base != null ? ` (sonst nach ${Math.round(base * 100)} % der Nacht)` : '';
+  const text = state === 'good'
+    ? `Dein Puls kam ${when} zur Ruhe – früh in der Nacht. Dein Körper konnte sich gut erholen.`
+    : state === 'later'
+      ? `Dein Puls kam erst ${when} zur Ruhe${usual || ` – nach ${Math.round(at * 100)} % der Nacht`}.`
+      : `Dein Puls kam erst ${when} zur Ruhe – kurz vor dem Aufwachen${usual}.`;
+  return {
+    lo: sl.hrLo,
+    at,
+    avg: isNum(sl.hrAvg) ? sl.hrAvg : null,
+    lowMin,
+    clock,
+    base,
+    n: prev.length,
+    later,
+    f: rel != null ? (abs + rel) / 2 : abs,
+    state,
+    text,
+    tip: state === 'good' ? '' : 'Spätes Essen, Alkohol und hartes Training am Abend halten den Puls oft länger hoch.',
+    hrvDeep: isNum(sl.hrvDeep) ? sl.hrvDeep : null,
+    restless: isNum(sl.restless) ? sl.restless : null,
+  };
+}
 const STAGE_PRIOR = { deep: { mean: 16, sd: 5 }, rem: { mean: 21, sd: 5 } }; // Startwerte am Handgelenk, zählen wie 5 Nächte
 export const SLEEP_LEVELS = [
   { min: 85, key: 'veryhigh', label: 'sehr hoch' },
@@ -926,9 +981,17 @@ export function sleepScore(d, model) {
     add('timing', 'Timing', 1 - (Math.abs(dm) - 60) / 120, `Mitte ${fmtClock(mid)}`, `dein Chronotyp: ${fmtClock(ch.msfSc)}`, `Schlafmitte ${minText(dm)} ${dm < 0 ? 'früher' : 'später'} als dein Chronotyp (${fmtClock(ch.msfSc)})`);
   }
 
+  // Erholsamkeit: wann der Puls in der Nacht zur Ruhe kam (nur mit Puls-Kurve der Nacht)
+  const nh = d.nightHr;
+  if (nh) {
+    const pctAt = `${Math.round(nh.at * 100)} %`;
+    add('calm', 'Erholsamkeit', nh.f, nh.clock != null ? `Puls-Tief ${fmtClock(nh.clock)}` : `Puls-Tief nach ${pctAt}`, `nach ${pctAt} der Nacht${nh.base != null ? ` · sonst ${Math.round(nh.base * 100)} %` : ' · gut: vor 50 %'}`, `Puls kam erst spät zur Ruhe (${nh.clock != null ? `${fmtClock(nh.clock)}, ` : ''}nach ${pctAt} der Nacht)`);
+  }
+
   // Umgewichten und auf ganze Punkte verteilen: Summe der Beiträger = Score
-  const wsum = parts.reduce((s, p) => s + SLEEP_WEIGHTS[p.key], 0);
-  const maxes = apportion(parts.map((p) => (100 * SLEEP_WEIGHTS[p.key]) / wsum), 100);
+  const W = { ...SLEEP_WEIGHTS, ...SLEEP_EXTRA };
+  const wsum = parts.reduce((s, p) => s + W[p.key], 0);
+  const maxes = apportion(parts.map((p) => (100 * W[p.key]) / wsum), 100);
   parts.forEach((p, k) => {
     p.max = maxes[k];
     p.points = clamp(Math.round(p.f * p.max), 0, p.max);
@@ -943,7 +1006,7 @@ export function sleepScore(d, model) {
     label: lvl.label,
     parts,
     missing: Object.keys(SLEEP_WEIGHTS).filter((k) => !parts.some((p) => p.key === k)),
-    reweighted: wsum < 100,
+    reweighted: Object.keys(SLEEP_WEIGHTS).some((k) => !parts.some((p) => p.key === k)),
     top: top ? { key: top.key, minus: top.minus, why: top.why } : null,
     text: top ? `−${top.minus} P.: ${top.why}` : null,
   };
@@ -1104,6 +1167,7 @@ function computeDay(i, date, raw, days, S) {
     rhr: firstNum(sl?.rhr, raw.stats?.rhr, raw.hr?.rhr),
     resp: firstNum(sl?.resp),
     skinTemp: firstNum(sl?.skinTemp),
+    hrLo: firstNum(sl?.hrLo), // tiefster 5-Min.-Schnitt des Schlafpulses (optionales Infekt-Signal)
   };
 
   // Belastung
@@ -1133,6 +1197,8 @@ function computeDay(i, date, raw, days, S) {
   } else {
     d.sleepMin = null;
   }
+  // Puls in der Nacht: Tiefpunkt und wann er kam (Erholungs-Index)
+  d.nightHr = nightHr(sl, days, i);
 
   // Regelmäßigkeit (SRI, 7 und 14 Tage) und Basis für Tief- und REM-Anteil
   d.sleepIv = asleepIntervals(sl);
@@ -1216,7 +1282,9 @@ export const RECOVERY = {
   innov: 2.5, // Innovationstest: Abweichung vom erwarteten Niveau in Standardabweichungen (eine Nacht oder zwei zusammen)
   innovEach: 1, // beim Zwei-Nächte-Test muss jede Nacht für sich mindestens 1 Standardabweichung darunter liegen
   jump: 1, // dann darf das Niveau nach unten springen: P + r (stufenlos ab −2), der Filter glättet echte Einbrüche nicht weg
-  w: { hrv: 0.34, rhr: 0.1, sleep: 0.14 }, // Gewicht je z-Wert in S
+  w: { hrv: 0.34, rhr: 0.1, sleep: 0.14, calm: 0.05 }, // Gewicht je z-Wert in S (calm: Erholungs-Index, nur mit Puls-Kurve der Nacht)
+  calmFloor: 0.08, // Mindest-Streuung des Puls-Tief-Zeitpunkts (Anteil der Nacht)
+  calmMin: 7, // Erholungs-Index zählt ab 7 eigenen Nächten
   lambda: 0.3, // Korrelation der z-Werte, zur Einheitsmatrix geschrumpft
   corrDays: 90,
   corrMin: 20,
@@ -1413,7 +1481,13 @@ function recoveryDay(d, i, days, ctx) {
     if (sleepZ != null) {
       comps.push({ key: 'sleep', w: W.sleep, z: sleepZ, value: d.sleepMin, ref: d.need.total, err: (RECOVERY.noise.sleep / sleepSd) ** 2 });
     }
-    d.rz = Object.fromEntries(comps.map((c) => [c.key, c.z]));
+    // Kleiner Beitrag: kam der Puls früher zur Ruhe als sonst (Erholungs-Index gegen deine Basis)?
+    const calmBase = d.nightHr ? robustBase(days, i, (x) => x.nightHr?.at, mask, RECOVERY.calmFloor, RECOVERY.calmMin) : null;
+    if (calmBase && comps.length) {
+      const z = clamp((calmBase.mean - d.nightHr.at) / calmBase.sd, -2.5, 2.5);
+      comps.push({ key: 'calm', w: W.calm, z, value: d.nightHr.at, ref: calmBase.mean, clock: d.nightHr.clock, err: 0.25 + Math.PI / (2 * calmBase.n) });
+    }
+    d.rz = Object.fromEntries(comps.filter((c) => c.key !== 'calm').map((c) => [c.key, c.z]));
     if (comps.some((c) => c.key === 'hrv' || c.key === 'sleep')) {
       // Korrelation korrigieren: zwei Werte, die dasselbe sagen, zählen nicht doppelt
       const R = ctx.corr(i);
@@ -1575,7 +1649,7 @@ function scoreDay(i, days, S, ctx) {
 // ---------------------------------------------------------------- Infekt-Frühwarnung
 
 export const ILL_LEVELS = Infekt.LEVEL_LABELS;
-export const ILL_LABELS = { rhr: 'Ruhepuls', hrv: 'HRV', resp: 'Atemfrequenz', temp: 'Hauttemperatur', spo2: 'Sauerstoffsättigung', feel: 'Dein Gefühl' };
+export const ILL_LABELS = { rhr: 'Ruhepuls', hrv: 'HRV', resp: 'Atemfrequenz', temp: 'Hauttemperatur', spo2: 'Sauerstoffsättigung', hrlo: 'Nachtpuls-Tief', feel: 'Dein Gefühl' };
 export { illnessBlock } from './infekt.js';
 
 /**
@@ -1656,6 +1730,12 @@ function cleanList(obj, key, ok) {
   const { [key]: list, ...rest } = obj;
   return Array.isArray(list) ? { ...rest, [key]: list.filter(ok) } : rest;
 }
+/** Kurven der Nacht: kaputte Einträge werden zur Lücke (null) statt zu verschwinden – sonst verrutscht die Zeitachse. */
+function cleanCurve(obj, key) {
+  if (!isObj(obj) || !(key in obj)) return obj;
+  const { [key]: list, ...rest } = obj;
+  return Array.isArray(list) ? { ...rest, [key]: list.map((v) => (isNum(v) ? v : null)) } : rest;
+}
 
 /**
  * Entschlüsselte Daten vor der Auswertung prüfen: nur echte Tage bis morgen (JJJJ-MM-TT), jeder Tag ein Objekt,
@@ -1679,7 +1759,7 @@ export function sanitizeStore(store, { now = new Date() } = {}) {
     }
     if ('acts' in d) d = { ...d, acts: Array.isArray(d.acts) ? d.acts.filter(isObj) : [] };
     d = dropGarminScores(d);
-    if (isObj(d.sleep)) d = { ...d, sleep: cleanList(d.sleep, 'levels', isLevel) };
+    if (isObj(d.sleep)) d = { ...d, sleep: ['hrC', 'hrvC'].reduce((x, k) => cleanCurve(x, k), cleanList(d.sleep, 'levels', isLevel)) };
     if (isObj(d.hr)) d = { ...d, hr: cleanList(d.hr, 'series', isPair) };
     if (isObj(d.stressDay)) d = { ...d, stressDay: cleanList(d.stressDay, 'stress', isPair) };
     days[k] = d;
@@ -2303,7 +2383,7 @@ export function bodyLine(bv) {
 
 export function keyStats(model, i, { partial = false } = {}) {
   const d = model.days[i];
-  const dayTotals = new Set(['strain', 'kcal', 'steps']);
+  const dayTotals = new Set(['strain', 'kcal', 'steps', 'sit']);
   const days = model.days;
   const avg = (f) => {
     const v = [];
@@ -2324,6 +2404,7 @@ export function keyStats(model, i, { partial = false } = {}) {
     ['kcal', 'Kalorien', 'kcal', (x) => x.stats?.kcal, null, 0],
     ['steps', 'Schritte', '', (x) => x.stats?.steps, true, 0],
     ['stress', 'Stress', '', (x) => x.stats?.stress, false, 0],
+    ['sit', 'Sitzzeit', 'Std.', (x) => x.stats?.sit, false, 'dur'], // Garmin: sedentarySeconds (in Min. gespeichert)
   ];
   return rows
     .map(([key, label, unit, f, higherBetter, digits]) => {
@@ -3315,6 +3396,7 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
       if (c.key === 'hrv') L(`- HRV ${fmtN(c.value)} ms${isNum(c.level) ? `, gefiltertes Niveau ${fmtN(c.level)} ms` : ''}, normal ${fmtN(c.ref)} ms (${signed(100 * ((c.level ?? c.value) / c.ref - 1))} %), ${pts(c)}.`);
       if (c.key === 'rhr') L(`- Ruhepuls ${fmtN(c.value)} bpm, normal ${fmtN(c.ref, 1)} bpm, ${pts(c)}.`);
       if (c.key === 'sleep') L(`- Schlaf ${fmtDur(c.value)} von ${fmtDur(c.ref)} Std. Bedarf (${fmtN(d.perf)} %), ${pts(c)}.`);
+      if (c.key === 'calm') L(`- Erholungs-Index: Puls-Tief nach ${fmtN(100 * c.value)} % der Nacht, sonst ${fmtN(100 * c.ref)} %, ${pts(c)}.`);
     }
     if (isNum(d.hrv) && !d.comps.some((c) => c.key === 'hrv')) L(`- HRV ${fmtN(d.hrv)} ms zählt noch nicht: Puls lernt die eigene Basis (${d.base.hrvDays} von 5 Nächten).`);
     if (d.hrvAcute) L('- HRV heute deutlich unter dem erwarteten Niveau (akuter Einbruch, z. B. Alkohol oder Infekt-Beginn).');
@@ -3369,7 +3451,14 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
     L(`Letzte Nacht: ${night.join(', ')}`.replace(/\.?$/, '.'));
     const sc = d.sleepScore;
     if (sc) L(`Schlaf-Score (von Puls berechnet, 0–100): ${sc.value} (${sc.label}) – ${sc.parts.map((p) => `${p.label} ${p.points}/${p.max}`).join(', ')}${sc.reweighted ? ' (umgewichtet, es fehlen Teile)' : ''}${sc.top ? `; größter Abzug ${sc.text}` : ''}.`);
+    const nh = d.nightHr;
+    if (nh) L(`Puls in der Nacht: Tief ${nh.lo} bpm${nh.clock != null ? ` um ${fmtClock(nh.clock)}` : ''} (nach ${fmtN(100 * nh.at)} % der Nacht${nh.base != null ? `, sonst ${fmtN(100 * nh.base)} %` : ''})${isNum(nh.avg) ? `, Ø ${nh.avg} bpm` : ''}${isNum(nh.hrvDeep) ? `; HRV im Tiefschlaf ${nh.hrvDeep} ms` : ''}${isNum(nh.restless) ? `; ${nh.restless} unruhige Momente` : ''}.`);
   }
+  const dst = d.stats || {};
+  const extra = [isNum(dst.sit) ? `Sitzzeit ${fmtDur(dst.sit)} Std.` : null, isNum(dst.spo2Lo) ? `tiefste SpO₂ des Tages ${dst.spo2Lo} %` : null, isNum(dst.hrAlerts) && dst.hrAlerts > 0 ? `${dst.hrAlerts}× Puls-Alarm der Uhr (ungewöhnlicher Puls in Ruhe)` : null].filter(Boolean);
+  if (extra.length) L(`Tageswerte: ${extra.join(', ')}.`);
+  const br = breathing(model, i);
+  if (br) L(`Atmung nachts (30 Nächte, am Handgelenk gemessen): ${br.label}${isNum(br.resp.base) ? `, normal ${fmtN(br.resp.base, 1)}/Min.` : ''}${br.spo2 ? `, SpO₂-Abfälle in ${br.spo2.flagged} von ${br.nSpo2} Nächten` : ''}${br.reasons.length ? ` – ${br.reasons.join(' ')}` : ''}`.replace(/\.?$/, '.'));
   const ch = chronotype(model.days, i);
   if (ch.ready) L(`Chronotyp: ${ch.label} (Schlafmitte an freien Tagen ${fmtClock(ch.msfSc)}, korrigiert um Nachholschlaf; an Arbeitstagen ${fmtClock(ch.msw)}), sozialer Jetlag ${fmtDur(ch.jetlag)} Std.${ch.jetlag >= 60 ? ' – ab 1 Std. ein Hinweis.' : ''}`);
   const v = vitals(model, i);
@@ -3535,6 +3624,10 @@ export function recoveryDrivers(d) {
     } else if (c.key === 'sleep') {
       const p = isNum(c.value) && c.ref > 0 ? 100 * (c.value / c.ref - 1) : null;
       out.push({ key: 'sleep', label: `Schlaf ${Math.round(d.perf)} %`, good: impact >= 0, neutral: flat(c, d.perf >= 80 && d.perf < 90), impact, dir: dirOf(p, 0.5) });
+    } else if (c.key === 'calm') {
+      // Pfeil nach oben = Puls kam später zur Ruhe (schlecht), nach unten = früher
+      const p = Math.round(100 * (c.value - c.ref));
+      out.push({ key: 'calm', label: `Puls-Tief ${p > 0 ? 'später' : p < 0 ? 'früher' : 'wie sonst'}`, good: impact >= 0, neutral: flat(c, Math.abs(p) < 5), impact, dir: dirOf(p, 5) });
     }
   }
   for (const p of d.penalties || []) {
@@ -3577,7 +3670,7 @@ export function stressPeak(series) {
 export function recoveryShares(model, i = model.days.length - 1, span = 60) {
   const ds = model.days.slice(Math.max(0, i - span + 1), i + 1).filter((d) => d.recMethod === 'kalman' && d.recovery != null && !d.masked);
   if (ds.length < 14) return null;
-  const keys = ['hrv', 'rhr', 'sleep', 'vitals'];
+  const keys = ['hrv', 'rhr', 'sleep', 'calm', 'vitals'];
   const pts = (d, k) => (k === 'vitals' ? d.penalties.reduce((s, p) => s + (p.pts || 0), 0) : d.comps.find((c) => c.key === k)?.pts ?? 0);
   const cols = keys.map((k) => ds.map((d) => pts(d, k)));
   const tot = ds.map((_, j) => cols.reduce((s, c) => s + c[j], 0));
@@ -3605,4 +3698,155 @@ export function recoveryChange(model, i = model.days.length - 1) {
   const delta = d.recovery - y.recovery;
   const same = Math.abs(delta) < swc;
   return { delta, swc, same, text: same ? 'unverändert' : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} seit gestern` };
+}
+
+// ---------------------------------------------------------------- Atmung in der Nacht
+
+/**
+ * Atmung nachts (30 Nächte): Atemfrequenz mit Spanne und – bei Pulsoximetrie im Schlaf – Sauerstoff-Abfälle.
+ * Gemessen am Handgelenk, daher bewusst zurückhaltend: eine einzelne Nacht stuft nie hoch, erst wiederholte
+ * Auffälligkeiten. SpO₂ einer Nacht auffällig: ≥ 5 Abfälle (≥ 3 %) pro Stunde oder ≥ 10 Min. unter 90 %;
+ * deutlich: ≥ 15 pro Stunde oder ≥ 30 Min. (Grenzen wie beim Schlafapnoe-Screening, ODI ≥ 5 / ≥ 15).
+ */
+export const BREATH = { nights: 30, min: 7, odi: [5, 15], t90: [10, 30], respUp: 2, respHigh: 20, respNights: 3, watch: 4, doctor: 4, slope: 1.5 };
+export const BREATH_LEVELS = { ok: 'unauffällig', watch: 'beobachten', doctor: 'ärztlich abklären' };
+export const BREATH_HINT = 'Gemessen am Handgelenk: Bewegung, Kälte und ein locker sitzendes Armband können die Werte verfälschen. Kein medizinischer Befund.';
+
+export function breathing(model, i = model.days.length - 1) {
+  const days = (model?.days || []).slice(Math.max(0, i - BREATH.nights + 1), i + 1);
+  const nights = days
+    .filter((d) => d.sleep)
+    .map((d) => {
+      const sl = d.sleep;
+      const odi = isNum(sl.odi) ? sl.odi : null;
+      const t90 = isNum(sl.spo2Min90) ? sl.spo2Min90 : null;
+      const hasSpo2 = odi != null || t90 != null;
+      return {
+        date: d.date,
+        i: d.i,
+        resp: isNum(d.resp) ? d.resp : null,
+        lo: isNum(sl.respLo) ? sl.respLo : null,
+        hi: isNum(sl.respHi) ? sl.respHi : null,
+        spo2Lo: isNum(sl.spo2Lo) ? sl.spo2Lo : null,
+        odi,
+        t90,
+        hasSpo2,
+        flag: hasSpo2 && ((odi ?? 0) >= BREATH.odi[0] || (t90 ?? 0) >= BREATH.t90[0]),
+        strong: hasSpo2 && ((odi ?? 0) >= BREATH.odi[1] || (t90 ?? 0) >= BREATH.t90[1]),
+      };
+    });
+  const resp = nights.filter((n) => n.resp != null);
+  const spo2 = nights.filter((n) => n.hasSpo2);
+  if (resp.length < BREATH.min && spo2.length < BREATH.min) return null;
+
+  const reasons = [];
+  let level = 'ok';
+  const up = (to) => {
+    if (to === 'doctor' || (to === 'watch' && level === 'ok')) level = to;
+  };
+  // Atemfrequenz: letzte 7 Nächte gegen die Nächte davor, Trend über 30 Nächte, dauerhaft hoch
+  let base = null;
+  let trendPer30 = null;
+  if (resp.length >= BREATH.min) {
+    const recent = resp.slice(-7);
+    const before = resp.slice(0, -7);
+    base = median((before.length >= BREATH.min ? before : resp).map((n) => n.resp));
+    const high = recent.filter((n) => n.resp - base >= BREATH.respUp);
+    if (before.length >= BREATH.min && high.length >= BREATH.respNights) {
+      up('watch');
+      reasons.push(`In ${high.length} der letzten ${recent.length} Nächte atmest du deutlich schneller als sonst (normal ${de(base)}/Min.) – oft ein Infekt-Zeichen.`);
+    }
+    if (resp.length >= 14) {
+      const ts = theilSen(resp.map((n) => n.i), resp.map((n) => n.resp));
+      trendPer30 = ts ? ts.slope * 30 : null;
+      if (trendPer30 != null && trendPer30 >= BREATH.slope) {
+        up('watch');
+        reasons.push(`Deine Atemfrequenz steigt seit Wochen (+${de(trendPer30)}/Min. in 30 Nächten).`);
+      }
+      const m14 = median(resp.slice(-14).map((n) => n.resp));
+      if (m14 > BREATH.respHigh) {
+        up('watch');
+        reasons.push(`Im Schnitt über ${BREATH.respHigh} Atemzüge pro Minute im Schlaf (${de(m14)}/Min.) – höher als bei den meisten Erwachsenen.`);
+      }
+    }
+  }
+  // Sauerstoff: nur wiederholte Abfälle zählen
+  const flagged = spo2.filter((n) => n.flag).length;
+  const strong = spo2.filter((n) => n.strong).length;
+  if (spo2.length >= BREATH.min) {
+    if (strong >= BREATH.doctor) {
+      up('doctor');
+      reasons.push(`In ${strong} von ${spo2.length} Nächten sank dein Sauerstoff sehr oft (≥ ${BREATH.odi[1]} Abfälle pro Stunde oder ≥ ${BREATH.t90[1]} Min. unter 90 %).`);
+    } else if (flagged >= BREATH.watch || strong >= 2) {
+      up('watch');
+      reasons.push(`In ${flagged} von ${spo2.length} Nächten sank dein Sauerstoff öfter (≥ ${BREATH.odi[0]} Abfälle pro Stunde oder ≥ ${BREATH.t90[0]} Min. unter 90 %).`);
+    }
+  }
+  const text = level === 'doctor'
+    ? 'Dein Sauerstoff sinkt im Schlaf wiederholt. Das kann auf Atemaussetzer hindeuten – lass es ärztlich abklären (z. B. mit einem Schlaf-Screening).'
+    : level === 'watch'
+      ? 'Einige Nächte fallen auf. Beobachte es weiter – oft stecken ein Infekt, Alkohol, die Schlafposition oder ein locker sitzendes Armband dahinter.'
+      : 'In den letzten 30 Nächten keine wiederholten Auffälligkeiten.';
+  const last = nights[nights.length - 1] || null;
+  return {
+    level,
+    label: BREATH_LEVELS[level],
+    text,
+    reasons,
+    hint: BREATH_HINT,
+    nights,
+    n: nights.length,
+    nResp: resp.length,
+    nSpo2: spo2.length,
+    resp: { base, trend: trendPer30, now: last?.resp ?? null, lo: last?.lo ?? null, hi: last?.hi ?? null },
+    spo2: spo2.length ? { flagged, strong, lo: Math.min(...spo2.map((n) => n.spo2Lo ?? 100)), odi: median(spo2.map((n) => n.odi).filter(isNum)) } : null,
+  };
+}
+
+// ---------------------------------------------------------------- Abdeckung: welche Messwerte liefert deine Uhr?
+
+/** Messwerte, die nicht jede Uhr (oder Einstellung) liefert – je Nacht bzw. Tag gezählt. */
+export const COVERAGE = [
+  { key: 'hrLo', label: 'Puls-Kurve der Nacht', get: (d) => d.sleep?.hrLo },
+  { key: 'hrvDeep', label: 'HRV im Tiefschlaf', get: (d) => d.sleep?.hrvDeep },
+  { key: 'restless', label: 'Unruhe im Schlaf', get: (d) => d.sleep?.restless },
+  { key: 'resp', label: 'Atemfrequenz', get: (d) => d.resp },
+  { key: 'respLo', label: 'Atemspanne', get: (d) => d.sleep?.respLo },
+  { key: 'spo2', label: 'SpO₂ in der Nacht', get: (d) => d.sleep?.spo2Lo },
+  { key: 'temp', label: 'Hauttemperatur', get: (d) => d.skinTemp },
+  { key: 'sit', label: 'Sitzzeit', get: (d) => d.stats?.sit, day: true },
+];
+
+/** Abdeckung der letzten ``n`` Tage: { nights, items: [{ key, label, n, of, unit: 'Nächten'|'Tagen' }] }. */
+export function dataCoverage(model, i = (model?.days?.length ?? 0) - 1, n = 30) {
+  const days = (model?.days || []).slice(Math.max(0, i - n + 1), i + 1);
+  const nights = days.filter((d) => d.sleep);
+  const withStats = days.filter((d) => isObj(d.raw?.stats) && Object.keys(d.raw.stats).length);
+  return {
+    days: days.length,
+    nights: nights.length,
+    items: COVERAGE.map((c) => {
+      const pool = c.day ? withStats : nights;
+      return { key: c.key, label: c.label, n: pool.filter((d) => isNum(c.get(d))).length, of: pool.length, unit: c.day ? 'Tagen' : 'Nächten' };
+    }),
+  };
+}
+
+// ---------------------------------------------------------------- Wann hat die Uhr zuletzt synchronisiert?
+
+const agoText = (h) => (h < 1 ? 'weniger als 1 Std.' : h < 48 ? `${Math.round(h)} Std.` : `${Math.round(h / 24)} Tagen`);
+
+/**
+ * Letzte Synchronisierung der Uhr mit Garmin Connect (store.watchSync, beim letzten Abruf gelesen) – häufigster Grund
+ * für „fehlende“ Nächte. Hinweis nur, wenn die Uhr schon beim letzten Abruf länger nicht synchronisiert hatte (sonst
+ * ist eher der Abruf alt) und jetzt seit ≥ 12 Std. – oder ≥ 3 Std., wenn die letzte Nacht fehlt.
+ */
+export function watchSyncState(store, now = new Date(), { nightMissing = false } = {}) {
+  const t = Date.parse(store?.watchSync || '');
+  if (!Number.isFinite(t)) return null;
+  const hours = Math.max(0, (now.getTime() - t) / 3600000);
+  const seen = Date.parse(store?.garminAt || store?.generated || '');
+  const gap = Number.isFinite(seen) ? (seen - t) / 3600000 : hours;
+  const stale = gap >= 2 && (hours >= 12 || (nightMissing && hours >= 3));
+  return { at: new Date(t).toISOString(), hours, stale, ago: agoText(hours), text: `Uhr zuletzt synchronisiert vor ${agoText(hours)} – Garmin Connect kurz öffnen` };
 }

@@ -824,6 +824,81 @@ export function hypnogram(levels, bedMin, clock) {
   return `<svg class="chart hypno" viewBox="0 0 ${W} ${height}" role="img" aria-label="Schlafphasen">${rows}${hours.join('')}${step}${segs}</svg>`;
 }
 
+/**
+ * Puls und HRV in der Nacht (5-Min.-Werte ab dem Einschlafen, null = Lücke) – gleiche Zeitachse wie das Hypnogramm
+ * (links 44 px Rand, ``end`` = Länge der Nacht in Min.), damit beide Karten untereinander passen. Puls mit Achse links,
+ * HRV mit eigener Skala (Werte im Tooltip). Der Tiefpunkt (``low``: { min, bpm }) ist markiert.
+ */
+export function nightCurve({ hr = [], hrv = [], bed, end, low = null, step = 5 }, clock) {
+  const height = 150;
+  const left = 44;
+  const top = 14;
+  const bottom = height - 18;
+  const n = Math.max(hr.length, hrv.length);
+  // Achse = Länge der Nacht wie im Hypnogramm; Werte danach (Kurve länger als die Phasen) fallen weg statt am Rand zu kleben
+  const span = end > 0 ? end : Math.max(n * step, 1);
+  const x = (m) => left + (Math.min(span, Math.max(0, m)) / span) * (W - left - 4);
+  const at = (k) => k * step + step / 2; // Mitte des 5-Min.-Fensters
+  const ok = (v) => Number.isFinite(v);
+  const inside = (k) => at(k) <= span;
+  hr = hr.map((v, k) => (ok(v) && inside(k) ? v : null));
+  hrv = hrv.map((v, k) => (ok(v) && inside(k) ? v : null));
+  const scale = (vals, pad) => {
+    const lo = Math.min(...vals) - pad;
+    const hi = Math.max(...vals) + pad;
+    return { lo, hi, y: (v) => bottom - ((v - lo) / (hi - lo || 1)) * (bottom - top) };
+  };
+  const hrs = hr.filter(ok);
+  const hvs = hrv.filter(ok);
+  if (hrs.length < 2 && hvs.length < 2) return '';
+  const H = hrs.length >= 2 ? scale(hrs, 4) : null;
+  const V = hvs.length >= 2 ? scale(hvs, 6) : null;
+  const path = (vals, y) => {
+    let d = '';
+    let pen = false;
+    vals.forEach((v, k) => {
+      if (!ok(v)) {
+        pen = false;
+        return;
+      }
+      d += `${pen ? 'L' : 'M'}${f1(x(at(k)))},${f1(y(v))}`;
+      pen = true;
+    });
+    return d;
+  };
+  const hours = [];
+  if (Number.isFinite(bed)) {
+    for (let t = Math.ceil(bed / 60) * 60; t < bed + span; t += 120) {
+      hours.push(`<line x1="${f1(x(t - bed))}" x2="${f1(x(t - bed))}" y1="${top}" y2="${bottom}" stroke="var(--grid)" stroke-dasharray="2 4"/><text x="${f1(x(t - bed))}" y="${height - 4}" class="axis" text-anchor="middle">${clock(t)}</text>`);
+    }
+  }
+  const ticks = H ? niceTicks(H.lo, H.hi) : [];
+  const grid = ticks
+    .map((v) => `<line x1="${left}" x2="${W}" y1="${f1(H.y(v))}" y2="${f1(H.y(v))}" stroke="var(--grid)" stroke-opacity=".6"/><text x="0" y="${f1(H.y(v) + 4)}" class="axis" text-anchor="start">${esc(deNum(v))}${v === Math.max(...ticks) ? ' bpm' : ''}</text>`)
+    .join('');
+  const hvLine = V ? `<path d="${path(hrv, V.y)}" fill="none" stroke="var(--c-sleep)" stroke-width="1.5" stroke-opacity=".9" stroke-linecap="round" stroke-linejoin="round"/>` : '';
+  const hrLine = H ? `<path class="draw" pathLength="1" d="${path(hr, H.y)}" fill="none" stroke="var(--c-hr)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>` : '';
+  let mark = '';
+  if (H && low && ok(low.min) && ok(low.bpm)) {
+    const px = x(low.min);
+    const py = H.y(low.bpm);
+    const label = `Tief ${Math.round(low.bpm)}${Number.isFinite(bed) ? ` · ${clock(bed + low.min)}` : ''}`;
+    const anchor = px > W - 70 ? 'end' : px < left + 40 ? 'start' : 'middle';
+    mark = `<line x1="${f1(px)}" x2="${f1(px)}" y1="${f1(py)}" y2="${bottom}" stroke="var(--green)" stroke-opacity=".6" stroke-dasharray="2 3"/><circle class="nc-low" cx="${f1(px)}" cy="${f1(py)}" r="4" fill="var(--green)" stroke="var(--card)" stroke-width="1.5"/><text x="${f1(px)}" y="${f1(Math.min(bottom - 4, py + 16))}" class="axis endval" text-anchor="${anchor}" stroke="var(--halo, var(--card))" stroke-width="3" stroke-linejoin="round" paint-order="stroke">${esc(label)}</text>`;
+  }
+  // Tooltip: Uhrzeit, Puls und HRV je 5-Min.-Fenster
+  const pts = [];
+  for (let k = 0; k < n; k++) {
+    const h = hr[k];
+    const v = hrv[k];
+    if (!ok(h) && !ok(v)) continue;
+    const py = H && ok(h) ? H.y(h) : V && ok(v) ? V.y(v) : bottom;
+    pts.push(`${f1(x(at(k)))}:${f1(py)}:${Math.round((bed || 0) + at(k))}:${ok(h) ? Math.round(h) : -1}:${ok(v) ? Math.round(v) : -1}`);
+  }
+  return `<div class="tipwrap"><svg class="chart nightc" viewBox="0 0 ${W} ${height}" role="img" aria-label="Puls und HRV in der Nacht" data-tip="night" data-pts="${pts.join('|')}">${grid}${hours.join('')}${hvLine}${hrLine}${mark}
+    <g class="tipcur" visibility="hidden"><line x1="0" x2="0" y1="${top}" y2="${bottom}" stroke="var(--text)" stroke-opacity=".5" stroke-width="1"/><circle r="3.5" cx="0" cy="0" fill="var(--text)" stroke="var(--card)" stroke-width="1.5"/></g></svg><div class="tip" hidden></div></div>`;
+}
+
 /** Zone eines Pulswerts (0–4) oder −1 unter Zone 1. */
 const zoneOfHr = (v, zones) => {
   for (let z = zones.length - 1; z >= 0; z--) if (v >= zones[z].lo) return z;
@@ -1042,7 +1117,9 @@ function showTip(svg, clientX) {
   const box = svg.parentElement?.querySelector('.tip');
   if (!box) return;
   const act = acts.find((x) => min >= x.f && min <= x.t);
-  box.innerHTML = `<b>${esc(clockOf(min))}</b> · ${bpm} bpm${zone > 0 ? ` · Zone ${zone}` : ''}${act ? `<span>${esc(act.l)}</span>` : ''}`;
+  // Nachtkurve: der 5. Wert ist die HRV (−1 = keine Messung)
+  if (svg.dataset.tip === 'night') box.innerHTML = `<b>${esc(clockOf(min))}</b>${bpm >= 0 ? ` · ${bpm} bpm` : ''}${zone >= 0 ? ` · HRV ${zone} ms` : ''}`;
+  else box.innerHTML = `<b>${esc(clockOf(min))}</b> · ${bpm} bpm${zone > 0 ? ` · Zone ${zone}` : ''}${act ? `<span>${esc(act.l)}</span>` : ''}`;
   box.hidden = false;
   const w = box.offsetWidth || 120;
   const left = Math.max(0, Math.min(r.width - w, (px / W) * r.width - w / 2));

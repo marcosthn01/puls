@@ -206,7 +206,15 @@ const METRICS = [
   { key: 'rhr', label: 'Ruhepuls', unit: 'bpm', get: (x) => x.rhr, good: -1, digits: 1 },
   { key: 'deep', label: 'Tiefschlaf', unit: '%-Pkt.', get: (x) => x.stages?.deep, good: 1, digits: 1 },
   { key: 'perf', label: 'Schlaf', unit: '%', get: (x) => x.perf, good: 1, digits: 0 },
+  // Wann der Puls in der Nacht zur Ruhe kam (Minuten nach dem Einschlafen) – nur mit Puls-Kurve der Nacht
+  { key: 'calm', label: 'Puls-Tief', unit: 'Min.', get: (x) => x.nightHr?.lowMin, good: -1, digits: 0 },
 ];
+
+/** „Puls-Tief 40 Min. später“ – ab 10 Min. Unterschied, sonst leer. */
+export function calmText(eff) {
+  if (!eff || !isNum(eff.diff) || Math.abs(eff.diff) < 10) return '';
+  return `Puls-Tief ${Math.round(Math.abs(eff.diff))} Min. ${eff.diff > 0 ? 'später' : 'früher'}`;
+}
 
 function compare(yes, no) {
   const out = {};
@@ -325,7 +333,7 @@ export function lateMeal(model, journal = {}) {
     (bed - t[t.length - 1] < 180 ? close : early).push(x);
   }
   const eff = compare(close, early);
-  return eff.recovery ? { n: close.length, m: early.length, recovery: Math.round(eff.recovery.diff), rhr: eff.rhr ? round1(eff.rhr.diff) : null } : null;
+  return eff.recovery ? { n: close.length, m: early.length, recovery: Math.round(eff.recovery.diff), rhr: eff.rhr ? round1(eff.rhr.diff) : null, calm: eff.calm ? Math.round(eff.calm.diff) : null } : null;
 }
 
 /**
@@ -373,7 +381,7 @@ export function adviceFor(id, minute, insights, { bedMin = null } = {}) {
     const m = insights?.meal;
     if (late) lines.push(`Deine Schlafenszeit (${hhmm(bed)}) ist schon vorbei – ideal sind 3 Std. Abstand zwischen Essen und Schlafen.`);
     else if (bed != null) lines.push(`${(Math.round(((bed - minute) / 60) * 10) / 10).toString().replace('.', ',')} Std. bis zur Schlafenszeit – ideal sind 3 Std. Abstand.`);
-    if (m) lines.push(`Bei dir: Essen weniger als 3 Std. vor dem Schlafen → Ruhepuls ${m.rhr != null ? `${m.rhr > 0 ? '+' : '−'}${String(Math.abs(m.rhr)).replace('.', ',')} bpm, ` : ''}Recovery ${m.recovery > 0 ? '+' : '−'}${Math.abs(m.recovery)} %.`);
+    if (m) lines.push(`Bei dir: Essen weniger als 3 Std. vor dem Schlafen → Ruhepuls ${m.rhr != null ? `${m.rhr > 0 ? '+' : '−'}${String(Math.abs(m.rhr)).replace('.', ',')} bpm, ` : ''}Recovery ${m.recovery > 0 ? '+' : '−'}${Math.abs(m.recovery)} %${m.calm != null && Math.abs(m.calm) >= 10 ? `, ${calmText({ diff: m.calm })}` : ''}.`);
   } else if (id === 'nickerchen' && minute >= 15 * 60) {
     lines.push('Späte Nickerchen senken den Schlafdruck – heute Abend vielleicht etwas später müde.');
   } else if (id === 'sauna' && bed != null && bed - minute < 90) {
@@ -412,6 +420,8 @@ export function lifestyleBlock(model, journal = {}, extra = [], days = 14) {
   const a = ins.alcohol.groups.filter((g) => g.recovery != null);
   if (a.length) L.push(`Alkohol nach Menge: ${a.map((g) => `${g.drinks === 2 ? 'ab 2' : '1'} Glas ${g.recovery > 0 ? '+' : ''}${g.recovery} % Recovery${g.hrv != null ? `, HRV ${g.hrv > 0 ? '+' : ''}${g.hrv} ms` : ''} (${g.n} Nächte)`).join('; ')}.`);
   if (ins.meal) L.push(`Essen < 3 Std. vor dem Schlafen: Recovery ${ins.meal.recovery > 0 ? '+' : ''}${ins.meal.recovery} %, Ruhepuls ${ins.meal.rhr ?? '–'} bpm (${ins.meal.n} gegen ${ins.meal.m} ${ins.meal.m === 1 ? 'Nacht' : 'Nächte'}).`);
+  const calm = solid.filter((x) => calmText(x.effects.calm));
+  if (calm.length) L.push(`Wann der Puls nachts zur Ruhe kommt (mit gegen ohne): ${calm.map((x) => `${x.label}: ${calmText(x.effects.calm)}`).join('; ')}.`);
   return L.join('\n');
 }
 

@@ -131,3 +131,43 @@ test('armTips: blockierender touchmove nur am Diagramm, je Diagramm einmal', () 
   assert.equal(svg.dataset.armed, '1');
   C.armTips(null); // ohne Bereich kein Fehler
 });
+
+test('P21 Nachtkurve: Puls und HRV auf der Zeitachse des Hypnogramms, Tiefpunkt markiert, Lücken offen', () => {
+  const clock = (m) => `${String(Math.floor((((m % 1440) + 1440) % 1440) / 60)).padStart(2, '0')}:00`;
+  assert.equal(C.nightCurve({ hr: [], hrv: [] }, clock), '');
+  assert.equal(C.nightCurve({ hr: [55, null, null], hrv: [null] }, clock), '', 'ein Punkt reicht nicht');
+  const hr = [58, 56, 54, null, 50, 49, 51, 53];
+  const hrv = [40, 45, 52, 60, null, 66, 58, 50];
+  const svg = C.nightCurve({ hr, hrv, bed: -60, end: 40, low: { min: 27, bpm: 49 } }, clock);
+  assert.match(svg, /class="chart nightc"/);
+  assert.match(svg, /data-tip="night"/);
+  assert.match(svg, /class="nc-low"/);
+  assert.match(svg, /Tief 49 · 23:00/);
+  // Lücke bei null: Pfad beginnt neu (zwei M im Puls-Pfad)
+  const hrPath = svg.match(/<path class="draw"[^>]*d="([^"]+)"/)[1];
+  assert.equal(count(hrPath, /M/g), 2);
+  // gleiche x-Skala wie das Hypnogramm (links 44, rechts 4, Länge der Nacht = end)
+  const hyp = C.hypnogram([[0, 40, 1]], -60, clock);
+  const xs = (s) => [...s.matchAll(/<line x1="([\d.]+)" x2="\1" y1="[\d.]+" y2="[\d.]+" stroke="var\(--grid\)" stroke-dasharray="2 4"/g)].map((m) => m[1]);
+  assert.deepEqual(xs(svg), xs(hyp));
+  // Tooltip-Daten: Uhrzeit, Puls, HRV (−1 = fehlt)
+  const pts = svg.match(/data-pts="([^"]+)"/)[1].split('|').map((p) => p.split(':').map(Number));
+  assert.equal(pts.length, 8);
+  assert.deepEqual(pts[3].slice(2), [-60 + 17.5, -1, 60].map((v, k) => (k === 0 ? Math.round(v) : v)));
+  assert.deepEqual(pts[4].slice(3), [50, -1]);
+});
+
+test('P21 Review: Nachtkurve länger als die Schlafphasen – Achse bleibt die des Hypnogramms, Rest fällt weg', () => {
+  const clock = (m) => `${String(Math.floor((((m % 1440) + 1440) % 1440) / 60)).padStart(2, '0')}:00`;
+  const hr = [58, 56, 54, 52, 50, 49, 51, 53, 55, 57];
+  const svg = C.nightCurve({ hr, hrv: [], bed: -60, end: 40 }, clock);
+  const pts = svg.match(/data-pts="([^"]+)"/)[1].split('|').map((p) => p.split(':').map(Number));
+  assert.equal(pts.length, 8, 'nur Werte innerhalb der Nacht');
+  // kein Punkt klebt am rechten Rand: x streng steigend
+  pts.slice(1).forEach((p, k) => assert.ok(p[0] > pts[k][0]));
+  const hyp = C.hypnogram([[0, 40, 1]], -60, clock);
+  const xs = (s) => [...s.matchAll(/<line x1="([\d.]+)" x2="\1" y1="[\d.]+" y2="[\d.]+" stroke="var\(--grid\)" stroke-dasharray="2 4"/g)].map((m) => m[1]);
+  assert.deepEqual(xs(svg), xs(hyp));
+  // ohne Länge der Nacht: Achse aus der Kurve selbst
+  assert.equal(C.nightCurve({ hr, hrv: [], bed: -60 }, clock).match(/data-pts="([^"]+)"/)[1].split('|').length, 10);
+});

@@ -34,6 +34,47 @@ const GYM_EX = {
   Push: [['BENCH_PRESS', null, 4], ['SHOULDER_PRESS', null, 3], ['TRICEPS_EXTENSION', 'TRICEPS_PRESSDOWN', 3], ['LATERAL_RAISE', null, 3]],
   Pull: [['PULL_UP', null, 4], ['ROW', 'BENT_OVER_ROW', 4], ['PULL_DOWN', 'LAT_PULLDOWN', 3], ['CURL', 'HAMMER_CURL', 3]],
 };
+/**
+ * Feindaten der Nacht wie aus garmin_data.night_details (eigener Zufall, damit die übrige Demo gleich bleibt):
+ * Puls-Tief und wann es kam (spätes Essen, Alkohol, Infekt schieben es nach hinten), HRV im Tiefschlaf, Unruhe,
+ * Atemspanne, SpO₂ – und für die letzten 14 Nächte die 5-Min.-Kurven von Puls und HRV.
+ */
+function demoNight(r2, { inBed, rhr, hrv, resp, sick, party, late, fatigue, curves }) {
+  const g = () => (r2() + r2() + r2() - 1.5) * 1.15;
+  const at = Math.min(0.94, Math.max(0.12, 0.36 + g() * 0.06 + (late ? 0.2 : 0) + (party ? 0.26 : 0) + sick * 0.3 + fatigue * 0.04));
+  const hrLo = Math.round(rhr - 4 + g());
+  const odi = Math.round((1.2 + r2() * 1.6 + sick * 2.5 + (party ? 1.5 : 0)) * 10) / 10;
+  const out = {
+    hrLo,
+    hrLoAt: Math.round(at * 100) / 100,
+    hrAvg: rhr + 3,
+    hrvDeep: Math.round(hrv * 1.18 + g() * 3),
+    restless: Math.round(16 + r2() * 18 + (party ? 12 : 0) + sick * 10),
+    respLo: Math.round((resp - 2.6 + g() * 0.3) * 10) / 10,
+    respHi: Math.round((resp + 4.2 + g() * 0.6) * 10) / 10,
+    spo2Lo: Math.round(91 + r2() * 3 - sick * 3 - (party ? 2 : 0)),
+    spo2Min90: party || sick > 0.4 ? Math.round(r2() * 4) : 0,
+    odi,
+  };
+  if (curves) {
+    const slots = Math.ceil(inBed / 5);
+    const lowSlot = Math.round((at * inBed) / 5);
+    const hrC = [];
+    const hrvC = [];
+    for (let k = 0; k < slots; k++) {
+      // Puls sinkt vom Einschlafen bis zum Tief und steigt bis zum Aufwachen leicht an; HRV spiegelbildlich
+      const before = k <= lowSlot ? 1 - k / Math.max(1, lowSlot) : 0;
+      const after = k > lowSlot ? (k - lowSlot) / Math.max(1, slots - lowSlot) : 0;
+      const gap = r2() < 0.03;
+      hrC.push(gap ? null : Math.round(hrLo + 9 * before ** 1.4 + 5 * after + Math.abs(g()) * 1.4));
+      hrvC.push(gap ? null : Math.round(hrv * (0.72 + 0.5 * (1 - before) - 0.25 * after) + g() * 3.5));
+    }
+    hrC[lowSlot] = hrLo;
+    Object.assign(out, { hrC, hrvC });
+  }
+  return out;
+}
+
 function demoDetails(act, hrAbove, day, wd, n) {
   if (act.type === 'cycling') {
     const pwr = Math.round(hrAbove * 2 * (1 + day * 0.0008) + (((n * 37) % 11) - 5));
@@ -53,6 +94,7 @@ function localDate(now) {
 
 export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
   const r = rng(seed);
+  const r2 = rng(seed + 9001); // Feindaten (P21): eigener Zufall, die übrigen Demo-Werte bleiben gleich
   const gauss = () => {
     let u = 0;
     for (let k = 0; k < 6; k++) u += r();
@@ -131,6 +173,7 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
       // Sonntags ein Nickerchen am Nachmittag (Garmin: napTimeSeconds) – senkt den Bedarf der Nacht danach
       ...(wd === 0 && (!isToday || nowMin > 15 * 60) ? { nap: 25 * 60 } : {}),
       ...(n < 14 ? { levels } : {}),
+      ...demoNight(r2, { inBed, rhr, hrv, resp, sick, party, late: !!prevB.spaetessen, fatigue, curves: n < 14 }),
     };
 
     // ---- Tag: Puls-Histogramm, Aktivität, Statistiken
@@ -235,6 +278,9 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
         rhr,
         imMod: act ? Math.round(act.dur * 0.6) : Math.round(10 + r() * 15),
         imVig: act && act.hrr > 0.7 ? Math.round(act.dur * 0.5) : 0,
+        // Sitzzeit (Garmin: sedentarySeconds, in Min.) und tiefste SpO₂ des Tages
+        sit: Math.round((isToday ? nowMin / 1440 : 1) * ((wd >= 1 && wd <= 5 ? 610 : 430) + (r2() - 0.5) * 90)),
+        spo2Lo: Math.round(90 + r2() * 4),
       },
       hr: { hist: hist.map((v) => Math.round(v * 10) / 10), rhr, ...(n < 14 ? { series } : {}) },
       ...(acts.length ? { acts } : {}),
@@ -247,5 +293,7 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
       store.days[date].pad = { samples: [[50400, 53100, total]], total, add: total - counted, units: [[840, 885, total]], min: 45 };
     }
   }
+  // Letzte Synchronisierung der Uhr mit Garmin Connect (lastSyncTimestampGMT, UTC)
+  store.watchSync = new Date(now.getTime() - 50 * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
   return store;
 }

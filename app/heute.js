@@ -35,6 +35,7 @@ export const METRICS = [
   ['perf', 'Schlafperformance'],
   ['strain', 'Strain'],
   ['kcal', 'Kalorien'],
+  ['sit', 'Sitzzeit'],
 ];
 export const DEFAULT_METRICS = ['hrv', 'rhr', 'body', 'steps'];
 export const MIN_METRICS = 4;

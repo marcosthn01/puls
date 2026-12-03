@@ -1,7 +1,7 @@
 // Puls – Oberfläche. Lädt data.enc.json, entschlüsselt sie auf dem Gerät und zeigt die Auswertung.
 
 import * as E from './engine.js';
-import { actHrCurve, arcGauge, armTips, bars, dotStrip, esc, hrCurve, hypnogram, innerOrb, lines, ring, sleepWindows, strainGauge, orb, startOrbs, tipBusy, wakeMotion, wireTips, zonesIn, holdMotion, MOTION_MS } from './charts.js';
+import { actHrCurve, arcGauge, armTips, bars, dotStrip, esc, hrCurve, hypnogram, innerOrb, lines, nightCurve, ring, sleepWindows, strainGauge, orb, startOrbs, tipBusy, wakeMotion, wireTips, zonesIn, holdMotion, MOTION_MS } from './charts.js';
 import { isBox, newKey, openBox, sealBox } from './crypto.js';
 import * as Backup from './backup.js';
 import * as Inf from './infekt.js';
@@ -249,7 +249,9 @@ const INFO = {
   recovery: ['Recovery', 'Wie erholt dein Körper heute ist (0–100 %). Grün = bereit für harte Belastung, Gelb = moderat, Rot = Erholung. Berechnet aus deiner HRV (über mehrere Nächte gefiltert), deinem Ruhepuls und deinem Schlaf gegen deinen Bedarf – verglichen mit deinen letzten 30 gesunden Nächten. Das ± zeigt, wie genau der Wert heute ist. Kleine Änderungen, die im normalen Schwanken liegen, heißen „unverändert“.'],
   strain: ['Strain', 'Wie stark du Herz und Kreislauf heute belastest (0–21) – der ganze Tag zählt. Der äußere Bogen ist dein Tagesziel: dein gewohntes Training, angepasst an deine Recovery, plus dein normaler Alltag. Steigt deine Trainingslast schon schnell, deckelt Puls das Ziel. Ab 14 ist ein harter Tag, ab 18 sehr hart.'],
   sleep: ['Schlaf', 'Wie viel deines Schlafbedarfs du geschafft hast. Deine Basis lernt Puls aus Nächten, in denen du ausschlafen konntest. Der Bedarf steigt nach harten Tagen und wenn dir Schlaf fehlt, ein Nickerchen senkt ihn. Der Schlafplaner sagt dir, wann du ins Bett solltest.'],
-  sleepscore: ['Schlaf-Score', 'Wie gut deine Nacht war (0–100) – Puls rechnet ihn selbst aus Messwerten, es ist nicht Garmins Bewertung. Punkte gibt es für die Dauer gegen deinen Bedarf (35), Effizienz (15), wenige Unterbrechungen (15), Tief- und REM-Schlaf gegen deinen eigenen Schnitt der letzten 30 Tage (je 10), regelmäßige Schlafzeiten (10) und Timing passend zu deinem Chronotyp (5). Fehlt ein Teil, zählen die anderen mehr. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.'],
+  sleepscore: ['Schlaf-Score', 'Wie gut deine Nacht war (0–100) – Puls rechnet ihn selbst aus Messwerten, es ist nicht Garmins Bewertung. Punkte gibt es für die Dauer gegen deinen Bedarf (35), Effizienz (15), wenige Unterbrechungen (15), Tief- und REM-Schlaf gegen deinen eigenen Schnitt der letzten 30 Tage (je 10), regelmäßige Schlafzeiten (10) und Timing passend zu deinem Chronotyp (5). Liefert deine Uhr die Puls-Kurve der Nacht, kommt Erholsamkeit dazu (5): wann dein Puls zur Ruhe kam – dann rechnet Puls alle Teile auf 100 um. Fehlt ein Teil, zählen die anderen mehr. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.'],
+  nighthr: ['Puls & HRV in der Nacht', 'Deine Uhr misst nachts laufend Puls und HRV. Puls zeigt sie in 5-Minuten-Schritten auf derselben Zeitachse wie die Schlafphasen darunter. Wichtig ist, wann dein Puls am tiefsten war (Erholungs-Index): Kommt er in der ersten Hälfte der Nacht zur Ruhe, hat sich dein Körper gut erholt. Erst kurz vor dem Aufwachen heißt oft: Er war lange beschäftigt – mit spätem Essen, Alkohol, hartem Training am Abend oder einem Infekt. Puls vergleicht den Zeitpunkt mit deinen letzten 30 Nächten; er zählt im Schlaf-Score (Erholsamkeit) und ein wenig in der Recovery. Die Kurven behält Puls 14 Tage, Tiefpunkt und Zeitpunkt dauerhaft.'],
+  breath: ['Atmung in der Nacht', 'Atemfrequenz im Schlaf (Atemzüge pro Minute) und – wenn deine Uhr nachts den Sauerstoff misst (Pulsoximetrie in den Einstellungen der Uhr) – wie oft er um mindestens 3 Prozentpunkte gegen den Wert davor gesunken ist (Abfälle pro Stunde) und wie lange er unter 90 % lag. Puls schaut auf die letzten 30 Nächte: Einzelne Nächte zählen nicht, erst Wiederholungen. „Beobachten“ heißt: mehrere auffällige Nächte oder eine steigende Atemfrequenz. „Ärztlich abklären“ heißt: Der Sauerstoff sinkt in vielen Nächten sehr oft – das kann auf Atemaussetzer hindeuten. Am Handgelenk gemessen, kein medizinischer Befund.'],
   chrono: ['Rhythmus & Chronotyp', 'Der Sleep Regularity Index (SRI) misst Minute für Minute, ob du zur gleichen Uhrzeit wie am Vortag schläfst oder wach bist (100 = jeden Tag gleich). In großen Studien (UK Biobank) sagt er das Sterberisiko stärker voraus als die Schlafdauer – Ziel ab 80. Dein Chronotyp ist deine Schlafmitte an freien Tagen (Wochenende), korrigiert um Nachholschlaf (nach Roenneberg). Sozialer Jetlag ist der Abstand zwischen deiner Schlafmitte an freien und an Arbeitstagen – ab 1 Std. lohnt es sich, ihn zu verkleinern.'],
   hrv: ['HRV', 'Herzfrequenzvariabilität: wie flexibel dein Herzschlag ist, gemessen im Schlaf. Höher als normal = gut erholt. Niedriger = Stress, Infekt, Alkohol oder Ermüdung.'],
   body: ['Körperwerte', 'Je Wert die letzten 7 Nächte als Punkte, das helle Band ist dein persönlicher Normalbereich. Liegt ein Wert daneben, schaut Puls auf den Vortag: Alkohol, Sauna, spätes Essen, Reisen oder ein harter Trainingstag erklären viele Ausreißer. Mehrere auffällige Werte zugleich ohne solchen Grund deuten eher auf einen Infekt hin. Der Gesundheits-Check darunter vergleicht 7 Tage mit deinen 2 Monaten davor.'],
@@ -1412,12 +1414,23 @@ function diagText() {
     `Fehler: ${f ? [f.kind, f.status, f.name, f.msg].filter(Boolean).join(' · ') : 'keiner'}`,
     f?.where?.length ? `Stelle: ${f.where.join(' < ')}` : '',
     `Ausgeblendete Karten: ${cardErrors.n}${cardErrors.last.length ? ` (${cardErrors.last.join('; ')})` : ''}`,
+    coverageDiag(),
     `Daten: ${state.box ? 'geladen' : 'keine'}${state.store ? ', geöffnet' : ''}${state.stale ? `, letzter Stand (${state.stale.kind})` : ''}`,
     `Service Worker: ${sw} · Netz: ${navigator.onLine ? 'ja' : 'nein'} · Home-Bildschirm: ${isStandalone() ? 'ja' : 'nein'}`,
     `Browser: ${navigator.userAgent}`,
   ]
     .filter(Boolean)
     .join('\n');
+}
+/** Abdeckung ohne Werte: nur wie viele der letzten 30 Nächte einen Messwert haben, und wie viele Felder Garmin schickt. */
+function coverageDiag() {
+  const m = state.model;
+  if (!m || m.empty || !state.store) return '';
+  const c = safe(() => E.dataCoverage(m), null);
+  if (!c) return '';
+  const inv = state.store.inventory;
+  const count = (k) => (inv && typeof inv[k] === 'object' && inv[k] ? Object.keys(inv[k]).length : 0);
+  return `Feindaten (30 Tage): ${c.items.map((x) => `${x.key} ${x.n}/${x.of}`).join(', ')} · Felder: Schlaf ${count('sleep')}, HRV ${count('hrv')}, Tag ${count('stats')}`;
 }
 async function sendDiag() {
   const text = diagText();
@@ -1792,6 +1805,8 @@ function viewToday(anim) {
   const context = [
     isLatest ? safe(() => illQuestionCard(m)) : '',
     isLatest ? safe(() => sportQuestionCard(m)) : '',
+    isLatest ? safe(() => watchSyncRow(m)) : '',
+    safe(() => hrAlertRow(m, i)),
     safe(() => illnessRow(m, i)),
     safe(() => healthRow(m, i)),
     rep.fresh ? safe(() => reportCard(m, i)) : '',
@@ -1819,6 +1834,23 @@ function viewToday(anim) {
   const body = H.todayOrder(L, slot).map((id) => safe(() => cards[id]?.() || '')).join('');
   return `${safe(() => telemetry(d))}${safe(() => dials(d, anim))}${setupShown ? safe(setupLine) : ''}${context}${body}
     <button class="linkbtn editlink" data-act="layout">${I.pen}<span>Heute bearbeiten</span></button>`;
+}
+
+/** „Uhr zuletzt synchronisiert vor 9 Std. – Garmin Connect kurz öffnen“: nur wenn die Uhr selbst länger nicht synchronisiert hat. */
+function watchSyncRow(m) {
+  const d = m.days[m.days.length - 1];
+  const st = E.watchSyncState(state.store, new Date(), { nightMissing: d?.date === todayIso() && !d.sleep });
+  if (!st?.stale) return '';
+  return `<section class="card slim"><div class="rp-note watchsync"><i style="background:var(--yellow)"></i><div><b>${esc(st.text)}.</b> Sonst fehlen Nacht, Schritte und Training, bis die Uhr ihre Daten schickt.</div></div></section>`;
+}
+
+/** Die Uhr hat einen ungewöhnlich hohen oder tiefen Puls in Ruhe gemeldet (Garmin: abnormalHeartRateAlertsCount) – heute oder gestern. */
+function hrAlertRow(m, i) {
+  const hit = [m.days[i], m.days[i - 1]].find((x) => isNum(x?.stats?.hrAlerts) && x.stats.hrAlerts > 0);
+  if (!hit) return '';
+  const n = hit.stats.hrAlerts;
+  const when = hit === m.days[i] ? (i === m.days.length - 1 ? 'heute' : 'an diesem Tag') : 'am Vortag';
+  return `<section class="card slim"><div class="rp-note hralert"><i style="background:var(--yellow)"></i><div><b>Deine Uhr hat ${when} ${n === 1 ? 'einmal' : `${n}-mal`} einen ungewöhnlichen Puls in Ruhe gemeldet.</b> Meist harmlos (Kaffee, Aufregung, Armband verrutscht). Kommt es öfter vor oder fühlst du dich unwohl, lass es ärztlich abklären.</div></div></section>`;
 }
 
 function healthRow(m, i) {
@@ -1863,6 +1895,7 @@ const STAT_UI = {
   kcal: [I.flame, 'belastung'],
   steps: [I.steps, 'belastung'],
   stress: [I.stress, 'recovery'],
+  sit: [I.act, 'belastung'],
 };
 
 /** Wochen-Link zu den Trends (ein Tipp): Urteil der Woche und 7 Recovery-Punkte. */
@@ -2211,7 +2244,7 @@ function illModelBody(m) {
   const maxMu = Math.max(1.5, ...Inf.FEATURES.map((f) => h.mu[f.key]?.post || 0));
   const weights = Inf.FEATURES.map((f) => {
     const w = h.mu[f.key];
-    if (!w) return '';
+    if (!w || (f.with && !w.has)) return ''; // optionale Signale nur, wenn deine Uhr sie liefert
     const changed = w.n > 0 && Math.abs(w.post - w.prior) >= 0.1;
     return `<div class="ilm-w"><span>${esc(f.label)}</span><div class="ilm-bar"><i class="prior" style="left:${(100 * w.prior) / maxMu}%"></i><b style="width:${(100 * w.post) / maxMu}%"></b></div><em>${changed ? (w.post > w.prior ? 'bei dir stärker' : 'bei dir schwächer') : w.n ? 'wie in Studien' : 'Studienwert'}</em></div>`;
   }).join('');
@@ -3870,6 +3903,11 @@ function factorsCard(m, i) {
         const delta = c.value - c.ref;
         return factor(`Ruhepuls${share('rhr')}`, `${Math.round(c.value)} bpm`, `normal ${de1(c.ref)} bpm · <span class="${U.changeTone(c.value, c.ref, false)}">${sign(delta, 1)}</span>${pts(c.pts)}`, c.score);
       }
+      if (c.key === 'calm') {
+        // Erholungs-Index: wann der Puls zur Ruhe kam (Anteil der Nacht) gegen deine letzten Nächte
+        const diff = Math.round(100 * (c.value - c.ref));
+        return factor(`Puls-Tief${share('calm')}`, c.clock != null ? clockDE(c.clock) : `${Math.round(100 * c.value)} %`, `nach ${Math.round(100 * c.value)} % der Nacht · sonst ${Math.round(100 * c.ref)} %${Math.abs(diff) >= 5 ? ` · <span class="${diff > 0 ? 'down' : 'up'}">${diff > 0 ? 'später' : 'früher'}</span>` : ''}${pts(c.pts)}`, c.score, 'nighthr');
+      }
       return factor(`Schlaf${share('sleep')}`, `${Math.round(d.perf)} %`, `${E.fmtDur(c.value)} von ${E.fmtDur(c.ref)} Std. Bedarf${pts(c.pts)}`, c.score);
     })
     .join('');
@@ -4060,6 +4098,7 @@ function influenceList(m) {
     .map((x) => {
       const eff = ['hrv', 'rhr', 'deep']
         .map((k) => x.effects[k] && `${x.effects[k].label} ${fmt(x.effects[k].diff, x.effects[k].digits)}${x.effects[k].unit === '%-Pkt.' ? ' %-Pkt.' : ` ${x.effects[k].unit}`}`)
+        .concat(Life.calmText(x.effects.calm))
         .filter(Boolean)
         .join(' · ');
       return { key: `l-${x.id}`, label: x.label, diff: x.diff, icon: lifeIcon(x.id), sub: `${eff}${eff ? ' · ' : ''}${x.ny} gegen ${U.plural(x.nn, 'Nacht', 'Nächte')}${x.solid ? '' : ' · Tendenz'}` };
@@ -4138,11 +4177,14 @@ function viewSleep(anim) {
       </div>${napMinOf(s) ? `<p class="muted small nap-line">+${napMinOf(s)} Min. Nickerchen</p>` : ''}
       ${askLink(!isLatest ? `Wie war meine Nacht zum ${shortDate(d.date)}?` : (d.sleepDebt ?? 0) >= 120 ? 'Wie baue ich meine Schlafschuld ab?' : 'Wie schlafe ich heute Nacht besser?')}</section>`));
   } else {
-    parts.push(safe(() => card('', '<h3>Keine Schlafdaten für diese Nacht</h3><p class="muted small">Öffne kurz Garmin Connect, damit die Uhr synchronisiert.</p>')));
+    const ws = isLatest ? safe(() => E.watchSyncState(state.store, new Date()), null) : null;
+    parts.push(safe(() => card('', `<h3>Keine Schlafdaten für diese Nacht</h3><p class="muted small">${ws ? `Uhr zuletzt synchronisiert vor ${esc(ws.ago)}${ws.ago.endsWith('.') ? '' : '.'} ` : ''}Öffne kurz Garmin Connect, damit die Uhr synchronisiert.</p>`)));
   }
 
   if (s) parts.push(safe(() => sleepScoreCard(d)));
   parts.push(safe(() => isLatest ? tonightCard(E.bedtimePlan(m, i), m.settings) : card('Bedarf in dieser Nacht', needRows(d.need))));
+  // Puls & HRV der Nacht über dem Hypnogramm (gleiche Zeitachse); ohne Messwerte bleibt die Karte weg
+  if (s) parts.push(safe(() => nightHrCard(d)));
   if (s?.levels?.length) parts.push(safe(() => card('Schlafphasen', hypnogram(s.levels, s.bed, clockDE))));
   if (s) parts.push(safe(() => stagesCard(d)));
   if (s) {
@@ -4156,9 +4198,10 @@ function viewSleep(anim) {
     }
     // Schlaf-Score statt der Übergangs-Kachel „Wachphasen“ (die stecken jetzt im Beiträger „Unterbrechungen“)
     if (d.sleepScore) t.push(tile('Schlaf-Score', `<span style="color:${sleepScoreColor(d.sleepScore.value)}">${d.sleepScore.value}</span>`, '', d.sleepScore.label));
-    if (s.resp != null) t.push(tile('Atmung', de1(s.resp), '/Min.'));
+    if (s.resp != null) t.push(tile('Atmung', de1(s.resp), '/Min.', isNum(s.respLo) && isNum(s.respHi) ? `${de1(s.respLo)}–${de1(s.respHi)} in der Nacht` : ''));
     parts.push(safe(() => card('Kennzahlen', `<div class="grid">${t.join('')}</div>`)));
   }
+  parts.push(safe(() => breathCard(m, i)));
   parts.push(safe(() => chronoCard(m, i)));
 
   const { span, labels, every } = trendSpan();
@@ -4199,6 +4242,67 @@ function sleepScoreCard(d) {
   const miss = sc.missing.map((k) => SCORE_PART_NAMES[k]).filter(Boolean);
   const foot = sc.reweighted && miss.length ? `<p class="muted small" style="margin-top:8px">Ohne ${esc(miss.length > 1 ? `${miss.slice(0, -1).join(', ')} und ${miss.at(-1)}` : miss[0])} – die anderen Teile zählen dafür mehr.</p>` : '';
   return card('Schlaf-Score', `${head}${rows}${foot}`, 'sleepscore', 'sleepscore');
+}
+
+/**
+ * Puls & HRV in der Nacht: Kurve (gleiche Zeitachse wie das Hypnogramm darunter), Satz zum Tiefpunkt
+ * („Dein Puls kam erst um 5:40 zur Ruhe“) und die Feinwerte. Fehlen die Messwerte, bleibt die Karte weg statt leer.
+ */
+function nightHrCard(d) {
+  const s = d.sleep;
+  const nh = d.nightHr;
+  const curve = (k) => (Array.isArray(s?.[k]) && s[k].filter(isNum).length >= 2 ? s[k] : null);
+  const hr = curve('hrC');
+  const hrv = curve('hrvC');
+  if (!s || (!nh && !hr && !hrv)) return '';
+  const lv = Array.isArray(s.levels) ? s.levels.filter((l) => Array.isArray(l) && l[1] > l[0]) : [];
+  const end = lv.length ? Math.max(...lv.map((l) => l[1])) : isNum(s.bed) && isNum(s.wake) && s.wake > s.bed ? s.wake - s.bed : null;
+  const low = nh && isNum(nh.lowMin) ? { min: nh.lowMin, bpm: nh.lo } : null;
+  const legend = [hr ? '<span><i style="background:var(--c-hr)"></i>Puls</span>' : '', hrv ? '<span><i style="background:var(--c-sleep)"></i>HRV</span>' : '', hr && low ? '<span><i style="background:var(--green)"></i>Tiefpunkt</span>' : ''].join('');
+  const chart = hr || hrv ? `${lazyChart(() => nightCurve({ hr: hr || [], hrv: hrv || [], bed: s.bed, end, low }, clockDE), 150)}<div class="legend">${legend}</div>` : '';
+  const tone = !nh ? '' : nh.state === 'good' ? 'var(--green)' : nh.state === 'later' ? 'var(--yellow)' : 'var(--red)';
+  const head = nh ? `<div class="rp-note nh-text"><i style="background:${tone}"></i><div><b>${esc(nh.text)}</b>${nh.tip ? ` ${esc(nh.tip)}` : ''}</div></div>` : '';
+  const t = [];
+  if (nh) t.push(tile('Puls-Tief', int(nh.lo), 'bpm', `${nh.clock != null ? `um ${clockDE(nh.clock)}` : `nach ${Math.round(100 * nh.at)} %`}${isNum(nh.avg) ? ` · Ø\u00a0${int(nh.avg)}` : ''}`));
+  if (isNum(s.hrvDeep)) t.push(tile('HRV', int(s.hrvDeep), 'ms', 'im Tiefschlaf'));
+  if (isNum(s.restless)) t.push(tile('Unruhe', int(s.restless), '×', 'unruhige Momente'));
+  const tiles = t.length ? `<div class="grid" style="margin-top:10px">${t.join('')}</div>` : '';
+  return card('Puls & HRV in der Nacht', `${head}${chart}${tiles}`, 'nighthr', 'nighthr');
+}
+
+/** Atmung in der Nacht: Atemfrequenz der letzten 30 Nächte, SpO₂-Abfälle und eine vorsichtige Einstufung. */
+function breathCard(m, i) {
+  const b = E.breathing(m, i);
+  if (!b) return '';
+  const color = b.level === 'doctor' ? 'var(--red)' : b.level === 'watch' ? 'var(--yellow)' : 'var(--green)';
+  const label = b.label[0].toUpperCase() + b.label.slice(1);
+  const head = `<div class="rp-note br-level ${b.level}"><i style="background:${color}"></i><div><b>${esc(label)}</b> ${esc(b.text)}</div></div>`;
+  const reasons = b.reasons.length ? `<div class="rp-notes">${b.reasons.map((r) => `<div class="rp-note"><i style="background:${color}"></i><div>${esc(r)}</div></div>`).join('')}</div>` : '';
+  const ns = b.nights;
+  const chart = b.nResp >= 2
+    ? lazyChart(() => lines({
+      series: [
+        { values: ns.map((n) => n.resp), color: 'var(--c-hr)', width: 2, dots: true },
+        ...(isNum(b.resp.base) ? [{ values: ns.map(() => b.resp.base), color: 'var(--muted)', width: 1, dash: true }] : []),
+      ],
+      labels: ns.map((n) => shortDate(n.date)),
+      every: 7,
+      unit: '/Min.',
+      fmt: de1, // kleine Spanne um 14/Min.: eine Nachkommastelle, sonst stünde zweimal „14“ an der Achse
+    }), 140)
+    : '';
+  const last = ns[ns.length - 1];
+  const t = [];
+  if (isNum(b.resp.now)) t.push(tile('Atemfrequenz', de1(b.resp.now), '/Min.', isNum(b.resp.base) ? `normal ${de1(b.resp.base)}` : 'letzte Nacht'));
+  const withSpo2 = !!(b.spo2 && last?.hasSpo2);
+  // Spanne nur ohne SpO₂-Kacheln (sie steht auch bei den Kennzahlen) – so bleiben es höchstens drei Kacheln
+  if (!withSpo2 && isNum(b.resp.lo) && isNum(b.resp.hi)) t.push(tile('Spanne', `${de1(b.resp.lo)}–${de1(b.resp.hi)}`, '/Min.', 'letzte Nacht'));
+  if (withSpo2) {
+    if (isNum(last.spo2Lo)) t.push(tile('SpO₂ Tief', int(last.spo2Lo), '%', isNum(last.t90) && last.t90 > 0 ? `${int(last.t90)} Min. unter 90 %` : 'nie unter 90 %'));
+    if (isNum(last.odi)) t.push(tile('Abfälle', de1(last.odi), '/Std.', `SpO₂ · ${b.spo2.flagged} von ${b.nSpo2} Nächten ≥ ${E.BREATH.odi[0]}`));
+  }
+  const foot = `<p class="muted small" style="margin-top:8px">${b.nResp} von ${b.n} Nächten mit Atemfrequenz${b.spo2 ? `, ${b.nSpo2} mit SpO₂` : ' · SpO₂ nachts misst deine Uhr nur mit eingeschalteter Pulsoximetrie'}. ${esc(b.hint)}</p>`;
+  return card('Atmung in der Nacht', `${head}${reasons}${chart}${isNum(b.resp.base) && b.nResp >= 2 ? '<div class="legend"><span><i style="background:var(--c-hr)"></i>Atemfrequenz</span><span>– – dein Normalwert</span></div>' : ''}${t.length ? `<div class="grid" style="margin-top:10px">${t.join('')}</div>` : ''}${foot}`, 'nightbreath', 'breath');
 }
 
 /** Schlaf-Score im Verlauf (Balken in der Farbe der Stufe). */
@@ -5855,7 +5959,9 @@ function viewSettings() {
   <section class="card"><h2>Garmin</h2>
     <p class="small">Letzter Abruf: <b>${state.demo ? 'Demo' : ago(state.store?.generated)}</b> · Garmin: <b>${authText}</b></p>
     ${garminDown() ? `<p class="small warnline">${esc(garminDownText())} – Puls zeigt den letzten Stand und versucht es von selbst wieder.</p>` : ''}
+    ${watchSyncLine()}
     ${garminButton()}
+    ${safe(() => coverageBlock(m))}
     <details ${st.auth === 'mfa' ? 'open' : ''}><summary>Garmin-Code eingeben</summary>
       <p>Nur nötig, wenn Garmin dir einen Bestätigungscode per E-Mail schickt.</p>
       <input id="mfa" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" style="margin:10px 0">
@@ -5884,11 +5990,12 @@ function viewSettings() {
     <details><summary>Trainingslast</summary><p>${loadMethod()}</p></details>
     <details><summary>Ziel-Strain</summary><p>Training heute = dein gewohntes Training (chronische Last) × (1 + 0,5 × (Recovery − 50) ÷ 50): bei 50 % so viel wie gewohnt, bei 100 % das 1,5-Fache, bei 0 % die Hälfte. Höchstens so viel, dass deine Trainingslast danach 1,3 nicht übersteigt – an roten Tagen 1,0. Dazu kommt dein normaler Alltag (Median der letzten 4 Wochen), denn der Strain-Ring zählt den ganzen Tag; der Ring selbst bleibt, wie er ist. Bereich ±1,5 (gedeckelt: die Grenze ist das obere Ende). In den ersten 4 Wochen: Mitte = 5,5 + 0,125 × Recovery. Warnsignale deckeln das Ziel (Alarm 7, Infekt-Zeichen 9). Den Grund nennt die Strain-Karte.</p></details>
     <details><summary>Schlafbedarf</summary><p><b>Basis:</b> Puls lernt sie selbst (Garmins Schlafbedarf zählt nicht) – aus deinen freien Nächten der letzten 90 Tage: mindestens 1 Std. später aufgewacht als an Werktagen üblich, vorher weniger als 1 Std. Schlafschuld, kein Alkohol am Vorabend, nicht krank. Basis = (Anzahl × Median + 5 × 8 Std.) ÷ (Anzahl + 5), zwischen 7 und 9 Std. – bei wenigen freien Nächten bleibt sie nah am Startwert 8 Std. <b>Bedarf:</b> Basis + 2 Min. je Strain-Punkt über 10 am Vortag + ein Drittel deiner Schlafschuld (max. 60 Min.) + 15 Min. nach roter Recovery − Nickerchen am Vortag (max. 60 Min.). Für heute Nacht rechnet Puls mit mindestens der Mitte deines Ziel-Strains. <b>Schlafschuld:</b> jede Nacht Basis − Schlaf − Nickerchen dazu, die alte Schuld verblasst um knapp ein Fünftel (× e<sup>−1/5</sup>); bis zu 1 Std. Vorrat zählt mit. <b>Schlafenszeit</b> = Weckzeit − Bedarf ÷ Schlafeffizienz − 10 Min.; „spätestens“ gilt für 85 % des Bedarfs.</p></details>
-    <details><summary>Schlaf-Score</summary><p>Puls rechnet ihn selbst aus Messwerten – Garmins Schlaf-Bewertung zählt nicht. 0–100 Punkte aus 7 Beiträgern: <b>Dauer</b> gegen deinen Bedarf (35; je 10 % zu wenig kosten 25 % der Punkte), <b>Effizienz</b> (15; voll ab 95 % Schlaf zwischen Einschlafen und Aufwachen, null bei 75 %), <b>Unterbrechungen</b> (15; aus Wachphasen ab der zweiten und Wachminuten über 15), <b>Tief</b>- und <b>REM-Schlaf</b> (je 10; z-Wert gegen deinen eigenen Schnitt der letzten 30 Tage statt fester Grenzen – am Handgelenk wären feste Grenzen Dauerwarnungen; Startwerte von 16 % Tief und 21 % REM zählen wie 5 Nächte mit, damit die Basis anfangs nicht springt), <b>Regelmäßigkeit</b> (10; SRI der letzten 7 Tage, voll ab 80) und <b>Timing</b> (5; Schlafmitte bis 1 Std. neben deinem Chronotyp voll, ab 3 Std. null). Fehlt ein Teil – etwa eine Nacht ohne Schlafphasen –, zählen die anderen anteilig mehr. Die Punkte der Beiträger ergeben zusammen genau den Score; der größte Abzug steht als Satz dabei. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.</p></details>
+    <details><summary>Schlaf-Score</summary><p>Puls rechnet ihn selbst aus Messwerten – Garmins Schlaf-Bewertung zählt nicht. 0–100 Punkte aus 7 Beiträgern: <b>Dauer</b> gegen deinen Bedarf (35; je 10 % zu wenig kosten 25 % der Punkte), <b>Effizienz</b> (15; voll ab 95 % Schlaf zwischen Einschlafen und Aufwachen, null bei 75 %), <b>Unterbrechungen</b> (15; aus Wachphasen ab der zweiten und Wachminuten über 15), <b>Tief</b>- und <b>REM-Schlaf</b> (je 10; z-Wert gegen deinen eigenen Schnitt der letzten 30 Tage statt fester Grenzen – am Handgelenk wären feste Grenzen Dauerwarnungen; Startwerte von 16 % Tief und 21 % REM zählen wie 5 Nächte mit, damit die Basis anfangs nicht springt), <b>Regelmäßigkeit</b> (10; SRI der letzten 7 Tage, voll ab 80) und <b>Timing</b> (5; Schlafmitte bis 1 Std. neben deinem Chronotyp voll, ab 3 Std. null). Liefert deine Uhr die Puls-Kurve der Nacht, kommt <b>Erholsamkeit</b> dazu (5; wann dein Puls zur Ruhe kam, siehe „Puls & Atmung in der Nacht“) – dann rechnet Puls die 105 Punkte auf 100 um. Fehlt ein Teil – etwa eine Nacht ohne Schlafphasen –, zählen die anderen anteilig mehr. Die Punkte der Beiträger ergeben zusammen genau den Score; der größte Abzug steht als Satz dabei. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.</p></details>
     <details><summary>Regelmäßigkeit & Chronotyp</summary><p><b>Sleep Regularity Index (SRI, Phillips 2017):</b> Puls legt jede Nacht als Minutenraster von 12 bis 12 Uhr an (Schlaf von Einschlafen bis Aufwachen, an den letzten 14 Tagen ohne die Wachphasen der Nacht) und zählt, in wie vielen Minuten du im selben Zustand warst wie 24 Std. davor: SRI = −100 + 200 × Anteil gleicher Minuten. 100 = jeden Tag gleich, 0 = Zufall. Über 7 und 14 Tage, Ziel ab 80. Nickerchen fehlen, weil Garmin für sie keine Uhrzeit liefert. <b>Chronotyp</b> (nach Roenneberg): deine Schlafmitte an freien Tagen (Nächte auf Samstag und Sonntag, Median der letzten 6 Wochen), korrigiert um Nachholschlaf – in 5 Stufen von „ausgeprägter Frühtyp“ (vor 2:30) bis „ausgeprägter Spättyp“ (ab 5:30). <b>Sozialer Jetlag</b> = Abstand der Schlafmitte an freien und an Arbeitstagen; ab 1 Std. gibt Puls einen Hinweis.</p></details>
     <details><summary>Tagesbericht</summary><p>Jeden Morgen bekommt der KI-Coach (Claude) alle deine Werte: Recovery mit Bestandteilen, Schlaf, die letzten 14 Tage, den Gesundheits-Check, deinen Morgen-Check, die berechneten Ernährungsziele und deine Angaben (Ziel, Training, Essen, Gesundheit). Er schreibt daraus eine persönliche Einschätzung wie ein Sportarzt, Trainer und Ernährungscoach. Die Zahlen rechnet Puls selbst – der Coach erklärt und verknüpft sie.</p></details>
     <details><summary>Gesundheits-Check</summary><p>Schnitt der letzten 7 Tage (Schlaf: 14 Tage) gegen deine eigenen Werte der bis zu 60 Tage davor: Ruhepuls (auffällig ab +4 bpm, Arzt ab +8 bpm über eine Woche oder dauerhaft über 90), HRV (auffällig ab −12 %), Atemfrequenz (Infekt-Frühzeichen), Schlaf (Hinweis unter 6 Std.). Dazu feste Richtwerte: Schlafrhythmus (SRI der letzten 14 Tage unter 60, Ziel ab 80), Blutsauerstoff (mehrere Nächte unter 92 % → Schlafapnoe abklären), Hauttemperatur (mehrere Nächte über +0,5 °C), Bewegung (WHO: 150 Min./Woche), Schritte (ab 8.000 am Tag gut) und Cardio-Fitness (gegen den Median für dein Alter und Geschlecht).</p></details>
     <details><summary>Ernährung</summary><p>Verbrauch = Alltagsbasis + Training. Alltagsbasis = dein Garmin-Gesamtverbrauch ohne Training (Median der letzten 14 Tage; an vergangenen Tagen der gemessene Tag selbst). Training = Minuten ab Zone 1 × kcal/min nach Keytel 2005 (Puls, Gewicht, Alter, Geschlecht), netto über dem Ruheumsatz; heute plus die noch geplante Einheit bis zum Ziel-Strain als Zone-2-Training (ab 20 Uhr nicht mehr). Ziel: Abnehmen −18 % (an roten Tagen −10 %), Muskelaufbau +8 %. Eiweiß 1,4–2,0 g/kg (ISSN), Kohlenhydrate 3–7 g/kg je nach Belastung (ACSM), Fett mindestens 0,8 g/kg, Ballaststoffe 30 g, Trinken 35 ml/kg − Wasser im Essen (0,33 L je 1.000 kcal gegessen, ohne Einträge 0,9 L) − Oxidationswasser (0,13 L je 1.000 kcal) + Schweiß 0,5–1,0 L je Trainingsstunde nach Zone, Lücken der Woche unter 70 % des Bedarfs, Koffein bis 8 Std. vor dem Schlafen. Bei BMI über 27 wird mit dem Normalgewicht gerechnet.</p></details>
+    <details><summary>Puls & Atmung in der Nacht</summary><p>${nightMethod()}</p></details>
     <details><summary>Cardio-Fitness</summary><p>${cardioMethod()}</p></details>
     <details><summary>Puls-Alter</summary><p>${ageMethod()}</p></details>
     <p class="muted small" style="margin-top:10px">Puls ist kein Medizinprodukt. Bei Beschwerden zum Arzt.</p>
@@ -5904,12 +6011,42 @@ function viewSettings() {
   </section>`;
 }
 
+/** Wann die Uhr zuletzt mit Garmin Connect synchronisiert hat (beim letzten Abruf gelesen). */
+function watchSyncLine() {
+  const ws = safe(() => E.watchSyncState(state.store, new Date()), null);
+  if (!ws) return '';
+  return `<p class="small${ws.stale ? ' warnline' : ''}">Uhr zuletzt synchronisiert: <b>vor ${esc(ws.ago)}</b>${ws.stale ? ' – Garmin Connect kurz öffnen' : ''}</p>`;
+}
+
+/** Welche Messwerte deine Uhr liefert („Hauttemperatur: 0 von 30 Nächten“) und welche Felder Garmin schickt (nur die Anzahl). */
+function coverageBlock(m) {
+  if (!m || m.empty) return '';
+  const c = E.dataCoverage(m);
+  if (!c.nights) return '';
+  const rows = c.items
+    .map((x) => `<div class="need-row"><span>${esc(x.label)}</span><span class="num${x.n ? '' : ' muted'}">${x.of ? `${x.n} von ${x.of} ${x.unit}` : '–'}</span></div>`)
+    .join('');
+  const inv = state.store?.inventory;
+  const count = (k) => (inv && typeof inv[k] === 'object' && inv[k] ? Object.keys(inv[k]).length : 0);
+  const parts = [['sleep', 'Schlaf'], ['hrv', 'HRV'], ['stats', 'Tageswerte']].filter(([k]) => count(k)).map(([k, l]) => `${l} ${count(k)}`);
+  const invLine = parts.length ? ` Garmin schickt zurzeit diese Zahl an Feldern: ${parts.join(', ')}.` : '';
+  return `<details class="coverage"><summary>Was deine Uhr liefert (30 Tage)</summary>${rows}<p class="muted small" style="margin-top:8px">Fehlt ein Wert ganz, misst ihn deine Uhr nicht oder er ist ausgeschaltet (z. B. Pulsoximetrie in der Nacht). Puls blendet die passende Karte dann aus.${invLine}</p></details>`;
+}
+
 /** „So rechnet Puls“ – Cardio-Fitness, direkt aus den Konstanten der Engine. */
 function cardioMethod() {
   const V = E.VO2;
   const C = Sp.CARDIO;
   const pc = (x) => `${Math.round(x * 100)} %`;
   return `Puls schätzt deine VO₂max selbst – Garmins eigene VO₂max zählt nicht. <b>Rad:</b> gleichmäßige Fahrten mit Leistungsmesser ab ${C.minMin} Min. (Normleistung ÷ Ø-Leistung unter ${de1(C.steady)}, Ø-Puls ${pc(C.hrr[0])}–${pc(C.hrr[1])} der Herzfrequenzreserve) der letzten ${V.rideWeeks} Wochen. Puls legt eine Gerade durch Ø-Puls gegen Ø-Leistung, verlängert sie bis zu deinem Max-Puls und rechnet die Leistung dort nach ACSM um: VO₂ = 10,8 × Watt ÷ kg + 7. Liegen deine Fahrten eng beieinander, stützt sich die Steigung auf eine Gerade durch deinen Ruhepuls (Swain: Anteil der Herzfrequenzreserve ≈ Anteil der Sauerstoffreserve, ±${pc(V.priorRel)}). Ohne Gewicht im Profil keine Rad-Schätzung. <b>Gehen und Laufen:</b> Tempo und Steigung mit GPS (Anstieg minus halber Abstieg) über die ACSM-Gleichungen – Gehen 0,1 × m/min + 1,8 × m/min × Steigung + 3,5, Laufen 0,2 × m/min + 0,9 × m/min × Steigung + 3,5 – und dann über deinen Puls auf die volle Belastung hochgerechnet. Laufband und Halle zählen nicht (Tempo und Steigung unsicher). <b>Ohne solche Einheiten</b> nur eine grobe Schätzung: 15,3 × Max-Puls ÷ Ruhepuls (Uth 2004, nur mit gemessenem Max-Puls) bzw. das HUNT-Modell (Nes 2011) aus Alter, Taille, Ruhepuls und deiner Aktivität (Häufigkeit × Anstrengung × Dauer der letzten 6 Wochen). <b>Zusammen:</b> je Quelle der Median der letzten ${V.weeks} Wochen, gewichtet nach Genauigkeit (inverse Varianz). Die Spanne enthält die Unsicherheit des Max-Pulses (nach Formel ±${V.maxHrSd.formula} bpm, gemessen ±${V.maxHrSd.measured} bpm) – mindestens ±${V.minSd}. Trend: Theil-Sen-Steigung über ${V.trendDays} Tage. <b>Einordnung:</b> gegen den Median deiner Alters- und Geschlechtsgruppe im FRIEND-Register (Laufband; auf dem Rad liegen Werte meist etwas niedriger), Stufen nach Perzentil wie bei ACSM (unter 20 sehr niedrig, ab 40 mittel, ab 60 gut, ab 80 sehr gut, ab 95 hervorragend; Streuung angenähert). Fitness-Alter = das Alter, für das dein Wert der Median wäre. Eine Schätzung (typisch ±3–6 ml/kg/min), kein Labortest.`;
+}
+
+/** „So rechnet Puls“ – Erholungs-Index und Atmung in der Nacht, direkt aus den Konstanten der Engine. */
+function nightMethod() {
+  const N = E.NIGHT_HR;
+  const B = E.BREATH;
+  const pc = (x) => `${Math.round(x * 100)} %`;
+  return `Von Garmin nimmt Puls nur Messwerte: Puls, HRV, Atmung und Sauerstoff im Schlaf – keine Bewertungen. <b>Erholungs-Index:</b> Puls sucht den tiefsten 5-Minuten-Schnitt deines Pulses im Schlaf und schaut, wann er kam. Bis ${pc(N.good)} der Nacht ist voll gut, ab ${pc(N.zero)} zählt er nichts mehr; ab ${N.minBase} eigenen Nächten zählt zur Hälfte, wie viel später als sonst (Median deiner letzten ${N.baseNights} Nächte) er kam. Er geht mit ${E.SLEEP_EXTRA.calm} von 105 Punkten als „Erholsamkeit“ in den Schlaf-Score und mit kleinem Gewicht (${pc(E.RECOVERY.w.calm)}) in die Recovery. Der tiefste Nachtpuls ist außerdem ein schwaches Infekt-Signal – neben dem Ruhepuls zählt er nur halb. <b>HRV im Tiefschlaf:</b> Median der HRV-Messungen in den Tiefschlaf-Phasen. <b>Atmung:</b> Atemfrequenz der letzten ${B.nights} Nächte gegen deinen Normalwert. „Beobachten“, wenn ${B.respNights} der letzten 7 Nächte ≥ ${B.respUp} Atemzüge/Min. über normal liegen, die Atemfrequenz über 30 Nächte um ≥ ${de1(B.slope)}/Min. steigt oder im Schnitt über ${B.respHigh}/Min. liegt. <b>Sauerstoff:</b> Abfälle = Sinken um ≥ 3 Prozentpunkte unter den Wert der Minuten davor, je Stunde Messzeit. Auffällig ab ${B.odi[0]} pro Stunde oder ${B.t90[0]} Min. unter 90 %, deutlich ab ${B.odi[1]} bzw. ${B.t90[1]} Min. – „beobachten“ ab ${B.watch} auffälligen Nächten, „ärztlich abklären“ ab ${B.doctor} deutlichen Nächten. Einzelne Nächte stufen nie hoch. Am Handgelenk gemessen: Bewegung und ein locker sitzendes Armband stören die Werte.`;
 }
 
 /** „So rechnet Puls“ – Puls-Alter, direkt aus den Konstanten der Engine. */
@@ -6690,6 +6827,14 @@ window.__puls = {
       coachContextChars: E.coachContext(m, journal()).length,
       // Infekt-Modell: läuft es? (nur Anzahl der Tage mit Wahrscheinlichkeit, keine Infekte)
       illnessDays: m.days.filter((d) => d.ill?.p != null).length,
+      // Feindaten der Nacht: in wie vielen der letzten 30 Tage vorhanden (nur Anzahlen) und Felder je Abruf-Teil
+      fine: Object.fromEntries(E.dataCoverage(m).items.map((x) => [x.key, x.n])),
+      curves: count((d) => d.sleep?.hrC?.length || d.sleep?.hrvC?.length),
+      inventory: Object.fromEntries(['sleep', 'hrv', 'stats'].map((k) => [k, Object.keys(state.store?.inventory?.[k] || {}).length])),
+      watchSyncH: (() => {
+        const w = E.watchSyncState(state.store, new Date());
+        return w ? Math.round(w.hours) : null;
+      })(),
     };
   },
   skipOnboarding() {

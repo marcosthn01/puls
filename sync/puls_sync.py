@@ -43,6 +43,7 @@ from garmin_auth import (  # noqa: E402
     write_atomic,
 )
 from garmin_data import (  # noqa: E402
+    GARMIN_RATING_KEY,
     normalize_activity,
     normalize_stress,
     normalize_heart,
@@ -51,7 +52,9 @@ from garmin_data import (  # noqa: E402
     normalize_sleep,
     normalize_stats,
     normalize_steps,
+    schema_of,
     strip_details,
+    watch_sync,
 )
 import kalender  # noqa: E402
 import walkpad  # noqa: E402
@@ -358,6 +361,45 @@ class Fetcher:
         return result
 
 
+def merge_part(record: dict, part: str, value: Any, past: bool) -> None:
+    """Neuen Teil übernehmen. Vergangene Tage: eine leere oder lückenhafte Antwort löscht nichts (Garmin hakt manchmal)."""
+    old = record.get(part)
+    if past and old:
+        if not value:
+            return
+        if isinstance(value, dict) and isinstance(old, dict):
+            value = {**old, **value}
+    if value:
+        record[part] = value
+    else:
+        record.pop(part, None)
+
+
+def note_watch_sync(store: dict, raw: Any) -> None:
+    """Letzte Synchronisierung der Uhr (aus get_stats) merken – die neueste gewinnt."""
+    at = watch_sync(raw)
+    if at and at > str(store.get("watchSync") or ""):
+        store["watchSync"] = at
+
+
+INVENTORY_PARTS = {"sleep": "get_sleep_data", "hrv": "get_hrv_data", "stats": "get_stats"}
+
+
+def note_inventory(store: dict, raws: dict[str, Any]) -> None:
+    """Feld-Inventur: Aufbau der letzten echten Antworten (nur Schlüssel, Listenlängen, Typen – keine Werte)."""
+    inv = store.get("inventory") if isinstance(store.get("inventory"), dict) else {}
+    for part in INVENTORY_PARTS:
+        raw = raws.get(part)
+        if not isinstance(raw, dict) or not raw:
+            continue
+        dto = raw.get("dailySleepDTO") if part == "sleep" else None
+        if part == "sleep" and not (isinstance(dto, dict) and (dto.get("sleepTimeSeconds") or 0) > 0):
+            continue  # Nacht ohne Schlaf: die Listen fehlen dann ohnehin
+        inv[part] = schema_of(raw, 3, GARMIN_RATING_KEY)
+    if inv:
+        store["inventory"] = inv
+
+
 def sync_days(
     fetch: Fetcher, store: dict, days: list[dt.date], today: dt.date, tz: ZoneInfo, answered: set[str] | None = None
 ) -> int:
@@ -367,12 +409,6 @@ def sync_days(
     for day in days:
         key = day.isoformat()
         detail = (today - day).days < DETAIL_DAYS
-        parts: dict[str, Callable[[Any], Any]] = {
-            "sleep": lambda raw: normalize_sleep(raw, day, tz, keep_levels=detail),
-            "hrv": normalize_hrv,
-            "stats": normalize_stats,
-            "hr": lambda raw: normalize_heart(raw, day, tz, keep_series=detail),
-        }
         calls = {
             "sleep": "get_sleep_data",
             "hrv": "get_hrv_data",
@@ -380,33 +416,93 @@ def sync_days(
             "hr": "get_heart_rates",
         }
         if detail:  # Verläufe (Stress, Body Battery, Schritte) nur für die letzten 14 Tage
-            parts["stressDay"] = lambda raw: normalize_stress(raw, day, tz)
             calls["stressDay"] = "get_stress_data"
-            parts["stepsDay"] = lambda raw: normalize_steps(raw, day, tz)
             calls["stepsDay"] = "get_steps_data"
-        record = dict(store["days"].get(key) or {})
+        raws: dict[str, Any] = {}
         for part, method in calls.items():
             raw = fetch(method, key)
             if raw is FAILED:
                 continue  # alten Stand behalten
             if answered is not None and part in ("sleep", "hrv"):
                 answered.add(key)
-            value = parts[part](raw)
-            old = record.get(part)
-            if day < today and old:
-                # Vergangene Tage: eine leere oder lückenhafte Antwort löscht nichts (Garmin hakt manchmal)
-                if not value:
-                    continue
-                if isinstance(value, dict) and isinstance(old, dict):
-                    value = {**old, **value}
-            if value:
-                record[part] = value
-            else:
-                record.pop(part, None)
+            raws[part] = raw
+        # Erst alles holen, dann verdichten: die Nacht braucht auch die HRV-Antwort (HRV im Tiefschlaf, HRV-Kurve)
+        parts: dict[str, Callable[[Any], Any]] = {
+            "sleep": lambda raw: normalize_sleep(raw, day, tz, keep_levels=detail, hrv=raws.get("hrv")),
+            "hrv": normalize_hrv,
+            "stats": normalize_stats,
+            "hr": lambda raw: normalize_heart(raw, day, tz, keep_series=detail),
+            "stressDay": lambda raw: normalize_stress(raw, day, tz),
+            "stepsDay": lambda raw: normalize_steps(raw, day, tz),
+        }
+        record = dict(store["days"].get(key) or {})
+        for part, raw in raws.items():
+            merge_part(record, part, parts[part](raw), day < today)
+        note_watch_sync(store, raws.get("stats"))
+        if detail:  # Inventur nur aus aktuellen Antworten (nicht aus alten Tagen eines Verlauf-Laufs)
+            note_inventory(store, raws)
         if record:
             store["days"][key] = record
             updated += 1
     return updated
+
+
+DAYS_VERSION = 2  # 2: Feindaten der Nacht (Puls-Tief, HRV im Tiefschlaf, SpO₂, Atemspanne, Kurven)
+REFETCH_CHUNK = 60  # so viele Nächte je Lauf rückwirkend neu holen (nur Schlaf und HRV)
+REFETCH_MISSES = 3  # so viele Nächte am Stück ohne Antwort: für diesen Lauf aufhören
+
+
+# Schlüssel, die es nur im neuen Format gibt: solche Nächte (z. B. aus einem Verlauf-Lauf) nicht noch einmal holen
+NEW_NIGHT_KEYS = frozenset({"hrLo", "hrLoAt", "hrAvg", "hrvDeep", "restless", "spo2Lo", "spo2Min90", "odi", "respLo", "respHi"})
+
+
+def refetch_batch(store: dict, skip: set[str], chunk: int = REFETCH_CHUNK) -> list[dt.date]:
+    """Nächte, die noch im alten Format gespeichert sind (neueste zuerst) – nur Tage mit Schlaf, älter als der Stand."""
+    cursor = store.get("refetch") if isinstance(store.get("refetch"), str) else None
+
+    def old_format(v: Any) -> bool:
+        sl = v.get("sleep") if isinstance(v, dict) else None
+        return isinstance(sl, dict) and bool(sl) and not (NEW_NIGHT_KEYS & set(sl))
+
+    keys = sorted(
+        (k for k, v in (store.get("days") or {}).items()
+         if _DATE.match(str(k)) and old_format(v) and k not in skip and (cursor is None or k < cursor)),
+        reverse=True,
+    )
+    return [dt.date.fromisoformat(k) for k in keys[: max(0, chunk)]]
+
+
+def refetch_nights(fetch: Any, store: dict, today: dt.date, tz: ZoneInfo, skip: set[str], chunk: int = REFETCH_CHUNK) -> int:
+    """Gestaffelter Neuabruf nach einem Formatwechsel (DAYS_VERSION): je Lauf höchstens ``chunk`` Nächte, nur
+    get_sleep_data und get_hrv_data. Der Stand (store["refetch"] = zuletzt erledigte Nacht) wird nach jeder Nacht
+    gespeichert – bremst Garmin (429), geht der nächste Lauf dort weiter. Gibt die Zahl erneuerter Nächte zurück."""
+    if store.get("daysV") == DAYS_VERSION:
+        return 0
+    done = 0
+    misses = 0
+    for day in refetch_batch(store, skip, chunk):
+        key = day.isoformat()
+        detail = (today - day).days < DETAIL_DAYS
+        sleep_raw = fetch("get_sleep_data", key)
+        hrv_raw = fetch("get_hrv_data", key)
+        if sleep_raw is FAILED and hrv_raw is FAILED:
+            misses += 1
+            if misses >= REFETCH_MISSES:
+                return done  # Garmin hakt: beim nächsten Lauf ab hier weiter
+            continue
+        misses = 0
+        record = store["days"].setdefault(key, {})
+        if sleep_raw is not FAILED:
+            hrv_for_night = hrv_raw if hrv_raw is not FAILED else None
+            merge_part(record, "sleep", normalize_sleep(sleep_raw, day, tz, keep_levels=detail, hrv=hrv_for_night), True)
+        if hrv_raw is not FAILED:
+            merge_part(record, "hrv", normalize_hrv(hrv_raw), True)
+        store["refetch"] = key
+        done += 1
+    if not refetch_batch(store, skip, 1):
+        store["daysV"] = DAYS_VERSION
+        store.pop("refetch", None)
+    return done
 
 
 ACT_REFRESH_DAYS = 14
@@ -532,7 +628,15 @@ def log_diagnosis(fetch: Fetcher, store: dict, today: dt.date, public_b64: str, 
         blob = fetch("download_activity", str(newest.get("activityId")), fetch.api.ActivityDownloadFormat.ORIGINAL)
         if isinstance(blob, (bytes, bytearray)):
             fit = {"activityId": newest.get("activityId"), "zip": base64.b64encode(bytes(blob)).decode()}
-    payload = {"garmin": garmin, "stored": stored, "kinds": kinds, "labels": store.get("labels"), "types": types, "calm": calm, "fit": fit}
+    # Feld-Inventur: Aufbau der Antworten zu Schlaf, HRV und Tageswerten von heute und gestern – nur Schlüssel,
+    # Listenlängen und Typen, keine Messwerte
+    schema: dict[str, Any] = {}
+    for label, day in (("heute", today), ("gestern", today - dt.timedelta(days=1))):
+        schema[label] = {}
+        for part, method in INVENTORY_PARTS.items():
+            raw_part = fetch(method, day.isoformat())
+            schema[label][part] = None if raw_part is FAILED else schema_of(raw_part, 4)
+    payload = {"garmin": garmin, "stored": stored, "kinds": kinds, "labels": store.get("labels"), "types": types, "calm": calm, "fit": fit, "schema": schema}
     box = crypto_box.seal_import(payload, public_b64)
     log("Diagnose (verschlüsselt): " + json.dumps(box))
     if out is not None:
@@ -788,6 +892,12 @@ def write_store(
     return True
 
 
+def want_history_run(inputs: dict[str, Any]) -> bool:
+    """Lädt dieser Lauf den Verlauf nach (Eingabe ``history``)?"""
+    want = str(inputs.get("history") or "").strip().lower()
+    return bool(want) and want not in ("0", "false", "nein")
+
+
 def explicit_login(inputs: dict[str, Any]) -> bool:
     """Passwort-Login ausdrücklich gewünscht: Eingabe ``source=login`` („Neu anmelden“)."""
     return str(inputs.get("source") or "").strip().lower() == "login"
@@ -994,6 +1104,16 @@ def run(
             if store.get("actsV") != ACTS_VERSION:
                 n_all = refresh_all_activities(fetch, store, today)
                 log("Einheiten: alle Messwerte je Sportart neu geholt." if n_all is not None else "Einheiten: Neuabruf klappt beim nächsten Mal.")
+            # Neues Format der Nächte: ältere Nächte gestaffelt neu holen (nicht in Verlauf-Läufen, die holen schon viel)
+            if store.get("daysV") != DAYS_VERSION and fetch.ok and not want_history_run(inputs):
+                try:
+                    fetched = {d.isoformat() for d in days}
+                    n_new = refetch_nights(fetch, store, today, tz, fetched)
+                    if n_new:
+                        left = len(refetch_batch(store, fetched, MAX_DAYS)) if store.get("daysV") != DAYS_VERSION else 0
+                        log(f"Nächte im neuen Format: {n_new} neu geholt, {left} offen.")
+                except too_many:
+                    log("Nächte im neuen Format: Garmin bremst – geht beim nächsten Mal weiter.")
             if inputs.get("diag"):
                 log_diagnosis(fetch, store, today, str(inputs["diag"]).strip(), cache_dir / "diag.json")
         except too_many:
@@ -1007,7 +1127,7 @@ def run(
 
         # Verlauf nachladen: ältere Tage in Etappen, bis der erste Tag deiner Uhr erreicht ist
         want_history = str(inputs.get("history") or "").strip().lower()
-        if status == "ok" and want_history and want_history not in ("0", "false", "nein"):
+        if status == "ok" and want_history_run(inputs):
             chunk = int(want_history) if want_history.isdigit() else HISTORY_CHUNK
             batch = history_batch(store, today, min(chunk, 120))
             done_days: list[dt.date] = []

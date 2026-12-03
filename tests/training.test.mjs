@@ -46,7 +46,7 @@ test('Empfehlung: nur Gym oder Rad, mit Dauer bzw. Volumen – nie Zone-4-Interv
 });
 
 test('Nach Gym gestern an einem mittleren Tag: Rad statt derselben Muskeln', () => {
-  const k = model.days.findIndex((d, idx) => idx > 30 && d.recovery != null && d.recovery >= 34 && d.recovery < 50 && model.days[idx - 1].acts.some((a) => T.activityKind(a) === 'gym') && !d.acts.length && (d.ill?.level ?? 0) === 0);
+  const k = model.days.findIndex((d, idx) => idx > 30 && d.recovery != null && d.recovery >= 34 && d.recovery < 55 && model.days[idx - 1].acts.some((a) => T.activityKind(a) === 'gym') && !d.acts.length && (d.ill?.level ?? 0) === 0);
   assert.ok(k > 0, 'Testtag gefunden');
   assert.equal(T.trainingPlan(model, k).kind, 'bike');
 });

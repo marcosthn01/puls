@@ -165,7 +165,8 @@ print(json.dumps(encrypt_json(json.load(open(sys.argv[1])), "test-passwort-123",
 test('Körper-Check: normale Tage grün, Erkältung auffällig', () => {
   const normal = E.vitals(model, last);
   assert.ok(normal.items.find((x) => x.key === 'hrv'));
-  const sickIdx = model.days.findIndex((d) => d.alarm);
+  // stärkster Alarm-Tag (mit Puls-Kurve der Nacht warnt das Modell schon einen Tag früher, dann erst mit einem Signal)
+  const sickIdx = model.days.reduce((best, d, k) => (d.alarm && (best < 0 || (d.ill?.p ?? 0) > (model.days[best].ill?.p ?? 0)) ? k : best), -1);
   const sick = E.vitals(model, sickIdx);
   assert.ok(sick.outside >= 2, `auffällig: ${sick.outside}`);
   assert.ok(sick.items.find((x) => x.key === 'rhr').bad);
@@ -758,9 +759,10 @@ test('Schlaf-Score: Beiträger ergeben genau den Score, Stufen und Ø in den Dem
     assert.equal(sc.label, E.sleepLevel(sc.value).label);
     if (sc.top) assert.equal(sc.text, `−${sc.top.minus} P.: ${sc.top.why}`);
   }
-  // mit Phasen und genug Verlauf: alle sieben Beiträger mit den festen Gewichten
+  // mit Phasen, genug Verlauf und Puls-Kurve der Nacht: alle sieben Beiträger plus Erholsamkeit, zusammen 100
   const full = model.days[last].sleepScore;
-  assert.deepEqual(Object.fromEntries(full.parts.map((p) => [p.key, p.max])), E.SLEEP_WEIGHTS);
+  assert.deepEqual(full.parts.map((p) => p.key).sort(), Object.keys({ ...E.SLEEP_WEIGHTS, ...E.SLEEP_EXTRA }).sort());
+  assert.equal(full.parts.find((p) => p.key === 'dur').max, 33); // 35 von 105 → 33 von 100
   assert.equal(full.reweighted, false);
   // Kalibrierung: Ø etwa 70–85, nicht jede Nacht „sehr hoch“
   const avg = E.mean(scored.map((d) => d.sleepScore.value));
@@ -778,6 +780,7 @@ test('Schlaf-Score: Nacht ohne Phasen wird umgewichtet, Summe bleibt der Score',
   const k = Object.keys(copy.days).sort().at(-1);
   const sl = copy.days[k].sleep;
   delete sl.levels; delete sl.deep; delete sl.rem; delete sl.light;
+  delete sl.hrLo; delete sl.hrLoAt; // ohne Puls-Kurve: nur die sieben festen Beiträger
   const sc = E.analyze(copy, {}).days.at(-1).sleepScore;
   assert.ok(sc.reweighted);
   assert.deepEqual(sc.missing, ['deep', 'rem']);
@@ -2206,4 +2209,180 @@ test('P20 Review: Gewicht fehlt trotz grober Schätzung, Perzentil 1–99, Tempo
   const ctx = E.coachContext(demo120, {}, demo120.days.length - 1, { weight: 78 });
   assert.match(ctx, /Cardio-Fitness [\d.]+ ml\/kg\/min \(typisch für Alter und Geschlecht [\d.]+, [+−±][\d,]+\)/);
   assert.doesNotMatch(ctx, GARMIN_SCORE_TEXT);
+});
+
+// ---------------------------------------------------------------- P21: Puls in der Nacht (Erholungs-Index), Atmung, Abdeckung
+
+/** 40 Nächte mit Phasen, HRV/Ruhepuls mit etwas Streuung und Puls-Tief nach ``atOf(k)`` (Anteil der Nacht; null = ohne Kurve). */
+function calmStore(atOf, n = 40) {
+  const s = stageStore(n, () => ({ dur: 450, wake: 420 }), () => ({ deep: 17, rem: 21 }));
+  Object.keys(s.days).sort().forEach((date, k) => {
+    const d = s.days[date];
+    d.hrv.avg = 55 + (((k * 7) % 5) - 2);
+    d.sleep.rhr = 52 + (k % 3);
+    const at = atOf(k);
+    if (at != null) Object.assign(d.sleep, { hrLo: 47 + (k % 3), hrLoAt: at, hrAvg: 55 });
+  });
+  return s;
+}
+const usualAt = (k) => 0.3 + ((k * 3) % 5) * 0.025; // 30–40 % der Nacht
+
+test('P21 Erholungs-Index: Puls-Tief vor der Hälfte der Nacht ist gut, kurz vor dem Aufwachen schlecht', () => {
+  assert.equal(E.nightHr(null), null);
+  assert.equal(E.nightHr({ hrLo: 48 }), null, 'ohne Zeitpunkt kein Index');
+  const night = { hrLo: 48, bed: -60, wake: 420, dur: 450 * 60 };
+  const early = E.nightHr({ ...night, hrLoAt: 0.3 });
+  assert.equal(early.state, 'good');
+  assert.equal(early.f, 1);
+  assert.equal(early.lowMin, 144);
+  assert.equal(early.clock, 84);
+  assert.match(early.text, /^Dein Puls kam um 01:24 zur Ruhe – früh in der Nacht/);
+  assert.equal(early.tip, '');
+  const late = E.nightHr({ ...night, hrLoAt: 0.9 });
+  assert.equal(late.state, 'late');
+  assert.equal(late.f, 0);
+  assert.match(late.text, /^Dein Puls kam erst um 06:12 zur Ruhe – kurz vor dem Aufwachen\.$/);
+  assert.match(late.tip, /Spätes Essen/);
+  // ohne eigene Basis zählt nur die feste Grenze: 60 % der Nacht → 3/4 der Punkte
+  const mid = E.nightHr({ ...night, hrLoAt: 0.6 });
+  assert.equal(mid.state, 'later');
+  assert.ok(Math.abs(mid.f - 0.75) < 1e-9);
+  // ohne Uhrzeit der Nacht: Anteil statt Uhrzeit
+  assert.match(E.nightHr({ hrLo: 50, hrLoAt: 0.8 }).text, /nach 80 % der Nacht/);
+
+  // gegen die eigene Basis: sonst nach 30–40 %, heute nach 62 %
+  const m = E.analyze(calmStore((k) => (k === 39 ? 0.62 : usualAt(k))), {});
+  const nh = m.days.at(-1).nightHr;
+  assert.equal(nh.n, 30);
+  assert.ok(Math.abs(nh.base - 0.35) < 0.03, `Basis ${nh.base}`);
+  assert.equal(nh.state, 'later');
+  assert.match(nh.text, /^Dein Puls kam erst um 03:56 zur Ruhe \(sonst nach 3\d % der Nacht\)\.$/);
+  assert.ok(nh.f < mid.f, 'später als sonst kostet zusätzlich');
+  // zu wenige eigene Nächte: keine Basis
+  const few = E.analyze(calmStore((k) => (k >= 35 ? usualAt(k) : null)), {});
+  assert.equal(few.days.at(-1).nightHr.base, null);
+  assert.equal(few.days[30].nightHr, null);
+});
+
+test('P21 Erholungs-Index im Schlaf-Score (Erholsamkeit) und als kleiner Recovery-Beitrag', () => {
+  const ok = E.analyze(calmStore(usualAt), {});
+  const lateM = E.analyze(calmStore((k) => (k === 39 ? 0.85 : usualAt(k))), {});
+  const none = E.analyze(calmStore(() => null), {});
+  const a = ok.days.at(-1);
+  const b = lateM.days.at(-1);
+  const c = none.days.at(-1);
+  // Schlaf-Score: Erholsamkeit als achter Beiträger, Summe bleibt 100
+  const calm = b.sleepScore.parts.find((p) => p.key === 'calm');
+  assert.ok(calm, 'Beiträger Erholsamkeit');
+  assert.equal(calm.label, 'Erholsamkeit');
+  assert.equal(b.sleepScore.parts.reduce((s, p) => s + p.max, 0), 100);
+  assert.equal(b.sleepScore.parts.reduce((s, p) => s + p.points, 0), b.sleepScore.value);
+  assert.equal(b.sleepScore.reweighted, false);
+  assert.ok(calm.minus >= 4, `Abzug ${calm.minus}`);
+  assert.match(calm.why, /Puls kam erst spät zur Ruhe/);
+  assert.ok(b.sleepScore.value < a.sleepScore.value);
+  // ohne Puls-Kurve: Score wie bisher (sieben Beiträger mit den festen Gewichten)
+  assert.ok(!c.sleepScore.parts.some((p) => p.key === 'calm'));
+  assert.deepEqual(Object.fromEntries(c.sleepScore.parts.map((p) => [p.key, p.max])), E.SLEEP_WEIGHTS);
+  // Recovery: kleiner Beitrag gegen die eigene Basis, nicht in den z-Werten der Körperwerte
+  const ca = a.comps.find((x) => x.key === 'calm');
+  const cb = b.comps.find((x) => x.key === 'calm');
+  assert.equal(a.recMethod, 'kalman');
+  assert.ok(ca && cb);
+  assert.ok(cb.pts < 0 && cb.pts > -12, `Punkte ${cb.pts}`);
+  assert.ok(b.recovery < a.recovery);
+  assert.ok(!('calm' in b.rz));
+  assert.ok(!c.comps.some((x) => x.key === 'calm'));
+  assert.equal(c.recovery, E.analyze(calmStore(() => null), {}).days.at(-1).recovery);
+  const drv = E.recoveryDrivers(b).find((x) => x.key === 'calm');
+  assert.equal(drv.label, 'Puls-Tief später');
+  assert.equal(drv.good, false);
+});
+
+/** 30 Nächte mit Atemfrequenz und SpO₂: f(k) → Felder der Nacht (resp, odi, spo2Min90, spo2Lo …). */
+function breathStore(f, n = 30) {
+  const s = sleepStore(n, () => ({ dur: 450, wake: 420 }));
+  Object.keys(s.days).sort().forEach((date, k) => {
+    Object.assign(s.days[date].sleep, f(k) || {});
+  });
+  return E.analyze(s, {});
+}
+const calmBreath = (k) => ({ resp: 14 + (((k * 7) % 5) - 2) * 0.15, respLo: 11, respHi: 18, odi: 1 + (k % 3) * 0.5, spo2Min90: 0, spo2Lo: 91 });
+
+test('P21 Atmung nachts: unauffällig – beobachten nur bei Wiederholung – ärztlich abklären bei wiederholten Sauerstoff-Abfällen', () => {
+  const ok = E.breathing(breathStore(calmBreath));
+  assert.equal(ok.level, 'ok');
+  assert.equal(ok.label, 'unauffällig');
+  assert.deepEqual(ok.reasons, []);
+  assert.equal(ok.nResp, 30);
+  assert.equal(ok.nSpo2, 30);
+  assert.match(ok.hint, /Handgelenk/);
+  assert.ok(Math.abs(ok.resp.base - 14) < 0.3);
+  assert.deepEqual([ok.resp.lo, ok.resp.hi], [11, 18]);
+
+  // eine einzelne schlechte Nacht stuft nicht hoch
+  const one = E.breathing(breathStore((k) => (k === 20 ? { ...calmBreath(k), odi: 30, spo2Min90: 45, spo2Lo: 78 } : calmBreath(k))));
+  assert.equal(one.level, 'ok');
+  assert.equal(one.spo2.lo, 78);
+  assert.equal(one.nights.filter((x) => x.strong).length, 1);
+
+  // mehrere Nächte mit ≥ 5 Abfällen pro Stunde → beobachten
+  const watch = E.breathing(breathStore((k) => (k % 6 === 0 ? { ...calmBreath(k), odi: 8 } : calmBreath(k))));
+  assert.equal(watch.level, 'watch');
+  assert.equal(watch.label, 'beobachten');
+  assert.match(watch.reasons.join(' '), /In 5 von 30 Nächten sank dein Sauerstoff öfter/);
+
+  // wiederholt sehr viele Abfälle → ärztlich abklären
+  const doc = E.breathing(breathStore((k) => (k % 6 === 0 ? { ...calmBreath(k), odi: 22, spo2Min90: 35 } : calmBreath(k))));
+  assert.equal(doc.level, 'doctor');
+  assert.equal(doc.label, 'ärztlich abklären');
+  assert.match(doc.text, /ärztlich abklären/);
+
+  // Atemfrequenz: 3 der letzten 7 Nächte deutlich schneller → beobachten; 2 Nächte nicht
+  const fast = (nights) => E.breathing(breathStore((k) => (nights.includes(k) ? { ...calmBreath(k), resp: 17 } : calmBreath(k))));
+  assert.equal(fast([24, 27, 29]).level, 'watch');
+  assert.match(fast([24, 27, 29]).reasons[0], /In 3 der letzten 7 Nächte atmest du deutlich schneller als sonst/);
+  assert.equal(fast([27, 29]).level, 'ok');
+  // langsamer Anstieg über Wochen → beobachten
+  const rise = E.breathing(breathStore((k) => ({ resp: 13 + k * 0.1 })));
+  assert.equal(rise.level, 'watch');
+  assert.ok(rise.reasons.some((r) => /steigt seit Wochen/.test(r)));
+  assert.equal(rise.spo2, null, 'ohne Pulsoximetrie kein SpO₂-Teil');
+
+  // zu wenige Nächte mit Messwerten → keine Einstufung
+  assert.equal(E.breathing(breathStore((k) => (k < 24 ? {} : calmBreath(k)))), null);
+  assert.equal(E.breathing(breathStore(() => ({}))), null);
+});
+
+test('P21 Abdeckung, Uhr-Sync-Hinweis und Nachtkurven im Speicher', () => {
+  // Abdeckung: Atemfrequenz in 10 von 30 Nächten, Hauttemperatur nie
+  const m = breathStore((k) => (k % 3 === 0 ? { resp: 14 } : {}));
+  const cov = E.dataCoverage(m);
+  assert.equal(cov.nights, 30);
+  const by = Object.fromEntries(cov.items.map((x) => [x.key, x]));
+  assert.deepEqual([by.resp.n, by.resp.of, by.resp.unit], [10, 30, 'Nächten']);
+  assert.equal(by.temp.n, 0);
+  assert.equal(by.sit.unit, 'Tagen');
+  assert.ok(E.dataCoverage({ days: [] }).items.every((x) => x.n === 0 && x.of === 0));
+
+  // Uhr-Sync: beim letzten Abruf schon 4 Std. alt, jetzt 13 Std. → Hinweis
+  const now = new Date('2026-11-09T21:00:00Z');
+  const st = E.watchSyncState({ watchSync: '2026-11-09T08:00:00Z', garminAt: '2026-11-09T12:00:00Z' }, now);
+  assert.equal(st.stale, true);
+  assert.equal(Math.round(st.hours), 13);
+  assert.equal(st.text, 'Uhr zuletzt synchronisiert vor 13 Std. – Garmin Connect kurz öffnen');
+  // Abruf kurz nach der Synchronisierung: der Abruf ist alt, nicht die Uhr → kein Hinweis
+  assert.equal(E.watchSyncState({ watchSync: '2026-11-09T08:00:00Z', garminAt: '2026-11-09T08:30:00Z' }, now).stale, false);
+  // letzte Nacht fehlt: schon nach 3 Std.
+  const morning = new Date('2026-11-09T12:00:00Z');
+  assert.equal(E.watchSyncState({ watchSync: '2026-11-09T08:00:00Z', garminAt: '2026-11-09T11:00:00Z' }, morning).stale, false);
+  assert.equal(E.watchSyncState({ watchSync: '2026-11-09T08:00:00Z', garminAt: '2026-11-09T11:00:00Z' }, morning, { nightMissing: true }).stale, true);
+  assert.match(E.watchSyncState({ watchSync: '2026-11-06T08:00:00Z' }, now).text, /vor 4 Tagen/);
+  assert.equal(E.watchSyncState({}, now), null);
+  assert.equal(E.watchSyncState({ watchSync: 'kaputt' }, now), null);
+
+  // Nachtkurven: Lücken (null) bleiben, kaputte Einträge werden zur Lücke – die Zeitachse verrutscht nicht
+  const clean = E.sanitizeStore({ days: { '2026-11-01': { sleep: { dur: 27000, hrC: [52, null, 'x', 49, Infinity], hrvC: 'kaputt' } } } }, { now: new Date('2026-11-02T08:00:00') });
+  assert.deepEqual(clean.days['2026-11-01'].sleep.hrC, [52, null, null, 49, null]);
+  assert.ok(!Array.isArray(clean.days['2026-11-01'].sleep.hrvC));
 });

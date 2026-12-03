@@ -202,3 +202,24 @@ test('P19 Gefühl vs. Recovery: Energie 1–2 ↔ rot, 3 ↔ gelb, 4–5 ↔ gr�
   assert.ok(L.feelVsRecovery(m, low, 39).lean < -0.4);
   assert.equal(L.feelVsRecovery(m, {}, 39), null);
 });
+
+test('P21 Spätes Essen verschiebt den Puls-Tiefpunkt der Nacht (Erholungs-Index)', () => {
+  const meal = makeModel(21, (i) => {
+    const late = i > 0 && (i - 1) % 2 === 0;
+    return { recovery: (late ? 62 : 70) + jitter(i), rhr: late ? 56 : 52, nightHr: { lowMin: (late ? 300 : 150) + 5 * jitter(i) } };
+  });
+  const mj = {};
+  for (let i = 0; i < 20; i++) mj[meal.days[i].date] = L.addLog({ _done: true }, 'spaetessen', i % 2 === 0 ? '21:30' : '18:30');
+  const m = L.lateMeal(meal, mj);
+  assert.ok(m.calm >= 120 && m.calm <= 180, JSON.stringify(m));
+  const ins = L.lifestyleInsights(meal, mj);
+  assert.match(L.adviceFor('spaetessen', 21 * 60, ins, { bedMin: 23 * 60 }).join(' '), /Puls-Tief \d+ Min\. später\./);
+  assert.equal(L.calmText({ diff: 45 }), 'Puls-Tief 45 Min. später');
+  assert.equal(L.calmText({ diff: -12 }), 'Puls-Tief 12 Min. früher');
+  assert.equal(L.calmText({ diff: 5 }), '');
+  assert.equal(L.calmText(null), '');
+  // ohne Puls-Kurve: kein Wert, kein Satz
+  const plain = makeModel(21, (i) => (i > 0 && (i - 1) % 2 === 0 ? { recovery: 62 + jitter(i), rhr: 56 } : { recovery: 70 + jitter(i), rhr: 52 }));
+  assert.equal(L.lateMeal(plain, mj).calm, null);
+  assert.doesNotMatch(L.adviceFor('spaetessen', 21 * 60, L.lifestyleInsights(plain, mj), { bedMin: 23 * 60 }).join(' '), /Puls-Tief/);
+});

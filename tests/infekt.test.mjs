@@ -219,3 +219,38 @@ test('P19 Anstrengung über dem Puls (3 Einheiten): schwaches Signal fürs Infek
   const m = E.analyze(makeDemoStore({ now: new Date('2026-12-02T08:00:00'), days: 120 }), {});
   assert.ok(m.days.every((x) => !x.ill?.modifiers?.some((y) => y.key === 'rpe')));
 });
+
+test('P21 Nachtpuls-Tief: optionales Signal – ohne Kurve unverändert, neben dem Ruhepuls zählt es nur halb', () => {
+  const eps = [80, 150, 220];
+  const plain = makeDays(240, { episodes: eps, style: 'rhr' });
+  const withLo = plain.map((d, i) => ({ ...d, hrLo: d.rhr - 7 + (((i * 7) % 5) - 2) * 0.3 }));
+  const noRhr = withLo.map((d) => ({ ...d, rhr: null }));
+  const a = fitIllness(plain, lab(plain, eps.slice(0, 2)));
+  const b = fitIllness(withLo, lab(withLo, eps.slice(0, 2)));
+  const c = fitIllness(noRhr, lab(noRhr, eps.slice(0, 2)));
+  // ohne Puls-Kurve der Nacht: Signal nicht vorhanden, nichts gelernt
+  assert.equal(a.model.mu.hrlo.has, false);
+  assert.equal(a.model.mu.hrlo.post, a.model.mu.hrlo.prior);
+  assert.ok(a.days.every((d) => !d.signals.some((s) => s.key === 'hrlo')));
+  // mit Kurve: zusätzliches Zeichen am Infektbeginn, mit eigenem Satz
+  assert.equal(b.model.mu.hrlo.has, true);
+  assert.ok(b.days[220].p > a.days[220].p);
+  const lo = b.days[220].signals.find((s) => s.key === 'hrlo');
+  assert.match(lo.text, /^Nachtpuls-Tief \+\d+ bpm über deinem Normalwert$/);
+  // neben dem Ruhepuls nur halb so stark wie ohne ihn (eng verwandt – nicht doppelt zählen)
+  const full = c.days[220].signals.find((s) => s.key === 'hrlo');
+  assert.ok(Math.abs(lo.llr - full.llr / 2) < 1e-9, `${lo.llr} vs ${full.llr}`);
+});
+
+test('P21 Review: Alkohol wird auch beim Nachtpuls-Tief herausgerechnet (wie beim Ruhepuls)', () => {
+  const alcohol = [];
+  for (let i = 40; i < 300; i += 9) alcohol.push(i);
+  const days = makeDays(300, { alcohol, seed: 5 }).map((d, i) => ({ ...d, hrLo: d.rhr - 7 + (((i * 7) % 5) - 2) * 0.3 }));
+  const conf = Object.fromEntries(alcohol.map((i) => [days[i - 1].date, { a: 2 }]));
+  const fit = fitIllness(days, { conf });
+  assert.ok(fit.model.confEffect.alkohol.hrlo.prior > 0, 'Studienwert wie beim Ruhepuls');
+  assert.ok(fit.model.confEffect.alkohol.hrlo.n >= 20);
+  // nach Alkohol kein Nachtpuls-Tief als Infekt-Zeichen
+  const flagged = alcohol.filter((i) => fit.days[i].signals.some((s) => s.key === 'hrlo')).length;
+  assert.ok(flagged <= alcohol.length * 0.1, `${flagged} von ${alcohol.length}`);
+});
