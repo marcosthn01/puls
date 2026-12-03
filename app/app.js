@@ -14,7 +14,7 @@ import * as Life from './lifestyle.js';
 import { widgetScript } from './widget.js';
 import { cachedStorage } from './lscache.js';
 
-const VERSION = '5.20.0';
+const VERSION = '5.21.0';
 const DATA_URL = 'data.enc.json';
 const WORKFLOW = 'sync.yml';
 const LS = {
