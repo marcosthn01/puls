@@ -62,6 +62,11 @@ und so auswertet wie Whoop:
 - **Trainingswoche & Kalender:** Auf „Heute“ siehst du Mo–So, an welchen Tagen du was trainiert hast
   (Push, Pull, Rad …) und wie viele Trainings es diese Woche sind; der Monatskalender unter Trends
   zeigt Recovery und Training zusammen.
+- **„Heute“ nach Tageszeit:** Morgens stehen Morgen-Check, Bericht und Training oben, tagsüber Training
+  und Lifestyle, abends Rückblick und Schlafenszeit. Rückfragen, Infekt-Warnung und ein neuer Bericht
+  stehen immer ganz oben. Kennzahlen (4–6 wählbar, „Alle Werte“ zum Aufklappen), Ernährung als eine
+  Zeile, Trainingswoche, Wochenziele und Laufband zum Aufklappen. „Heute bearbeiten“ (ganz unten)
+  blendet Karten ein und aus und sortiert sie – gespeichert nur auf dem Gerät.
 - **Trainingskalender für Google/Apple:** Jedes Training landet automatisch als ganztägiges Ereignis
   („Push“, „Pull“, „Cardio · Indoor-Rad“, „Cardio · Rennrad“) in einem abonnierbaren Kalender (geheimer Link unter Einstellungen →
   Trainingskalender, ohne Gesundheitswerte). Push/Pull: einmal in der App antippen, Puls ergänzt den Rest
@@ -87,6 +92,10 @@ und so auswertet wie Whoop:
   feste Richtwerte – wie ein Arzt auf Trends schaut.
 - **KI-Coach im Chat** (Claude): „Wie bin ich heute drauf?“, „Mach mir einen Trainingsplan“ – er kennt
   deine Daten, schlägt einzelne Tage nach und kann Morgen-Check und Einstellungen für dich eintragen.
+  Die Sprechblase oben rechts öffnet ihn von überall; Vorschläge passen zu deinem Tag (rote Zone,
+  Schlafschuld, Infekt-Risiko, noch nichts gegessen), nach jeder Antwort kommen zwei Folgefragen, und
+  „Frag den Coach“ in Recovery, Schlaf, Strain und Essen öffnet ihn mit einer passenden Frage.
+  Trends erreichst du mit einem Tipp über das Kurven-Symbol oben links auf Heute und Recovery.
 - **Immer aktuell:** Beim Öffnen zeigt Puls sofort den letzten Stand und holt im Hintergrund frische
   Daten von Garmin (ca. 1 Minute, mit sichtbarem Fortschritt). Fehlt morgens die Nacht noch, wartet
   die Morgenwache darauf und holt sie, sobald sie bei Garmin ist – auch bei geschlossener App.
@@ -231,7 +240,7 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
 
 - Doppelt zählt nichts: Puls zieht ab, was die Uhr in derselben Zeit schon gezählt hat
   (aus Garmins 15-Minuten-Schritten), und addiert nur den Rest.
-- Die Schritte erscheinen unter Heute → Dein Tag, zählen für Schrittziel, Benachrichtigungen,
+- Die Schritte erscheinen unter Heute → Aktivitäten, zählen für Schrittziel, Benachrichtigungen,
   Statistiken und den Coach. Nach dem Laufen kommt auf Wunsch eine kurze Bestätigung.
 - **Auf der Uhr selbst** und in Garmin Connect erscheinen sie nicht: Garmin übernimmt keine
   Schritte von anderen Apps in die Tagessumme.
@@ -324,6 +333,7 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
 app/          Web-App (ohne Build-Schritt, ohne externe Bibliotheken)
   engine.js   Auswertung: Recovery, Strain, Schlafbedarf, Schlaf-Score, SRI, Puls-Alter, Coach-Kontext
   app.js      Oberfläche
+  heute.js    Aufbau von „Heute“: Tageszeit, eigene Anordnung, Hinweise ohne Doppelungen
   sport.js    Sportarten wie auf der Garmin-Uhr + alle Messwerte je Einheit
   food.js     Essens-Tagebuch: Nährwerte, Tages-Check, Woche, Zusammenhang mit Recovery
   coach.js    KI-Coach (Claude, Werkzeuge, Chat-Verlauf, Bericht je Tageszeit)

@@ -1373,14 +1373,15 @@ export function buildInsights(model, i, journal = null) {
   const d = model.days[i];
   const days = model.days;
   const out = [];
-  const add = (tone, title, text, prio = 5) => out.push({ tone, title, text, prio });
+  // topic: Thema, damit „Heute“ höchstens einen Hinweis pro Thema zeigt (Schlaf zusammengefasst)
+  const add = (tone, title, text, prio = 5, topic = 'info') => out.push({ tone, title, text, prio, topic });
 
   // Verhalten von gestern (Morgen-Check) mit gemessenem Effekt verknüpfen
   const yAnswers = journal?.[addDays(d.date, -1)];
   if (yAnswers?._done && d.recovery != null) {
     const impacts = journalImpacts(model, journal).filter((x) => !x.pending && yAnswers[x.id] && Math.abs(x.diff) >= 3);
     for (const x of impacts.slice(0, 2)) {
-      add(x.diff < 0 ? 'warn' : 'good', `${x.label} gestern`, `Kostet dich im Schnitt ${Math.abs(Math.round(x.diff))} % Recovery.`.replace('Kostet', x.diff < 0 ? 'Kostet' : 'Bringt'), x.diff < 0 ? 2 : 6);
+      add(x.diff < 0 ? 'warn' : 'good', `${x.label} gestern`, `Kostet dich im Schnitt ${Math.abs(Math.round(x.diff))} % Recovery.`.replace('Kostet', x.diff < 0 ? 'Kostet' : 'Bringt'), x.diff < 0 ? 2 : 6, 'life');
     }
   }
 
@@ -1388,43 +1389,43 @@ export function buildInsights(model, i, journal = null) {
   if (d.alarm) {
     const parts = (d.ill?.signals || []).slice(0, 3).map((x) => x.text).filter(Boolean);
     if (d.flags.load && d.load) parts.push(`Trainingslast ${de(d.load.ratio)}× deines Schnitts`);
-    add('bad', 'Warnsignal: Infekt oder Überlastung?', `${parts.length ? `${parts.join(', ')}. ` : ''}Heute schonen, viel trinken, früh schlafen.`, 0);
+    add('bad', 'Warnsignal: Infekt oder Überlastung?', `${parts.length ? `${parts.join(', ')}. ` : ''}Heute schonen, viel trinken, früh schlafen.`, 0, 'ill');
   }
   // einzelne Signale als eigener Hinweis nur, wenn das Infekt-Modell sie deutlich findet und der Wert heute wirklich höher
   // liegt (schwache Signale sind geglättet über zwei Nächte – heute kann der Wert schon wieder normal sein)
   const strong = (k) => (d.ill?.signals || []).some((s) => s.key === k && s.pts >= 2);
   if (!d.alarm && d.flags.rhrUp && strong('rhr') && d.base?.rhr && Math.round(d.rhr - d.base.rhr.mean) >= 1) {
-    add('warn', 'Ruhepuls erhöht', `${d.rhr} bpm, ${signed(d.rhr - d.base.rhr.mean)} über normal. Oft: spätes Essen, Alkohol, Stress.`, 2);
+    add('warn', 'Ruhepuls erhöht', `${d.rhr} bpm, ${signed(d.rhr - d.base.rhr.mean)} über normal. Oft: spätes Essen, Alkohol, Stress.`, 2, 'ill');
   }
   if (d.flags.respUp && strong('resp') && !d.alarm && d.respDelta >= 0.05) {
-    add('warn', 'Atemfrequenz erhöht', `${signed(d.respDelta, 1)} Atemzüge/Min. über normal – ein Infekt kündigt sich oft so an.`, 2);
+    add('warn', 'Atemfrequenz erhöht', `${signed(d.respDelta, 1)} Atemzüge/Min. über normal – ein Infekt kündigt sich oft so an.`, 2, 'ill');
   }
   if (d.flags.hrvAcute && !d.alarm && d.base?.hrv) {
-    add('warn', 'HRV heute deutlich unter deinem Verlauf', `${Math.round(d.hrv)} ms statt erwartet ${Math.round(d.hrvExpected ?? Math.exp(d.base.hrv.mean))} ms – oft nach Alkohol, spätem Essen, Stress oder vor einem Infekt. Zählt heute stärker in deine Recovery als eine normale Nacht.`, 2);
+    add('warn', 'HRV heute deutlich unter deinem Verlauf', `${Math.round(d.hrv)} ms statt erwartet ${Math.round(d.hrvExpected ?? Math.exp(d.base.hrv.mean))} ms – oft nach Alkohol, spätem Essen, Stress oder vor einem Infekt. Zählt heute stärker in deine Recovery als eine normale Nacht.`, 2, 'hrv');
   }
 
   if (d.hrvTrend === 'low') {
     let streak = 0;
     for (let k = i; k >= 0 && days[k].hrvTrend === 'low'; k--) streak++;
-    add(streak >= 3 ? 'bad' : 'warn', 'HRV-Trend zu niedrig', `${streak > 1 ? `Seit ${streak} Tagen` : 'Gerade'} unter deinem Normalbereich – Zeichen für Ermüdung. 1–2 lockere Tage einplanen.`, 1);
+    add(streak >= 3 ? 'bad' : 'warn', 'HRV-Trend zu niedrig', `${streak > 1 ? `Seit ${streak} Tagen` : 'Gerade'} unter deinem Normalbereich – Zeichen für Ermüdung. 1–2 lockere Tage einplanen.`, 1, 'hrv');
   } else if (d.hrvTrend === 'high') {
-    add('good', 'HRV-Trend stark', 'Über deinem Normalbereich – du verkraftest die Belastung gut.', 6);
+    add('good', 'HRV-Trend stark', 'Über deinem Normalbereich – du verkraftest die Belastung gut.', 6, 'hrv');
   }
 
   if (d.load) {
     const r = d.load.ratio;
-    if (r > 1.5) add('bad', 'Belastungsspitze', `${Math.round((r - 1) * 100)} % mehr Last als üblich – Verletzungsrisiko steigt.`, 1);
-    else if (r > 1.3) add('warn', 'Belastung steigt schnell', 'Erst weiter steigern, wenn deine HRV mitzieht.', 3);
-    else if (r >= 0.8) add('good', 'Trainingslast optimal', 'Genau im richtigen Bereich für Fortschritt.', 8);
-    else add('info', 'Weniger Training als üblich', 'Bei guter Recovery darfst du wieder steigern.', 7);
+    if (r > 1.5) add('bad', 'Belastungsspitze', `${Math.round((r - 1) * 100)} % mehr Last als üblich – Verletzungsrisiko steigt.`, 1, 'load');
+    else if (r > 1.3) add('warn', 'Belastung steigt schnell', 'Erst weiter steigern, wenn deine HRV mitzieht.', 3, 'load');
+    else if (r >= 0.8) add('good', 'Trainingslast optimal', 'Genau im richtigen Bereich für Fortschritt.', 8, 'load');
+    else add('info', 'Weniger Training als üblich', 'Bei guter Recovery darfst du wieder steigern.', 7, 'load');
   }
 
   if (d.sleep) {
-    if (d.perf < 85) add('warn', 'Zu wenig Schlaf', `${fmtDur(d.sleepMin)} von ${fmtDur(d.need.total)} Std. geschafft (${pct(d.perf)}).`, 3);
+    if (d.perf < 85) add('warn', 'Zu wenig Schlaf', `${fmtDur(d.sleepMin)} von ${fmtDur(d.need.total)} Std. geschafft (${pct(d.perf)}).`, 3, 'sleep');
     const beds = days.slice(Math.max(0, i - 28), i).map((x) => x.sleep?.bed).filter(isNum);
     if (beds.length >= 7 && isNum(d.sleep.bed)) {
       const late = d.sleep.bed - median(beds);
-      if (late >= 45) add('info', 'Später eingeschlafen', `${fmtDurLong(late)} später als üblich.`, 6);
+      if (late >= 45) add('info', 'Später eingeschlafen', `${fmtDurLong(late)} später als üblich.`, 6, 'sleep');
     }
     // Tief und REM gegen deine eigene Basis (keine festen Grenzen: am Handgelenk wären das Dauerwarnungen)
     const low = (key) => {
@@ -1434,19 +1435,19 @@ export function buildInsights(model, i, journal = null) {
     };
     const deepRef = low('deep');
     const remRef = low('rem');
-    if (deepRef != null) add('info', 'Weniger Tiefschlaf als sonst', `${pct(d.stages.deep)} statt sonst ${deepRef} %. Hilft: kühles Zimmer, kein Alkohol oder Sport spät abends.`, 6);
-    if (remRef != null) add('info', 'Weniger REM-Schlaf als sonst', `${pct(d.stages.rem)} statt sonst ${remRef} %. REM kommt vor allem morgens – länger schlafen hilft.`, 7);
+    if (deepRef != null) add('info', 'Weniger Tiefschlaf als sonst', `${pct(d.stages.deep)} statt sonst ${deepRef} %. Hilft: kühles Zimmer, kein Alkohol oder Sport spät abends.`, 6, 'sleep');
+    if (remRef != null) add('info', 'Weniger REM-Schlaf als sonst', `${pct(d.stages.rem)} statt sonst ${remRef} %. REM kommt vor allem morgens – länger schlafen hilft.`, 7, 'sleep');
     const sc = d.sleepScore;
     // Score-Warnung nur, wenn der Grund nicht schon „Zu wenig Schlaf“ ist (sonst zweimal dieselbe Aussage)
-    if (sc && sc.value < 55 && sc.top && !(sc.top.key === 'dur' && d.perf < 85)) add('warn', `Schlaf-Score ${sc.value} – ${sc.label}`, `Größter Abzug: ${sc.top.why}.`, 3);
+    if (sc && sc.value < 55 && sc.top && !(sc.top.key === 'dur' && d.perf < 85)) add('warn', `Schlaf-Score ${sc.value} – ${sc.label}`, `Größter Abzug: ${sc.top.why}.`, 3, 'sleep');
   }
   if (d.sleepDebt != null) {
-    if (d.sleepDebt >= 180) add('warn', 'Schlafschuld', `Dir fehlen ${fmtDurLong(d.sleepDebt)} Schlaf – dein Bedarf steigt deshalb um ${debtExtra(d.debtRaw)} Min. Ein paar Abende früher ins Bett.`, 3);
-    else if (d.sleepDebt < 30) add('good', 'Kaum Schlafschuld', 'Du hast zuletzt so viel geschlafen, wie du brauchst.', 8);
+    if (d.sleepDebt >= 180) add('warn', 'Schlafschuld', `Dir fehlen ${fmtDurLong(d.sleepDebt)} Schlaf – dein Bedarf steigt deshalb um ${debtExtra(d.debtRaw)} Min. Ein paar Abende früher ins Bett.`, 3, 'sleep');
+    else if (d.sleepDebt < 30) add('good', 'Kaum Schlafschuld', 'Du hast zuletzt so viel geschlafen, wie du brauchst.', 8, 'sleep');
   }
   if (d.sri != null) {
-    if (d.sri < 60) add('warn', 'Unregelmäßiger Schlaf', `Schlaf-Regelmäßigkeit (SRI) ${d.sri} von 100 – Ziel ab ${SRI_GOAL}. Jeden Tag ähnliche Einschlaf- und Aufstehzeiten verbessern HRV und Tiefschlaf.`, 4);
-    else if (d.sri >= 85) add('good', 'Sehr regelmäßiger Schlaf', `SRI ${d.sri} – einer der stärksten Hebel für gute Recovery.`, 8);
+    if (d.sri < 60) add('warn', 'Unregelmäßiger Schlaf', `Schlaf-Regelmäßigkeit (SRI) ${d.sri} von 100 – Ziel ab ${SRI_GOAL}. Jeden Tag ähnliche Einschlaf- und Aufstehzeiten verbessern HRV und Tiefschlaf.`, 4, 'sleep');
+    else if (d.sri >= 85) add('good', 'Sehr regelmäßiger Schlaf', `SRI ${d.sri} – einer der stärksten Hebel für gute Recovery.`, 8, 'sleep');
   }
 
   const y = days[i - 1];
@@ -1456,14 +1457,14 @@ export function buildInsights(model, i, journal = null) {
       return start != null && start + a.dur / 60 - 1440 > d.sleep.bed - 180;
     });
     if (late.length && d.comps.find((c) => c.key === 'hrv')?.z < -0.5) {
-      add('info', 'Training zu spät', `Gestern ${late[0].start} Uhr – deine HRV ist heute niedriger. Lieber früher trainieren.`, 5);
+      add('info', 'Training zu spät', `Gestern ${late[0].start} Uhr – deine HRV ist heute niedriger. Lieber früher trainieren.`, 5, 'train');
     }
   }
-  if (y?.stats?.stress >= 45) add('info', 'Stressiger Tag gestern', 'Heute 10 Min. Atemübung oder ein Spaziergang ohne Handy.', 6);
+  if (y?.stats?.stress >= 45) add('info', 'Stressiger Tag gestern', 'Heute 10 Min. Atemübung oder ein Spaziergang ohne Handy.', 6, 'stress');
 
   let greens = 0;
   for (let k = i; k >= 0 && days[k].zone === 'green'; k--) greens++;
-  if (greens >= 3) add('good', `${greens} grüne Tage in Folge`, 'Gute Phase für harte Trainingsreize.', 7);
+  if (greens >= 3) add('good', `${greens} grüne Tage in Folge`, 'Gute Phase für harte Trainingsreize.', 7, 'zone');
 
   if (d.base.calibrating) add('info', 'Puls lernt dich noch kennen', `${d.base.hrvDays} von 14 Nächten – danach werden die Werte genauer.`, 9);
 

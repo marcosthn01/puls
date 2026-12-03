@@ -25,6 +25,7 @@ export const PARTS = {
   illness: 'illness', // Infekt-Angaben
   illAsked: 'set', // beantwortete Rückfragen
   sportAsked: 'set',
+  layout: 'keep', // Anordnung von „Heute“
 };
 
 const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);

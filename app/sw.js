@@ -6,7 +6,7 @@ const VERSION = 'puls-v5.21.0';
 const DATA_CACHE = 'puls-data';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'engine.js', 'charts.js', 'crypto.js', 'demo.js', 'coach.js', 'hud.js', 'training.js', 'lifestyle.js', 'sport.js', 'food.js',
-  'infekt.js', 'widget.js', 'backup.js', 'lscache.js',
+  'infekt.js', 'widget.js', 'backup.js', 'lscache.js', 'heute.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
   'fonts/barlow-condensed-latin-500-normal.woff2', 'fonts/barlow-condensed-latin-600-normal.woff2',
   'fonts/barlow-condensed-latin-700-normal.woff2', 'fonts/barlow-condensed-latin-800-normal.woff2',

@@ -13,6 +13,7 @@ import * as Food from './food.js';
 import * as Life from './lifestyle.js';
 import { widgetScript } from './widget.js';
 import { cachedStorage } from './lscache.js';
+import * as H from './heute.js';
 
 const VERSION = '5.21.0';
 const DATA_URL = 'data.enc.json';
@@ -49,6 +50,8 @@ const LS = {
   backupAt: 'puls.backupAt',
   needHint: 'puls.needHint',
   recHint: 'puls.recHint',
+  layout: 'puls.layout', // Heute: Reihenfolge, ausgeblendete Karten, Kennzahlen
+  reportSeen: 'puls.reportSeen',
 };
 
 const PUSH_KINDS = [
@@ -92,6 +95,7 @@ const state = {
   sheet: null,
   onboarding: null,
   showAllInsights: false,
+  showAllMetrics: false,
   chat: { busy: false, stream: null, status: '', error: '' },
   sync: null, // { t0, stage } während eines Abrufs
 };
@@ -1127,19 +1131,21 @@ async function checkPush() {
 // ------------------------------------------------------------------ Navigation
 
 const DAY_TABS = ['heute', 'schlaf', 'recovery', 'belastung', 'essen'];
+// Fünf Tabs unten; Coach, Trends und Einstellungen sind Unterseiten mit „Zurück“ (Knöpfe in der Kopfzeile)
 const TAB_LIST = [
   ['heute', 'Heute', I.home],
   ['schlaf', 'Schlaf', I.sleep],
   ['recovery', 'Recovery', I.recovery],
   ['belastung', 'Strain', I.strain],
   ['essen', 'Essen', I.meal],
-  ['coach', 'Coach', I.coach],
 ];
+const SUB_TABS = ['coach', 'trends', 'settings'];
 
 function setTab(tab) {
   if (tab === state.tab) return;
-  if (!['trends', 'settings'].includes(tab)) state.backTab = tab;
-  else if (!['trends', 'settings'].includes(state.tab)) state.backTab = state.tab;
+  if (state.tab === 'heute') markReportSeen(); // gelesener Bericht rückt beim nächsten Mal an seinen Platz
+  if (!SUB_TABS.includes(tab)) state.backTab = tab;
+  else if (!SUB_TABS.includes(state.tab)) state.backTab = state.tab;
   state.tab = tab;
   state.animate = 'soft';
   state.foodOnLast = false; // Essen startet am letzten Tag wieder bei „Heute“
@@ -1184,17 +1190,22 @@ function sinceText(ts) {
 const garminDown = () => !state.demo && state.store?.status?.sync === 'garmin_down';
 const garminDownText = () => `Garmin nicht erreichbar seit ${sinceText(state.store?.garminAt || state.store?.generated)}`;
 
+/** Kurz für unter das Uhr-Symbol: „jetzt“, „25 Min.“, „3 Std.“. */
+const agoShort = (ts) => (!ts ? '–' : Date.now() - new Date(ts).getTime() < 90e3 ? 'jetzt' : sinceText(ts));
 function syncChip() {
   const st = state.store?.status || {};
   const gen = state.store?.generated;
   const stale = gen && Date.now() - new Date(gen).getTime() > 3 * 3600e3;
   const down = !state.syncing && garminDown();
   const cls = state.syncing ? 'busy' : st.auth && st.auth !== 'ok' ? 'bad' : stale || down ? 'warn' : '';
-  const text = state.demo ? 'Demo' : state.syncing ? 'Aktualisiere …' : ago(gen);
-  // Garmin weg: drei kurze Zeilen, damit es neben „Heute“ in die Kopfzeile passt
-  const label = down ? `<span class="lines"><span>Garmin nicht</span><span>erreichbar</span><span>seit ${esc(sinceText(state.store?.garminAt || state.store?.generated))}</span></span>` : esc(text);
-  return `<button class="chip sync${down ? ' down' : ''}" id="syncchip" data-act="refresh" aria-label="${down ? esc(garminDownText()) : 'Aktualisieren'}">${label}<span class="wchip">${I.watch}<span class="dot ${cls}"></span></span></button>`;
+  // Kompakt unter dem Uhr-Symbol, damit der Coach-Knopf daneben passt; Garmin weg: zwei kurze Zeilen
+  const label = state.demo ? 'Demo' : state.syncing ? 'lädt …' : down ? `<span>Garmin weg</span><span>${esc(sinceText(state.store?.garminAt || state.store?.generated))}</span>` : esc(agoShort(gen));
+  const aria = down ? garminDownText() : state.demo ? 'Demo' : state.syncing ? 'Aktualisiere' : `Aktualisieren · Stand ${ago(gen)}`;
+  return `<button class="chip sync${down ? ' down' : ''}" id="syncchip" data-act="refresh" aria-label="${esc(aria)}"><span class="wchip">${I.watch}<span class="dot ${cls}"></span></span><span class="cs-t">${label}</span></button>`;
 }
+/** Coach als Chat-Knopf rechts oben (statt eigenem Tab). */
+const coachBtn = () => (state.view === 'main' ? `<button class="hdbtn coachbtn" data-tab="coach" aria-label="Coach fragen">${I.coach}</button>` : '');
+const trendsBtn = () => `<button class="hdbtn" data-tab="trends" aria-label="Trends und Wochenbericht">${I.trends}</button>`;
 /** Nur den Sync-Status neu zeichnen (ohne die Seite neu aufzubauen, z. B. während des Chats). */
 function renderChrome() {
   if (state.tab === 'heute' && state.view === 'main') return render();
@@ -1229,21 +1240,21 @@ function dayHeader() {
   const extra = foodTodayExtra();
   const canNext = state.sel < last || (foodTodayPossible() && !extra);
   return `<header class="top v4">
-    <button class="avatar" data-act="settings" aria-label="Einstellungen">${I.user}</button>
+    <div class="hd-l"><button class="avatar" data-act="settings" aria-label="Einstellungen">${I.user}</button>${['heute', 'recovery'].includes(state.tab) ? trendsBtn() : ''}</div>
     <div class="datepill">
       <button data-act="day-prev" aria-label="Vorheriger Tag" ${state.sel <= 0 && !extra ? 'disabled' : ''}>${I.back}</button>
       <span><b>${extra ? 'Heute' : dayTitle(d.date)}</b>${state.demo ? '<i class="demo-tag">DEMO</i>' : ''}</span>
       <button data-act="day-next" aria-label="Nächster Tag" ${canNext ? '' : 'disabled'}>${I.chevron}</button>
     </div>
-    ${syncChip()}
+    <div class="hd-r">${syncChip()}${coachBtn()}</div>
   </header>${weekStrip()}`;
 }
 
 function simpleHeader(title, back = false, right = null) {
   return `<header class="top v4 simple">
-    ${back ? `<button class="avatar plain" data-act="back" aria-label="Zurück">${I.back}</button>` : `<button class="avatar" data-act="settings" aria-label="Einstellungen">${I.user}</button>`}
+    <div class="hd-l">${back ? `<button class="avatar plain" data-act="back" aria-label="Zurück">${I.back}</button>` : `<button class="avatar" data-act="settings" aria-label="Einstellungen">${I.user}</button>`}</div>
     <div class="ptitle">${title}${state.demo ? '<i class="demo-tag">DEMO</i>' : ''}</div>
-    ${right ?? syncChip()}
+    <div class="hd-r">${right ?? syncChip() + coachBtn()}</div>
   </header>`;
 }
 
@@ -1428,7 +1439,7 @@ function render() {
   const views = { heute: viewToday, schlaf: viewSleep, recovery: viewRecovery, belastung: viewStrain, essen: viewFood, coach: viewCoach, trends: viewTrends, settings: viewSettings };
   let head;
   if (DAY_TABS.includes(state.tab)) head = safe(dayHeader, '') || simpleHeader('Puls');
-  else if (state.tab === 'coach') head = simpleHeader('Coach', false, `<button class="chip" data-act="chat-new" aria-label="Neuer Chat">${I.plus}Neu</button>`);
+  else if (state.tab === 'coach') head = simpleHeader('Coach', true, Coach.coachConfig().apiKey ? `<button class="chip" data-act="chat-new" aria-label="Neuer Chat">${I.plus}Neu</button>` : syncChip());
   else head = simpleHeader(state.tab === 'trends' ? 'Trends' : 'Einstellungen', true);
   // Bricht ein ganzer Bereich ab, bleibt der Rest der App bedienbar
   const body = safe(() => views[state.tab](!!anim), null) ?? card('', `<h3>Dieser Bereich lässt sich gerade nicht anzeigen.</h3><p class="muted small">Die anderen Bereiche funktionieren weiter.</p><button class="btn ghost" data-act="diag" style="margin-top:12px">Diagnose senden</button>`);
@@ -1561,71 +1572,237 @@ function setupState() {
   };
 }
 
-function setupCard() {
+/** Einrichtung als schmale Zeile unter den Ringen: drei Punkte für Abruf, Coach und Mitteilungen. */
+function setupLine() {
   if (state.demo) return '';
   const s = setupState();
   if (ls.get(LS.setupHidden) && s.sync) return '';
-  const done = [s.sync, s.coach, s.push].filter(Boolean).length;
+  const steps = [s.sync, s.coach, s.push];
+  const done = steps.filter(Boolean).length;
   if (done === 3) return '';
+  const dots = steps.map((ok) => `<i class="${ok ? 'on' : ''}"></i>`).join('');
+  // Ausblenden erst, wenn der automatische Abruf läuft (vorher bliebe die Zeile trotz „×“ stehen)
+  const hide = s.sync ? `<button class="infobtn" data-act="setup-hide" aria-label="Ausblenden">×</button>` : '';
+  return `<div class="setupline"><button class="sl-main" data-act="setup-list"><span class="sl-dots">${dots}</span><span class="sl-t"><b>Puls einrichten · ${done} von 3</b><span>${!s.sync ? 'Automatisch aktualisieren' : !s.coach ? 'KI-Coach aktivieren' : 'Benachrichtigungen'} als Nächstes</span></span><span class="chev">${I.chevron}</span></button>${hide}</div>`;
+}
+/** Blatt mit den drei Einrichtungs-Schritten (früher die große Karte auf „Heute“). */
+function setupListBody() {
+  const s = setupState();
   const item = (ok, icon, title, sub, act) =>
     `<button class="setup-item ${ok ? 'ok' : ''}" ${ok ? 'disabled' : act}><span class="ic">${ok ? I.check : icon}</span><span class="rl"><b>${title}</b><span>${ok ? 'Erledigt' : sub}</span></span>${ok ? '' : `<span class="chev">${I.chevron}</span>`}</button>`;
-  return `<section class="card setup"><h2>Puls fertig einrichten · ${done} von 3<button class="infobtn" data-act="setup-hide" aria-label="Ausblenden">×</button></h2>
+  return `<h3>Puls fertig einrichten</h3>
+    <div class="card setup" style="margin-top:12px">
     ${item(s.sync, I.sync, 'Automatisch aktualisieren', 'Frische Daten bei jedem Öffnen · 2 Min.', 'data-act="setup-sync"')}
     ${item(s.coach, I.coach, 'KI-Coach aktivieren', 'Frag alles zu Training & Schlaf · 3 Min.', 'data-act="setup-coach"')}
     ${item(s.push, I.bell, 'Benachrichtigungen', 'Morgen- und Abendbericht, tagsüber Schritte & Training', 'data-act="setup-push"')}
-  </section>`;
+    </div>
+    <button class="btn ghost" data-act="sheet-close">Später</button>`;
+}
+
+// ------------------------------------------------------------------ Heute: Anordnung nach Tageszeit
+
+const layout = () => H.normLayout(ls.get(LS.layout, null));
+const saveLayout = (L) => ls.set(LS.layout, H.normLayout(L));
+
+/** Neuer Bericht steht oben, bis du „Heute“ verlässt – dann rückt er an seinen Platz. */
+let reportOnTop = null;
+function markReportSeen() {
+  if (!reportOnTop) return;
+  ls.set(LS.reportSeen, reportOnTop);
+  reportOnTop = null;
+}
+/** Bericht von heute (oder null) und ob er neu ist bzw. gerade entsteht. */
+function reportState(m, i) {
+  if (state.demo || i !== m.days.length - 1 || !Coach.coachConfig().apiKey) return { today: null, fresh: false };
+  const cached = Coach.cachedReport();
+  const today = cached && cached.date === m.days[i].date ? cached : null;
+  const outdated = today && (today.phase || 'morgen') !== Coach.reportPhase().key;
+  const fresh = (reportRun.busy && (!today || outdated)) || (!!today && !outdated && today.at != null && ls.get(LS.reportSeen, null) !== today.at);
+  return { today, fresh };
+}
+
+/** Hinweise: einer pro Thema, Schlaf zusammengefasst, ohne das, was der Bericht schon sagt. */
+function todayInsights(m, i, rep) {
+  const all = safe(() => E.buildInsights(m, i, journal()), []);
+  return H.pickInsights(all, rep ? H.reportText(rep.report) : '');
+}
+function insightsCard(list) {
+  if (!list.length) return '';
+  const max = list.filter((x) => x.tone === 'bad').length >= 2 ? 2 : 1;
+  const shown = state.showAllInsights ? list : list.slice(0, max);
+  const more = list.length > max ? `<button class="h2link" data-act="more-insights">${state.showAllInsights ? 'Weniger' : `Alle ${list.length}`}</button>` : '';
+  return `<section class="card insights" data-card="insights"><h2>Hinweise${more}</h2>${shown.map(insightHtml).join('')}</section>`;
+}
+
+/** Morgen-Check als Zeile: offen immer, erledigt nur morgens. */
+function journalRow(m, i, slot) {
+  if (i <= 0) return '';
+  const date = E.addDays(m.days[i].date, -1);
+  const a = journal()[date];
+  const yes = a?._done ? questions().filter((q) => a[q.id]).map((q) => q.label) : null;
+  if (yes && slot !== 'morgen' && i === m.days.length - 1) return '';
+  return yes
+    ? `<section class="card slim" data-card="journal">${rowLink(I.check, 'var(--green)', 'Morgen-Check erledigt', esc(yes.join(' · ') || 'Nichts Besonderes'), `data-act="journal" data-date="${date}"`)}</section>`
+    : `<section class="card slim journal-cta" data-card="journal">${rowLink(I.journal, 'var(--sleep)', 'Morgen-Check', `Was war ${dayTitle(date) === 'Gestern' ? 'gestern' : 'am Vortag'}? · 10 Sek.`, `data-act="journal" data-date="${date}"`)}</section>`;
+}
+
+/** Schlafenszeit als eigene Karte (am Nachmittag und Abend). */
+function bedCard(m, i) {
+  const h = new Date().getHours();
+  if (i !== m.days.length - 1 || (h >= 4 && h < 15)) return '';
+  const plan = E.bedtimePlan(m, i);
+  return plan ? `<section class="card slim" data-card="bed">${bedRow(plan)}</section>` : '';
+}
+
+/** Zuklappbare Karte (Laufband, Trainingswoche, Wochenziele): Zustand bleibt gespeichert. */
+function foldCard(id, icon, title, sub, body, L) {
+  return `<details class="card fold" data-fold="${id}"${L.open.includes(id) ? ' open' : ''}><summary><span class="ic">${icon}</span><span class="rl"><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span><span class="chev">${I.chevron}</span></summary><div class="fold-body">${body}</div></details>`;
 }
 
 function viewToday(anim) {
   const m = state.model;
   const i = state.sel;
   const d = m.days[i];
-  const insights = safe(() => E.buildInsights(m, i, journal()), []);
   const isLatest = i === m.days.length - 1;
-  const plan = isLatest ? safe(() => E.bedtimePlan(m, i), null) : null;
+  const L = layout();
+  // Vergangene Tage: Rückblick oben; heute nach Uhrzeit
+  const slot = isLatest ? H.daySlot(new Date().getHours()) : 'abend';
+  // Bericht ausgeblendet: weder oben noch als Filter für die Hinweise
+  const rep = L.hidden.includes('report') ? { today: null, fresh: false } : reportState(m, i);
+  // nur für den letzten Tag merken – ein Blick auf einen Vortag ändert nichts am neuen Bericht
+  if (isLatest) reportOnTop = rep.fresh && rep.today ? rep.today.at : null;
+  const setupShown = !!safe(setupLine);
 
-  // Training heute (ersetzt den allgemeinen Tagesplan)
-  const planCard = safe(() => trainingCard(m, i, plan));
+  // Aktive Kontextkarten: Rückfragen, Infekt-Warnung, Gesundheits-Hinweis, neuer Bericht
+  const context = [
+    isLatest ? safe(() => illQuestionCard(m)) : '',
+    isLatest ? safe(() => sportQuestionCard(m)) : '',
+    safe(() => illnessRow(m, i)),
+    safe(() => healthRow(m, i)),
+    rep.fresh ? safe(() => reportCard(m, i)) : '',
+  ].join('');
 
-  // Morgen-Check (eine Zeile)
-  const journalRow = safe(() => {
-    if (i <= 0) return '';
-    const date = E.addDays(d.date, -1);
-    const a = journal()[date];
-    const yes = a?._done ? questions().filter((q) => a[q.id]).map((q) => q.label) : null;
-    return yes
-      ? `<section class="card slim">${rowLink(I.check, 'var(--green)', 'Morgen-Check erledigt', esc(yes.join(' · ') || 'Nichts Besonderes'), `data-act="journal" data-date="${date}"`)}</section>`
-      : `<section class="card slim journal-cta">${rowLink(I.journal, 'var(--sleep)', 'Morgen-Check', `Was war ${dayTitle(date) === 'Gestern' ? 'gestern' : 'am Vortag'}? · 10 Sek.`, `data-act="journal" data-date="${date}"`)}</section>`;
-  });
-
-  const shown = state.showAllInsights ? insights : insights.slice(0, 3);
-  const insightsCard = safe(() =>
-    insights.length
-      ? card('Hinweise', `${shown.map(insightHtml).join('')}${insights.length > 3 ? `<button class="linkbtn" data-act="more-insights">${state.showAllInsights ? 'Weniger' : `Alle ${insights.length} Hinweise`}</button>` : ''}`)
-      : '',
-  );
-
-  const acts = safe(() => dayCard(d));
-
-  const weekRow = safe(() => {
-    if (!isLatest) return '';
-    const w = E.weeklyAssessment(m, i);
-    const dots = m.days.slice(Math.max(0, i - 6), i + 1).map((x) => `<i style="background:${x.zone ? zoneColor(x.zone) : 'var(--track)'}"></i>`).join('');
-    return `<section class="card slim">${rowLink(I.trends, 'var(--text)', `Deine Woche: ${esc(w.verdict.label)}`, 'Bericht, Kalender & Einflüsse', 'data-tab="trends"', `<span class="weekdots">${dots}</span>`)}</section>`;
-  });
-
-  const report = isLatest ? safe(() => reportCard(m, i)) : '';
-  const healthRow = safe(() => {
-    const ht = E.healthTrends(m, i);
-    return ht.flags.length
-      ? `<section class="card slim">${rowLink(I.alert, ht.verdict === 'arzt' ? 'var(--red)' : 'var(--yellow)', esc(ht.flags[0].title), ht.flags.length > 1 ? `+ ${ht.flags.length - 1} weitere${ht.flags.length > 2 ? '' : 'r'} Hinweis${ht.flags.length > 2 ? 'e' : ''} · Gesundheits-Check` : 'Gesundheits-Check · 7 Tage vs. deine Basis', 'data-tab="recovery"')}</section>`
-      : '';
-  });
-  const nutri = isLatest ? safe(() => nutritionCard(m, i)) : '';
+  const cards = {
+    journal: () => journalRow(m, i, slot),
+    report: () => (!isLatest || rep.fresh || (setupShown && !Coach.coachConfig().apiKey) ? '' : reportCard(m, i)),
+    training: () => trainingCard(m, i, slot),
+    life: () => (isLatest ? lifestyleCard() : ''),
+    // Schlafenszeit steht in eigener Karte: im Rückblick nicht noch einmal
+    review: () => reviewCard(m, i, { tonight: L.hidden.includes('bed') || !safe(() => bedCard(m, i)) }),
+    bed: () => bedCard(m, i),
+    metrics: () => metricsCard(m, i, L),
+    // Eine erledigte Einheit steht schon in der Training-Karte
+    acts: () => (isLatest && !L.hidden.includes('training') && soloDone(safe(() => planFor(i), null), d) ? '' : dayCard(d, { sleep: false })),
+    food: () => (isLatest ? nutritionRow(m, i) : ''),
+    insights: () => insightsCard(todayInsights(m, i, rep.today)),
+    week: () => weekTrainingCard(m, i, L),
+    goals: () => goalsCard(m, i, L),
+    pad: () => (isLatest ? padLogRow(d, L) : ''),
+  };
   // Jede Karte für sich: ein Fehler blendet nur diese Karte aus
-  return `${safe(setupCard)}${safe(() => telemetry(d))}${safe(() => dials(d, anim))}${safe(() => dashTiles(m, i))}
-    <h2 class="bighead">Mein Tag</h2>${safe(() => illnessRow(m, i))}${planCard}${isLatest ? safe(lifestyleCard) + safe(() => padLogRow(d)) : ''}${safe(() => weekTrainingCard(m, i))}${report}${safe(() => reviewCard(m, i))}${journalRow}${isLatest ? safe(() => illQuestionCard(m)) : ''}${isLatest ? safe(() => sportQuestionCard(m)) : ''}${healthRow}${acts}${safe(() => goalsCard(m, i))}${nutri}${insightsCard}
-    <h2 class="bighead">Mein Dashboard</h2>${safe(() => statsCard(m, i))}${weekRow}`;
+  const body = H.todayOrder(L, slot).map((id) => safe(() => cards[id]?.() || '')).join('');
+  return `${safe(() => telemetry(d))}${safe(() => dials(d, anim))}${setupShown ? safe(setupLine) : ''}${context}${body}
+    <button class="linkbtn editlink" data-act="layout">${I.pen}<span>Heute bearbeiten</span></button>`;
+}
+
+function healthRow(m, i) {
+  const ht = E.healthTrends(m, i);
+  return ht.flags.length
+    ? `<section class="card slim">${rowLink(I.alert, ht.verdict === 'arzt' ? 'var(--red)' : 'var(--yellow)', esc(ht.flags[0].title), ht.flags.length > 1 ? `+ ${ht.flags.length - 1} weitere${ht.flags.length > 2 ? '' : 'r'} Hinweis${ht.flags.length > 2 ? 'e' : ''} · Gesundheits-Check` : 'Gesundheits-Check · 7 Tage vs. deine Basis', 'data-tab="recovery"')}</section>`
+    : '';
+}
+
+/** Blatt „Heute bearbeiten“: Karten ein-/ausblenden, sortieren, Kennzahlen wählen, nach Tageszeit ordnen. */
+function layoutBody() {
+  const L = layout();
+  const names = Object.fromEntries(H.CARDS);
+  const rows = L.order
+    .map((id, k) => {
+      const off = L.hidden.includes(id);
+      return `<div class="lo-row ${off ? 'off' : ''}"><button class="lo-tg" data-act="lo-toggle" data-id="${id}" aria-label="${esc(names[id])} ${off ? 'einblenden' : 'ausblenden'}"><span class="lo-box">${off ? '' : I.check}</span><span>${esc(names[id])}</span></button>
+        <button class="lo-mv" data-act="lo-move" data-id="${id}" data-dir="-1" aria-label="Nach oben" ${k === 0 ? 'disabled' : ''}>${I.back}</button><button class="lo-mv dn" data-act="lo-move" data-id="${id}" data-dir="1" aria-label="Nach unten" ${k === L.order.length - 1 ? 'disabled' : ''}>${I.chevron}</button></div>`;
+    })
+    .join('');
+  const mets = H.METRICS.map(([k, label]) => `<button class="qchip ${L.metrics.includes(k) ? 'on' : ''}" data-act="lo-metric" data-id="${k}">${esc(label)}</button>`).join('');
+  return `<h3>Heute bearbeiten</h3>
+    <label class="lo-auto"><span><b>Nach Tageszeit ordnen</b><small>Morgens Morgen-Check, Bericht und Training oben, tagsüber Training und Lifestyle, abends Rückblick und Schlafenszeit.</small></span><input type="checkbox" data-act="lo-auto" ${L.auto ? 'checked' : ''}></label>
+    <p class="ilm-h">Karten <small>Haken = sichtbar · Pfeile = Reihenfolge</small></p>
+    <div class="lo-list">${rows}</div>
+    <p class="ilm-h" id="lo-metrics">Kennzahlen <small>4 bis 6 wählen</small></p>
+    <div class="qchips lo-mets">${mets}</div>
+    <button class="btn" data-act="sheet-close">Fertig</button>
+    <button class="btn ghost" data-act="lo-reset">Zurücksetzen</button>`;
+}
+
+// ------------------------------------------------------------------ Kennzahlen (ein Block statt Kacheln + „Mein Dashboard“)
+
+const STAT_UI = {
+  hrv: [I.heart, 'recovery'],
+  rhr: [I.heart, 'recovery'],
+  resp: [I.lungs, 'recovery'],
+  perf: [I.sleep, 'schlaf'],
+  sleep: [I.sleep, 'schlaf'],
+  restorative: [I.sleep, 'schlaf'],
+  strain: [I.strain, 'belastung'],
+  kcal: [I.flame, 'belastung'],
+  steps: [I.steps, 'belastung'],
+  stress: [I.stress, 'recovery'],
+};
+
+/** Wochen-Link zu den Trends (ein Tipp): Urteil der Woche und 7 Recovery-Punkte. */
+function weekLink(m, i) {
+  const w = i === m.days.length - 1 ? safe(() => E.weeklyAssessment(m, i), null) : null;
+  const dots = m.days.slice(Math.max(0, i - 6), i + 1).map((x) => `<i style="background:${x.zone ? zoneColor(x.zone) : 'var(--track)'}"></i>`).join('');
+  return `<button class="kweek" data-tab="trends" aria-label="Trends öffnen"><span class="kw-t">${w ? `Woche <b>${esc(w.verdict.label)}</b>` : '<b>Trends</b>'}</span><span class="weekdots">${dots}</span><span class="chev">${I.chevron}</span></button>`;
+}
+
+function metricsCard(m, i, L) {
+  const d = m.days[i];
+  const rows = E.keyStats(m, i, { partial: d.date === todayIso() });
+  const by = Object.fromEntries(rows.map((r) => [r.key, r]));
+  const v = safe(() => E.vitals(m, i), { items: [], outside: 0 });
+  const has = (k) => (k === 'body' ? v.items.length > 0 : !!by[k]);
+  const keys = L.metrics.filter(has);
+  // Gewählte Kennzahl fehlt an diesem Tag (z. B. kein Stress gemessen): mit anderen auffüllen
+  for (const [k] of H.METRICS) if (keys.length < H.MIN_METRICS && !keys.includes(k) && has(k)) keys.push(k);
+  const arrow = (r) => (r.trend ? `<i class="arr ${r.good == null ? 'muted' : r.good ? 'up' : 'down'}">${r.trend === 'up' ? '▲' : r.trend === 'down' ? '▼' : '•'}</i>` : '');
+  const cell = (k) => {
+    if (k === 'body') {
+      const measured = v.items.filter((x) => x.status !== 'na').length;
+      return `<button class="kmc" data-tab="recovery"><span class="kmc-k">Körper-Check</span><b class="${v.outside ? 'down' : ''}">${v.outside ? `${v.outside} auffällig` : 'Normal'}</b><span class="kmc-s">${measured - v.outside}/${measured} Werte normal</span></button>`;
+    }
+    const r = by[k];
+    const tab = STAT_UI[k]?.[1] || 'heute';
+    const countable = typeof r.digits === 'number' && isNum(r.value);
+    const ca = countable ? ` data-count="${r.digits ? r.value.toFixed(r.digits) : Math.round(r.value)}" data-digits="${r.digits}"${!r.digits && r.value >= 1000 ? ' data-sep="1"' : ''}` : '';
+    return `<button class="kmc" data-tab="${tab}"><span class="kmc-k">${r.label}</span><b><span${ca}>${fmtVal(r.value, r.digits)}</span>${r.unit ? `<small>${r.unit}</small>` : ''}${arrow(r)}</b><span class="kmc-s">${r.base == null ? (r.trend ? '&nbsp;' : 'läuft noch') : `Ø ${fmtVal(r.base, r.digits)}`}</span></button>`;
+  };
+  // „Alle Werte“: die übrigen Kennzahlen als Liste
+  const rest = rows.filter((r) => !keys.includes(r.key));
+  const all = state.showAllMetrics
+    ? `<div class="kall">${rest
+        .map((r) => `<button class="kall-row" data-tab="${STAT_UI[r.key]?.[1] || 'heute'}"><span class="dr-ic">${STAT_UI[r.key]?.[0] || I.act}</span><span>${r.label}</span><b>${fmtVal(r.value, r.digits)}${r.unit ? `<small>${r.unit}</small>` : ''}</b><span class="muted">${r.base == null ? 'läuft' : `Ø ${fmtVal(r.base, r.digits)}`}</span>${arrow(r)}</button>`)
+        .join('')}</div>${note('Ø = dein Schnitt der letzten 30 Tage · ▲▼ grün = besser als sonst, rot = schlechter')}`
+    : '';
+  return `<section class="card kmetrics" data-card="metrics"><h2>Kennzahlen<button class="infobtn editbtn" data-act="layout" aria-label="Kennzahlen wählen">${I.gear}</button></h2>
+    ${keys.length ? `<div class="kgrid">${keys.map(cell).join('')}</div>` : '<p class="muted small">Für diesen Tag gibt es noch keine Werte.</p>'}
+    ${all}
+    <div class="kfoot">${rest.length ? `<button class="linkbtn kmore" data-act="metrics-all" aria-expanded="${state.showAllMetrics ? 'true' : 'false'}">${state.showAllMetrics ? 'Weniger Werte' : 'Alle Werte'}</button>` : '<span></span>'}${weekLink(m, i)}</div>
+  </section>`;
+}
+
+/** Ernährung als eine Zeile mit Balken: gegessen gegen dein Ziel. */
+function nutritionRow(m, i) {
+  const n = E.nutritionPlan(m, i, profile(), journal(), { partial: m.days[i].date === todayIso() });
+  if (n.missing) {
+    return `<section class="card slim" data-card="food">${rowLink(I.bowl, 'var(--green)', 'Ernährung', 'Gewicht & Ziel eintragen – dann rechnet Puls deinen Bedarf', 'data-act="profile"')}</section>`;
+  }
+  const foodDay = todayIso();
+  const eaten = Food.mealsOn(foodList(), foodDay);
+  const et = Food.dayTotals(eaten);
+  const pct = Math.min(100, (100 * et.kcal) / n.kcal);
+  const over = et.kcal > n.kcal * 1.05;
+  return `<section class="card nline" data-card="food"><button class="nl-main" data-tab="essen"><span class="ic">${I.bowl}</span><span class="nl-txt"><b>${eaten.length ? `${int(et.kcal)} von ${int(n.kcal)} kcal` : `Ziel ${int(n.kcal)} kcal`}</b><span class="nl-bar"><i style="width:${pct.toFixed(0)}%;background:${over ? 'var(--yellow)' : 'var(--green)'}"></i></span><span class="nl-sub">${eaten.length ? `Eiweiß ${Math.round(et.p)}/${n.protein} g · ${eaten.length} ${eaten.length === 1 ? 'Eintrag' : 'Einträge'}` : `Noch nichts eingetragen · Eiweiß ${n.protein} g`}</span></span></button><button class="nl-cam" data-act="food-photo" data-date="${foodDay}" aria-label="Essen fotografieren">${I.camera}</button></section>`;
 }
 
 // ------------------------------------------------------------------ Training heute, Infekt-Frühwarnung
@@ -1633,7 +1810,10 @@ function viewToday(anim) {
 const shortPlan = (p) => (p.kind === 'rest' ? 'Heute Pause' : p.kind === 'done' ? 'Training erledigt' : p.kind === 'none' || p.kind === 'free' ? '' : p.kind === 'bike' ? `Rad ${p.min} Min.` : p.title.replace(' · ', ' '));
 const KIND_IC = { bike: () => I.bike, gym: () => I.lift, rest: () => I.bed, done: () => I.check, none: () => I.watch, free: () => I.act };
 
-function trainingCard(m, i, bed) {
+/** Heute genau eine erledigte Einheit (ohne Laufband): Training-Karte und „Aktivitäten“ zeigen dasselbe. */
+const soloDone = (p, d) => p?.kind === 'done' && d.acts?.length === 1 && !d.pad;
+
+function trainingCard(m, i, slot = 'tag') {
   const p = planFor(i);
   const d = m.days[i];
   const isToday = i === m.days.length - 1;
@@ -1644,17 +1824,26 @@ function trainingCard(m, i, bed) {
       ? `<div class="tr-ask"><span>${gym.guess ? `Letztes Gym (${esc(shortDate(gym.unlabeled.date))}) als <b>${T.SPLITS[gym.guess]}</b> gezählt – stimmt das?` : `Dein letztes Gym (${esc(shortDate(gym.unlabeled.date))}) war …`}</span>${['push', 'pull', 'legs'].map((k) => `<button class="qchip ${gym.guess === k ? 'on' : ''}" data-act="split" data-id="${esc(String(gym.unlabeled.id))}" data-split="${k}">${T.SPLITS[k]}</button>`).join('')}</div>`
       : '';
   const sick = feelOn(d.date) === 'sick';
-  return `<section class="card train lv-${p.level || p.kind}">
+  // Genau eine Einheit erledigt: die Karte öffnet sie direkt (und ersetzt die Zeile unter „Aktivitäten“)
+  const single = isToday && soloDone(p, d);
+  const open = single ? 'data-act="act" data-idx="0"' : 'data-tab="belastung"';
+  // Abends nach dem Training (oder am Ruhetag) reicht eine Zeile – „angeschlagen“ gibt es auch unter Recovery
+  if (isToday && slot === 'abend' && !ask && !sick && (p.kind === 'done' || p.kind === 'rest')) {
+    // Mehrere Einheiten stehen schon unter „Aktivitäten“: keine zweite Zeile
+    if (p.kind === 'done' && !single && d.acts?.length && !layout().hidden.includes('acts')) return '';
+    return `<section class="card slim" data-card="training">${rowLink(KIND_IC[p.kind]?.() || I.act, p.kind === 'done' ? 'var(--green)' : 'var(--sleep)', esc(p.title), esc(sub[0] || ''), open)}</section>`;
+  }
+  // Begründung und Alternative zum Aufklappen – die Karte bleibt kurz
+  const why = p.bullets.length || p.alt ? `<details class="tr-more"><summary>Warum?</summary>${p.bullets.length ? `<ul class="tr-why">${p.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}${p.alt ? `<p class="tr-alt">${esc(p.alt)}</p>` : ''}</details>` : '';
+  const feel = sick
+    ? `<button class="feelbtn on" data-act="feel">${I.alert}<span>Du fühlst dich angeschlagen – tippe, wenn es dir wieder gut geht</span></button>`
+    : `<button class="feelchip" data-act="feel">${I.alert}<span>Angeschlagen?</span></button>`;
+  return `<section class="card train lv-${p.level || p.kind}" data-card="training">
     <h2>Training ${isToday ? 'heute' : 'an diesem Tag'}${infoBtn('training')}</h2>
-    <div class="tr-main"><span class="tr-ic k-${p.kind}">${KIND_IC[p.kind]?.() || I.act}</span><div><b>${esc(p.title)}</b>${sub[0] ? `<span>${esc(sub[0])}</span>` : ''}</div></div>
+    ${single ? `<button class="tr-main tap" ${open}>` : '<div class="tr-main">'}<span class="tr-ic k-${p.kind}">${KIND_IC[p.kind]?.() || I.act}</span><div><b>${esc(p.title)}</b>${sub[0] ? `<span>${esc(sub[0])}</span>` : ''}</div>${single ? '</button>' : '</div>'}
     ${sub[1] ? `<p class="tr-how">${esc(sub[1])}</p>` : ''}
-    ${p.bullets.length ? `<ul class="tr-why">${p.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}
-    ${p.alt ? `<p class="tr-alt">${esc(p.alt)}</p>` : ''}
     ${ask}
-    ${isToday ? `<div class="tr-foot">
-      ${bed ? bedRow(bed) : ''}
-      <button class="feelbtn ${sick ? 'on' : ''}" data-act="feel">${I.alert}<span>${sick ? 'Du fühlst dich angeschlagen – tippe, wenn es dir wieder gut geht' : 'Fühlst du dich angeschlagen?'}</span></button>
-    </div>` : ''}
+    ${isToday && (p.kind !== 'done' || sick) ? `<div class="tr-foot${why ? '' : ' solo'}${sick ? ' sick' : ''}">${why}${feel}</div>` : why && !isToday ? `<div class="tr-foot solo">${why}</div>` : ''}
   </section>`;
 }
 
@@ -1665,7 +1854,7 @@ function bedRow(plan) {
 }
 
 /** Trainingswoche Mo–So: was an welchem Tag (wie im eigenen Kalender), Anzahl und Vorwoche. */
-function weekTrainingCard(m, i) {
+function weekTrainingCard(m, i, L = layout()) {
   const w = T.trainingWeek(m, i, splitLabels());
   const sel = m.days[i].date;
   const cells = w.days
@@ -1680,17 +1869,30 @@ function weekTrainingCard(m, i) {
     .join('');
   const parts = Object.entries(w.byLabel).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n}× ${esc(k)}`);
   const diff = w.count - w.prevCount;
-  return card(
-    `Trainingswoche<span class="wk-count">${w.count} ${w.count === 1 ? 'Training' : 'Trainings'}</span>`,
+  return foldCard(
+    'week',
+    I.calendar,
+    'Trainingswoche',
+    `${w.count} ${w.count === 1 ? 'Training' : 'Trainings'} · Vorwoche ${w.prevCount}`,
     `<div class="wk-grid">${cells}</div>
     <p class="note">${parts.length ? parts.join(' · ') : 'Noch kein Training diese Woche'} · Vorwoche ${w.prevCount}${diff ? ` (${diff > 0 ? '+' : '−'}${Math.abs(diff)})` : ''}</p>`,
-    'wkcard',
+    L,
   );
 }
 
 // ------------------------------------------------------------------ Lifestyle-Log (wie ein Tagebuch per Knopfdruck)
 
 const QUICK = ['koffein', 'alkohol', 'spaetessen', 'bildschirm', 'stress', 'sauna', 'meditation', 'kalt'];
+
+/** Die vier Knöpfe auf „Heute“: was du am häufigsten einträgst (sonst die Standard-Auswahl), in fester Reihenfolge. */
+function quickLife() {
+  const n = {};
+  for (const e of Object.values(journal())) for (const [id, ts] of Object.entries(e?._t || {})) if (Life.byId[id] && Array.isArray(ts)) n[id] = (n[id] || 0) + ts.length;
+  const used = Object.keys(n).filter((id) => n[id] > 0).sort((a, b) => n[b] - n[a]);
+  const pick = [...new Set([...used, ...QUICK])].slice(0, 4);
+  const pos = (id) => (QUICK.includes(id) ? QUICK.indexOf(id) : 100 + Life.BEHAVIORS.findIndex((b) => b.id === id));
+  return pick.sort((a, b) => pos(a) - pos(b));
+}
 // ------------------------------------------------------------------ Laufband (Kilometer aus PitPat)
 
 /** Eingetragene Läufe, die noch nicht in den Daten angekommen sind: [{walk, date, s, t}]. */
@@ -1759,10 +1961,12 @@ async function sendPadLog() {
   }
 }
 
-function padLogRow(d) {
+function padLogRow(d, L = layout()) {
   const pend = padPending().filter((p) => p.date === d.date);
-  const sub = pend.length ? `${pend.length === 1 ? 'Eintrag wird' : `${pend.length} Einträge werden`} übertragen …` : d.pad ? `Heute ${int(d.pad.total)} Schritte · weiteren Lauf eintragen` : 'Kilometer aus PitPat eintragen';
-  return `<section class="card slim">${rowLink(I.walk, 'var(--strain)', 'Laufband', sub, 'data-act="pad-log"')}</section>`;
+  const sub = pend.length ? `${pend.length === 1 ? 'Eintrag wird' : `${pend.length} Einträge werden`} übertragen …` : d.pad ? `Heute ${int(d.pad.total)} Schritte` : 'Kilometer aus PitPat eintragen';
+  const body = `${d.pad ? `<p class="small">${int(d.pad.total)} Schritte auf dem Laufband${d.pad.minutes ? ` in ${d.pad.minutes} Min.` : ''}.</p>` : '<p class="small muted">Lauf mit Kilometern und Minuten eintragen – Puls rechnet die Schritte und holt sie in deinen Tag.</p>'}
+    <button class="btn ghost" data-act="pad-log" style="margin-top:10px">${d.pad ? 'Weiteren Lauf eintragen' : 'Lauf eintragen'}</button>`;
+  return foldCard('pad', I.walk, 'Laufband', sub, body, L);
 }
 
 function lifestyleCard() {
@@ -1775,11 +1979,13 @@ function lifestyleCard() {
   };
   const logged = Life.BEHAVIORS.flatMap((b) => (e._t?.[b.id] || []).map((t) => ({ b, t }))).sort((a, b) => (Life.toMin(a.t) ?? 0) - (Life.toMin(b.t) ?? 0));
   const top = lifeInsights().items.filter((x) => !x.pending && x.solid).slice(0, 1);
-  return `<section class="card lifecard">
+  const newbie = !Object.values(journal()).some((x) => x?._t && Object.values(x._t).some((t) => t?.length));
+  // Vier Knöpfe plus „Mehr“ (alle Verhalten, auch mit anderer Uhrzeit)
+  return `<section class="card lifecard" data-card="life">
     <h2>Lifestyle${infoBtn('life')}</h2>
-    <div class="lf-grid">${QUICK.map(tile).join('')}</div>
-    ${logged.length ? `<div class="lf-today">${logged.map(({ b, t }) => `<button class="lf-chip" data-act="life-del" data-id="${b.id}" data-t="${t}" aria-label="${esc(b.label)} ${t} löschen">${lifeIcon(b.id)}<span>${t}</span><i>×</i></button>`).join('')}</div>` : '<p class="lf-hint">Antippen, wenn es passiert – Puls merkt sich die Uhrzeit.</p>'}
-    <div class="lf-more"><button class="linkbtn" data-act="life-more">Mehr · andere Uhrzeit</button>${top.length ? `<button class="linkbtn" data-tab="trends">Größter Hebel: ${top.map((x) => `${esc(x.label)} ${x.diff > 0 ? '+' : '−'}${Math.abs(Math.round(x.diff))} %`).join('')} ›</button>` : ''}</div>
+    <div class="lf-grid">${quickLife().map(tile).join('')}<button class="lf-btn add" data-act="life-more" aria-label="Mehr eintragen, auch mit anderer Uhrzeit"><span class="lf-ic">${I.plus}</span><span class="lf-l">Mehr</span></button></div>
+    ${logged.length ? `<div class="lf-today">${logged.map(({ b, t }) => `<button class="lf-chip" data-act="life-del" data-id="${b.id}" data-t="${t}" aria-label="${esc(b.label)} ${t} löschen">${lifeIcon(b.id)}<span>${t}</span><i>×</i></button>`).join('')}</div>` : newbie ? '<p class="lf-hint">Antippen, wenn es passiert – Puls merkt sich die Uhrzeit.</p>' : ''}
+    ${top.length ? `<div class="lf-more"><button class="linkbtn" data-tab="trends">Größter Hebel: ${top.map((x) => `${esc(x.label)} ${x.diff > 0 ? '+' : '−'}${Math.abs(Math.round(x.diff))} %`).join('')} ›</button></div>` : ''}
   </section>`;
 }
 
@@ -1938,11 +2144,9 @@ function illQuestionCard(m) {
   const asked = new Set(illAsked());
   const c = h.candidates.find((x) => !asked.has(x.date));
   if (!c) return '';
-  return `<section class="card illq"><h2>Puls lernt dich kennen</h2>
-    <p>Um den <b>${esc(longDate(c.date))}</b> waren ${esc(c.signals.join(' und ') || 'mehrere Werte')} auffällig${c.days > 1 ? ` (${c.days} Tage)` : ''} – typisch für einen beginnenden Infekt. Warst du da krank oder angeschlagen?</p>
-    <div class="illq-btns"><button class="btn" data-act="ill-yes" data-date="${c.date}">Ja, war krank</button><button class="btn ghost" data-act="ill-no" data-date="${c.date}">Nein</button></div>
-    <button class="linkbtn" data-act="ill-skip" data-date="${c.date}">Weiß ich nicht mehr</button>
-    <p class="note">Jede Antwort macht deine Frühwarnung genauer: Puls lernt, wie sich ein Infekt bei dir ankündigt – und was nur ein Ausreißer war.</p></section>`;
+  // Jede Antwort macht die Frühwarnung genauer: Puls lernt, wie sich ein Infekt bei dir ankündigt
+  return `<section class="card illq"><p><span class="illq-k">Puls lernt dich kennen</span>Um den <b>${esc(longDate(c.date))}</b> waren ${esc(c.signals.join(' und ') || 'mehrere Werte')} auffällig${c.days > 1 ? ` (${c.days} Tage)` : ''}. Warst du da krank oder angeschlagen?</p>
+    <div class="illq-btns three"><button class="btn" data-act="ill-yes" data-date="${c.date}">Ja, krank</button><button class="btn ghost" data-act="ill-no" data-date="${c.date}">Nein</button><button class="btn ghost" data-act="ill-skip" data-date="${c.date}">Weiß nicht</button></div></section>`;
 }
 
 // ------------------------------------------------------------------ Sportart prüfen (Garmin hat sich vertan?)
@@ -1998,58 +2202,32 @@ function sportQuestionCard(m) {
 
 // ------------------------------------------------------------------ Tagesrückblick, Wochenziele
 
-function reviewCard(m, i) {
+function reviewCard(m, i, { tonight = true } = {}) {
   const d = m.days[i];
   const isToday = d.date === todayIso();
   if (isToday && new Date().getHours() < 18) return '';
   const r = E.dayReview(m, i, { now: nowLocal() });
   if (!r) return '';
-  return card(isToday ? 'Dein Tag im Rückblick' : 'Rückblick', `<h3 class="rv-title">${esc(r.title)}</h3><ul class="ntips">${r.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${r.tonight ? `<p class="small" style="margin-top:10px">${esc(r.tonight)}</p>` : ''}`);
+  return card(isToday ? 'Dein Tag im Rückblick' : 'Rückblick', `<h3 class="rv-title">${esc(r.title)}</h3><ul class="ntips">${r.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${r.tonight && tonight ? `<p class="small" style="margin-top:10px">${esc(r.tonight)}</p>` : ''}`);
 }
 
-function goalsCard(m, i) {
+function goalsCard(m, i, L = layout()) {
   if (m.days[i].date !== todayIso() && i !== m.days.length - 1) return '';
   const g = E.weekGoals(m, i, ls.get(LS.goals, {}));
   const mini = (done, goal, color, label, sub) => `<div class="goal">${ring({ value: Math.min(done, goal), max: goal, color, size: 64, stroke: 6, label: `${done}/${goal}`, labelSize: 17 })}<b>${label}</b><span>${sub}</span></div>`;
-  return `<section class="card"><h2>Wochenziele<button class="infobtn editbtn" data-act="goals" aria-label="Ziele ändern">${I.gear}</button></h2>
-    <div class="goals">
+  const met = [g.train, g.sleep, g.steps].filter((x) => x.done >= x.goal).length;
+  return foldCard(
+    'goals',
+    I.check,
+    'Wochenziele',
+    `Training ${g.train.done}/${g.train.goal} · Schlaf ${g.sleep.done}/${g.sleep.goal} · Schritte ${g.steps.done}/${g.steps.goal}${met === 3 ? ' · alle erreicht' : ''}`,
+    `<div class="goals">
       ${mini(g.train.done, g.train.goal, 'var(--strain)', 'Training', 'Tage diese Woche')}
       ${mini(g.sleep.done, g.sleep.goal, 'var(--sleep)', 'Schlaf', `Nächte ≥ ${String(g.goals.sleepH).replace('.', ',')} Std.`)}
       ${mini(g.steps.done, g.steps.goal, 'var(--green)', 'Schritte', `Tage ≥ ${int(g.goals.steps)}`)}
-    </div></section>`;
-}
-
-// ------------------------------------------------------------------ Dashboard-Kacheln (Heute)
-
-function dashTiles(m, i) {
-  const d = m.days[i];
-  const st = d.stats || {};
-  const v = E.vitals(m, i);
-  const hist = m.days.slice(Math.max(0, i - 30), i);
-  const avg = (f) => {
-    const xs = hist.map(f).filter(isNum);
-    return xs.length >= 5 ? E.mean(xs) : null;
-  };
-  const cnt = (v) => ` data-count="${Math.round(v)}" data-sep="1"`;
-  const tileBtn = (attr, title, sub, icon, label, color = 'var(--text)', num = null) =>
-    `<button class="dtile" ${attr}><span class="dt-top"><b${num != null ? cnt(num) : ''}>${title}</b><i>${I.chevron}</i></span><span class="dt-sub">${sub}</span><span class="dt-foot"><span class="dt-ic" style="color:${color}">${icon}</span>${label}</span></button>`;
-  const tiles = [];
-  if (v.items.length) {
-    const measured = v.items.filter((x) => x.status !== 'na').length;
-    tiles.push(tileBtn('data-tab="recovery"', v.outside ? `${v.outside} auffällig` : 'Normal', `${measured - v.outside}/${measured} Werte`, v.outside ? I.alert : I.check, 'Körper-Check', v.outside ? 'var(--red)' : 'var(--green)'));
-  }
-  if (isNum(st.stress)) {
-    const word = E.stressLevel(st.stress);
-    const a = avg((x) => x.stats?.stress);
-    tiles.push(tileBtn('data-tab="recovery"', word, `Ø ${st.stress}${a != null ? ` · sonst ${Math.round(a)}` : ''}`, I.stress, 'Stress', word === 'Hoch' || word === 'Mittel' ? 'var(--yellow)' : 'var(--text)'));
-  }
-  if (isNum(st.steps)) {
-    const a = avg((x) => x.stats?.steps);
-    tiles.push(tileBtn('data-tab="belastung"', int(st.steps), a != null ? `Ø ${int(a)}` : st.stepGoal ? `Ziel ${int(st.stepGoal)}` : '&nbsp;', I.steps, st.padSteps ? 'Schritte · inkl. Pad' : 'Schritte', 'var(--text)', st.steps));
-  }
-  if (isNum(d.rhr)) tiles.push(tileBtn('data-tab="recovery"', `${d.rhr}`, `Ø ${d.rhrRef}`, I.heart, 'Ruhepuls', 'var(--text)', d.rhr));
-  else if (isNum(d.hrv)) tiles.push(tileBtn('data-tab="recovery"', `${d.hrv}`, 'HRV ms', I.heart, 'HRV'));
-  return tiles.length ? `<section class="dtiles">${tiles.join('')}</section>` : '';
+    </div><button class="linkbtn" data-act="goals">Ziele ändern</button>`,
+    L,
+  );
 }
 
 // ------------------------------------------------------------------ Tagesbericht, Ernährung, Gesundheit
@@ -2085,19 +2263,26 @@ function reportCard(m, i) {
     return `<details class="rp-sec"><summary><span class="dt-ic">${icon}</span>${title}</summary><p>${rich(x.text)}</p>${pts.length ? `<ul>${pts.map((p) => `<li>${rich(p)}</li>`).join('')}</ul>` : ''}</details>`;
   };
   const level = { arzt: ['var(--red)', 'Ärztlich abklären'], beobachten: ['var(--yellow)', 'Beobachten'], info: ['var(--muted)', 'Info'] };
-  const notes = r.hinweise.length
-    ? `<div class="rp-notes">${r.hinweise.slice(0, 2).map((h) => `<div class="rp-note"><i style="background:${(level[h.stufe] || level.info)[0]}"></i><div><b>${(level[h.stufe] || level.info)[1]}</b> ${rich(h.text)}</div></div>`).join('')}</div>`
-    : '';
+  const rank = { arzt: 0, beobachten: 1, info: 2 };
+  const hs = [...r.hinweise].sort((a, b) => (rank[a.stufe] ?? 2) - (rank[b.stufe] ?? 2)).slice(0, 2);
+  // Sichtbar: der wichtigste Hinweis (und jeder „ärztlich abklären“), der Rest steht im aufgeklappten Bericht
+  const shownNotes = hs.filter((h, k) => k === 0 || h.stufe === 'arzt');
+  const noteHtml = (list) => (list.length ? `<div class="rp-notes">${list.map((h) => `<div class="rp-note"><i style="background:${(level[h.stufe] || level.info)[0]}"></i><div><b>${(level[h.stufe] || level.info)[1]}</b> ${rich(h.text)}</div></div>`).join('')}</div>` : '');
   const when = new Date(today.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
   const label = Coach.MODELS[today.model]?.label || 'Claude';
+  const stale = outdated ? `Gleich kommt dein ${esc(now.label)} (oder ↻ tippen)` : fresh ? '' : 'Neue Daten seit dem Bericht · ↻ für neuen';
   return `<section class="card report">
     <div class="rp-top"><span class="rp-badge">Dein ${esc(ph.label)}</span>${infoBtn('report')}<button class="iconbtn small" data-act="report-refresh" aria-label="Neu erstellen" ${reportRun.busy ? 'disabled' : ''}>${reportRun.busy ? '<span class="spinner small"></span>' : I.sync}</button></div>
     <h3 class="rp-head">${rich(r.schlagzeile)}</h3>
-    <p class="rp-sum">${rich(r.einschaetzung)}</p>
     <div class="rp-focus"><span>${esc(ph.focus)}</span>${rich(r.fokus)}</div>
-    ${notes}
-    ${sec('koerper', I.steth, 'Körper & Gesundheit')}${sec('training', I.strain, ph.sections.training)}${sec('ernaehrung', I.bowl, ph.sections.ernaehrung)}${sec('schlaf', I.sleep, ph.sections.schlaf)}
-    <p class="muted small rp-foot">${outdated ? `Neue Tageszeit – gleich kommt dein ${esc(now.label)} (oder ↻ tippen) · ` : fresh ? '' : 'Neue Daten seit dem Bericht · '}Erstellt ${when} · ${esc(label)} · keine ärztliche Diagnose</p>
+    ${noteHtml(shownNotes)}
+    <details class="rp-more"><summary>Ganzen Bericht lesen</summary>
+      <p class="rp-sum">${rich(r.einschaetzung)}</p>
+      ${noteHtml(hs.filter((h) => !shownNotes.includes(h)))}
+      ${sec('koerper', I.steth, 'Körper & Gesundheit')}${sec('training', I.strain, ph.sections.training)}${sec('ernaehrung', I.bowl, ph.sections.ernaehrung)}${sec('schlaf', I.sleep, ph.sections.schlaf)}
+      <p class="muted small rp-foot">Erstellt ${when} · ${esc(label)} · keine ärztliche Diagnose</p>
+    </details>
+    ${stale ? `<p class="muted small rp-stale">${stale}</p>` : ''}
   </section>`;
 }
 
@@ -2108,6 +2293,8 @@ function maybeReport() {
   if (!m || m.empty || state.sel !== m.days.length - 1) return;
   const d = m.days[m.days.length - 1];
   if (d.recovery == null || d.date !== todayIso() || !Coach.coachConfig().apiKey || ls.get(LS.reportAuto, true) === false) return;
+  // Bericht auf „Heute“ ausgeblendet: nicht im Hintergrund erstellen (kostet API-Guthaben)
+  if (layout().hidden.includes('report')) return;
   const key = Coach.reportKey(m, profile(), reportExtra());
   const cached = Coach.cachedReport();
   if (cached?.key === key || reportRun.tried.has(key)) return;
@@ -2130,40 +2317,19 @@ async function makeReport() {
   }
 }
 
-function nutritionCard(m, i) {
+/** Essen-Tab: wie Puls deinen Bedarf rechnet (Wasser, Kaffee-Grenze, letzte Mahlzeit, Tipps) – Kalorien und Makros stehen oben. */
+function nutritionPlanCard(m, i) {
   const n = E.nutritionPlan(m, i, profile(), journal(), { partial: m.days[i].date === todayIso() });
-  if (n.missing) {
-    return `<section class="card slim">${rowLink(I.bowl, 'var(--green)', 'Ernährung für heute', 'Gewicht & Ziel eintragen – dann rechnet Puls deinen Bedarf', 'data-act="profile"')}</section>`;
-  }
-  const split = [
-    ['Eiweiß', n.protein, 4, 'var(--green)'],
-    ['Kohlenhydrate', n.carbs, 4, 'var(--strain)'],
-    ['Fett', n.fat, 9, 'var(--yellow)'],
-  ];
-  const total = split.reduce((sum, [, g, k]) => sum + g * k, 0);
-  const bar = split.map(([, g, k, c]) => `<i style="width:${((100 * g * k) / total).toFixed(1)}%;background:${c}"></i>`).join('');
-  const macros = split.map(([label, g, , c]) => `<div class="nm"><span class="nm-l"><i style="background:${c}"></i>${label}</span><b>${g}<small>g</small></b></div>`).join('');
+  if (n.missing) return '';
   const mini = [
     [I.drop, String(n.water).replace('.', ','), 'L', 'Wasser'],
     n.caffeineCut ? [I.coffee, n.caffeineCut, '', 'Kaffee bis'] : null,
     n.lastMeal ? [I.fork, n.lastMeal, '', 'Essen bis'] : null,
   ].filter(Boolean);
   const tips = n.tips.filter((t) => t.key !== 'koffein').slice(0, 2);
-  // Gegessen (Foto-Tagebuch) gegen das Ziel – die Karte gibt es nur für den letzten Tag, und der steht
-  // fürs Essen immer für heute (auch morgens, bevor Garmin den Tag hat)
-  const foodDay = todayIso();
-  const eaten = Food.mealsOn(foodList(), foodDay);
-  const et = Food.dayTotals(eaten);
-  const eatenRow = eaten.length
-    ? `<button class="fd-eaten" data-tab="essen"><span><b>${int(et.kcal)}</b> von ${int(n.kcal)} kcal gegessen</span><span class="muted">Eiweiß ${Math.round(et.p)}/${n.protein} g · ${eaten.length} ${eaten.length === 1 ? 'Eintrag' : 'Einträge'}</span><div class="fd-bar"><i style="width:${Math.min(100, (100 * et.kcal) / n.kcal).toFixed(0)}%;background:${et.kcal > n.kcal * 1.05 ? 'var(--yellow)' : 'var(--green)'}"></i></div></button>`
-    : '';
   return card(
-    'Ernährung heute',
+    'Dein Bedarf heute',
     `<div class="nhero"><div class="nk"><b>${int(n.kcal)}</b><small>kcal</small></div><span class="ntag">${esc(n.goal === 'gesund' ? n.strainWord : n.goalLabel)}</span></div>
-    ${eatenRow}
-    <div class="nbar">${bar}</div>
-    <div class="nmacros">${macros}</div>
-    ${foodAddButtons(foodDay)}
     <div class="nmini">${mini.map(([ic, v, u, l]) => `<div class="nmi"><span class="dt-ic">${ic}</span><span><b>${v}${u ? `<small>${u}</small>` : ''}</b><em>${l}</em></span></div>`).join('')}</div>
     ${tips.length ? `<ul class="ntips">${tips.map((t) => `<li>${esc(t.text)}</li>`).join('')}</ul>` : ''}
     <details class="disclose"><summary>Warum diese Werte</summary><p>${esc(n.basis)}</p><button class="linkbtn" data-act="profile">Ziel & Gewicht ändern</button></details>`,
@@ -2838,6 +3004,7 @@ function viewFood() {
     ${macroBars}
     ${foodAddButtons(date)}
     ${!plan && !state.demo ? '<button class="linkbtn" data-act="profile">Gewicht & Ziel eintragen</button>' : ''}
+    ${isToday ? askLink(meals.length ? 'Was soll ich heute noch essen?' : 'Was soll ich heute essen?') : ''}
   </section>`));
 
   // Mahlzeiten nach Art
@@ -2866,6 +3033,8 @@ function viewFood() {
     const score = review.score != null ? `<div class="fd-score"><b style="color:${review.score >= 80 ? 'var(--green)' : review.score >= 60 ? 'var(--yellow)' : 'var(--red)'}">${review.score}</b><small>Ernährungs-Score</small></div>` : '';
     parts.push(safe(() => card(review.done ? 'Tages-Check' : 'Bis jetzt', `${score}<ul class="fd-tips">${rows}</ul>`, '', 'food')));
   }
+  // Bedarf mit Wasser, Kaffee-Grenze und Tipps (stand früher groß auf „Heute“)
+  if (isToday) parts.push(safe(() => nutritionPlanCard(m, m.days.length - 1)));
 
   // Nährstoffe
   if (meals.length) {
@@ -3110,10 +3279,10 @@ const trendWord = (t, upGood = true) => {
   return `<span class="${good ? 'up' : 'down'}">${t.dir === 'up' ? 'steigend' : 'fallend'}</span>`;
 };
 
-function dayCard(d) {
+function dayCard(d, { sleep = true } = {}) {
   const rows = [];
   const clock = (min) => clockDE(((min % 1440) + 1440) % 1440);
-  if (d.sleep && isNum(d.sleep.bed) && isNum(d.sleep.wake)) {
+  if (sleep && d.sleep && isNum(d.sleep.bed) && isNum(d.sleep.wake)) {
     rows.push(pillRow('sleep', I.sleep, E.fmtDur(d.sleepMin), 'Schlaf', clock(d.sleep.wake), clock(d.sleep.bed), 'data-tab="schlaf"'));
   }
   for (const a of d.acts) {
@@ -3126,7 +3295,7 @@ function dayCard(d) {
   }
   if (d.pad) rows.push(pillRow('pad', I.walk, int(d.pad.total), 'Walking-Pad', d.pad.units.length ? clock(d.pad.units[d.pad.units.length - 1][1]) : '', d.pad.units.length ? clock(d.pad.units[0][0]) : '', 'data-info="pad"'));
   if (!rows.length) return '';
-  return `<section class="card acts"><h2>Aktivitäten</h2>${rows.join('')}</section>`;
+  return `<section class="card acts" data-card="acts"><h2>Aktivitäten</h2>${rows.join('')}</section>`;
 }
 
 function pillRow(kind, icon, value, name, top, bottom, attr) {
@@ -3142,38 +3311,6 @@ function padRow(p) {
   return `<div class="act tap" data-info="pad" role="button"><div class="ic" style="color:var(--strain)">${I.walk}</div>
     <div class="body"><div class="name">Walking-Pad</div><div class="meta">${esc(meta)}</div><div class="meta">${sub}</div></div>
     <div class="st">${int(p.total)}<small>Schritte</small></div></div>`;
-}
-
-const STAT_UI = {
-  hrv: [I.heart, 'recovery'],
-  rhr: [I.heart, 'recovery'],
-  resp: [I.lungs, 'recovery'],
-  perf: [I.sleep, 'schlaf'],
-  sleep: [I.sleep, 'schlaf'],
-  restorative: [I.sleep, 'schlaf'],
-  strain: [I.strain, 'belastung'],
-  kcal: [I.flame, 'belastung'],
-  steps: [I.steps, 'belastung'],
-  stress: [I.stress, 'recovery'],
-};
-
-function statsCard(m, i) {
-  const partial = m.days[i].date === todayIso();
-  const rows = E.keyStats(m, i, { partial });
-  if (!rows.length) return '';
-  const arrow = (r) => {
-    if (!r.trend) return '<span class="arr muted">läuft</span>';
-    const cls = r.good == null ? 'muted' : r.good ? 'up' : 'down';
-    return `<span class="arr ${cls}">${r.trend === 'up' ? '▲' : r.trend === 'down' ? '▼' : '•'}</span>`;
-  };
-  return `<section class="dlist">${rows
-    .map((r) => {
-      const [icon, tab] = STAT_UI[r.key] || [I.act, 'heute'];
-      const countable = typeof r.digits === 'number' && isNum(r.value);
-      const ca = countable ? ` data-count="${r.digits ? r.value.toFixed(r.digits) : Math.round(r.value)}" data-digits="${r.digits}"${!r.digits && r.value >= 1000 ? ' data-sep="1"' : ''}` : '';
-      return `<button class="drow" data-tab="${tab}"><span class="dr-ic">${icon}</span><span class="dr-main"><b><span${ca}>${fmtVal(r.value, r.digits)}</span>${r.unit ? `<small>${r.unit}</small>` : ''}</b><span>${r.label}${r.base == null ? '' : ` · Ø ${fmtVal(r.base, r.digits)}`}</span></span>${arrow(r)}<span class="dr-chev">${I.chevron}</span></button>`;
-    })
-    .join('')}</section>${note('Ø = dein Schnitt der letzten 30 Tage · ▲▼ grün = besser als sonst, rot = schlechter')}`;
 }
 
 function actRow(a) {
@@ -3203,6 +3340,7 @@ function viewRecovery(anim) {
     <p class="hero-text">${d.recovery == null ? 'Für diesen Tag fehlen die Schlafdaten.' : esc(heroText(d))} ${infoBtn('recovery')}</p>
     ${d.recovery != null ? recoveryCompare(m, i) : ''}
     ${driversLine(d)}
+    ${d.recovery != null ? askLink(i !== m.days.length - 1 ? `Warum war meine Recovery am ${shortDate(d.date)} so?` : d.zone === 'red' ? 'Warum ist meine Recovery heute so niedrig?' : d.zone === 'green' ? 'Wie nutze ich meine gute Recovery heute?' : 'Was kann ich heute für meine Recovery tun?') : ''}
     ${d.recovery != null && !ls.get(LS.recHint, false) ? `<div class="need-hint"><span>Neu: Puls rechnet Recovery jetzt genauer – deine HRV zählt über mehrere Nächte gefiltert, Krankheitstage verfälschen deinen Normalwert nicht mehr und Schlaf zählt gegen deinen Bedarf. Deine Werte können sich deshalb etwas verschieben.</span><button class="infobtn" data-act="rec-hint" aria-label="Ausblenden">×</button></div>` : ''}
   </section>`));
   parts.push(safe(() => factorsCard(m, i)));
@@ -3440,14 +3578,15 @@ function viewSleep(anim) {
         { k: 'Effizienz', v: isNum(d.eff) ? Math.round(d.eff * 100) : null, u: '%' },
         { k: 'Tief', v: isNum(d.stages?.deep) ? Math.round(d.stages.deep) : null, u: '%' },
         { k: 'REM', v: isNum(d.stages?.rem) ? Math.round(d.stages.rem) : null, u: '%' },
-        { k: 'Erholsam', v: isNum(d.restorative) ? E.fmtDur(d.restorative * 60) : null, u: 'h' },
+        { k: 'Erholsam', v: isNum(d.restorative) ? E.fmtDur(d.restorative) : null, u: 'h' }, // restorative ist schon in Minuten
       ])}
       <div class="hero-stats">
         <div><span>${E.fmtDur(d.sleepMin)}</span><small>geschlafen</small></div>
         <div><span>${E.fmtDur(d.need.total)}</span><small>Bedarf</small></div>
         <div><span>${isNum(s.bed) ? clockDE(s.bed) : '–'}</span><small>Beginn</small></div>
         <div><span>${isNum(s.wake) ? clockDE(s.wake) : '–'}</span><small>Ende</small></div>
-      </div>${napMinOf(s) ? `<p class="muted small nap-line">+${napMinOf(s)} Min. Nickerchen</p>` : ''}</section>`));
+      </div>${napMinOf(s) ? `<p class="muted small nap-line">+${napMinOf(s)} Min. Nickerchen</p>` : ''}
+      ${askLink(!isLatest ? `Wie war meine Nacht zum ${shortDate(d.date)}?` : (d.sleepDebt ?? 0) >= 120 ? 'Wie baue ich meine Schlafschuld ab?' : 'Wie schlafe ich heute Nacht besser?')}</section>`));
   } else {
     parts.push(safe(() => card('', '<h3>Keine Schlafdaten für diese Nacht</h3><p class="muted small">Öffne kurz Garmin Connect, damit die Uhr synchronisiert.</p>')));
   }
@@ -3634,7 +3773,8 @@ function viewStrain(anim) {
       `${d.target ? `<div class="row between"><span class="muted small">${isToday ? 'Dein Ziel heute' : 'Dein Ziel an diesem Tag'}</span><span class="target-pill">${de1(d.target.low)}–${de1(d.target.high)}</span></div>${strainGauge(d.strain, d.target)}` : '<p class="muted small">Ohne Recovery kein Ziel.</p>'}
       ${d.target && d.strain != null && isToday ? `<p class="small" style="margin-bottom:4px">Bisher <b>${de1(d.strain)}</b> von deinem Ziel <b>${de1(d.target.low)}–${de1(d.target.high)}</b> (passend zu Recovery ${d.recovery ?? '–'} %).</p>` : ''}
       ${coach.remaining ? `<p class="small"><b>${esc(coach.remaining.text)}</b></p>` : ''}
-      ${coach.plan ? `<p class="small muted" style="margin-top:6px">${esc(coach.plan)}</p>` : ''}`,
+      ${coach.plan ? `<p class="small muted" style="margin-top:6px">${esc(coach.plan)}</p>` : ''}
+      ${askLink(isToday ? 'Wie viel sollte ich heute noch trainieren?' : `Wie war meine Belastung am ${shortDate(d.date)}?`)}`,
       '',
       'strain',
     )),
@@ -3817,31 +3957,68 @@ const coachApp = {
   changed: () => {},
 };
 
-function viewCoach() {
-  const cfg = Coach.coachConfig();
-  if (!cfg.apiKey) {
-    return `<section class="card coach-empty">
+/** Was der Coach für seine Vorschläge wissen muss (Essen und „angeschlagen“ liegen nur auf dem Gerät). */
+function coachOpts() {
+  const m = state.model;
+  const last = m.days.length - 1;
+  return {
+    meals: Food.mealsOn(foodList(), todayIso()).length,
+    illLevel: safe(() => E.illnessRisk(m, last, { feel: feelOn(m.days[last].date), journal: journal() }).level, null),
+    now: new Date(),
+  };
+}
+const askChip = (q, act = '') => `<button class="qchip" ${act || `data-ask="${esc(q)}"`}>${esc(q)}</button>`;
+
+/** Ohne Schlüssel: ein Beispiel-Gespräch, damit klar ist, was der Coach kann. */
+function coachExample() {
+  const q = state.chatDraft;
+  state.chatDraft = '';
+  const sugg = safe(() => Coach.suggestions(state.model, coachOpts()), Coach.SUGGESTIONS.slice(0, 3));
+  return `<div class="chat">
+      <p class="chat-note">Beispiel – so sieht ein Gespräch mit deinem Coach aus:</p>
+      <div class="msg user">Soll ich heute trainieren?</div>
+      <div class="msg bot"><p><b>Ja, aber locker.</b> Deine Recovery ist gelb (58 %), deine HRV liegt 6 % unter deinem Normal und dir fehlen 2 Std. Schlaf aus den letzten Nächten.</p><ul><li><b>Training:</b> Pull mit 20 % weniger Volumen, 2–3 Wiederholungen in Reserve.</li><li><b>Schlaf:</b> heute um 22:15 ins Bett.</li></ul><p>Soll ich dir den Rest der Woche planen?</p></div>
+    </div>
+    <section class="card coach-empty">
       <div class="bigic">${I.coach}</div>
       <h3>Dein persönlicher Coach</h3>
-      <p class="muted">Frag alles zu Training, Schlaf und Erholung – der Coach kennt deine Daten der letzten 90 Tage.</p>
-      <button class="btn" data-act="setup-coach">Coach aktivieren</button>
+      <p class="muted">Frag alles zu Training, Schlaf, Erholung und Essen – der Coach kennt deine Daten der letzten 90 Tage.${q ? ` Deine Frage „${esc(q)}“ beantwortet er, sobald er aktiv ist.` : ''}</p>
+      <div class="suggest center">${sugg.map((x) => askChip(x, 'data-act="setup-coach"')).join('')}</div>
+      <button class="btn" data-act="setup-coach" style="margin-top:16px">Coach aktivieren</button>
     </section>`;
-  }
+}
+
+function viewCoach() {
+  const cfg = Coach.coachConfig();
+  if (!cfg.apiKey) return coachExample();
   const chat = Coach.loadChat();
   const msgs = Coach.visibleMessages(chat);
+  const opts = safe(coachOpts, {});
   const bubbles = msgs.map((m) => (m.role === 'user' ? `<div class="msg user">${esc(m.text)}</div>` : `<div class="msg bot">${Coach.md(m.text)}</div>`)).join('');
+  const sugg = safe(() => Coach.suggestions(state.model, opts), Coach.SUGGESTIONS.slice(0, 3));
   const welcome = `<div class="msg bot"><p>Hi! Ich kenne deine Garmin-Daten und deine Recovery. Frag mich einfach – zum Beispiel:</p></div>
-    <div class="suggest">${Coach.SUGGESTIONS.map((q) => `<button class="qchip" data-ask="${esc(q)}">${esc(q)}</button>`).join('')}</div>`;
+    <div class="suggest">${sugg.map((q) => askChip(q)).join('')}</div>`;
   const live = state.chat.busy
     ? `<div class="msg bot" id="livebubble">${state.chat.stream ? Coach.md(state.chat.stream) : `<span class="typing"><i></i><i></i><i></i></span>`}${state.chat.status && !state.chat.stream ? `<p class="muted small">${esc(state.chat.status)}</p>` : ''}</div>`
     : '';
   const err = state.chat.error ? `<div class="msg err">${esc(state.chat.error)}</div>` : '';
-  return `<div class="chat" id="chat">${msgs.length ? '' : welcome}${bubbles}${live}${err}</div>
+  // Nach jeder Antwort zwei passende Folgefragen
+  const asked = msgs.filter((x) => x.role === 'user').map((x) => x.text);
+  const follow =
+    !state.chat.busy && msgs.length && msgs[msgs.length - 1].role === 'assistant'
+      ? `<div class="suggest follow">${safe(() => Coach.followUps(asked[asked.length - 1] || '', state.model, { ...opts, asked }), []).map((q) => askChip(q)).join('')}</div>`
+      : '';
+  const draft = state.chatDraft || '';
+  state.chatDraft = '';
+  return `<div class="chat" id="chat">${msgs.length ? '' : welcome}${bubbles}${live}${err}${follow}</div>
     <form class="composer" data-form="ask">
-      <textarea id="askbox" rows="1" placeholder="Frag deinen Coach …" enterkeyhint="send"></textarea>
+      <textarea id="askbox" rows="1" placeholder="Frag deinen Coach …" enterkeyhint="send">${esc(draft)}</textarea>
       <button class="sendbtn" type="submit" ${state.chat.busy ? 'disabled' : ''} aria-label="Senden">${I.send}</button>
     </form>`;
 }
+
+/** „Frag den Coach“ in den Karten: öffnet den Chat mit vorbelegter Frage (abschicken entscheidest du). */
+const askLink = (q) => `<button class="asklink" data-coach-q="${esc(q)}">${I.coach}<span>Frag den Coach: ${esc(q)}</span></button>`;
 
 function scrollChat() {
   requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight }));
@@ -4129,7 +4306,7 @@ function renderSheet(force = false) {
       ${copy('Schlüssel (Authorization)', gh.token ? `Bearer ${gh.token}` : '')}
       <h4>3 · Automatisch starten</h4>
       <p class="small">Kurzbefehle → <b>Automation</b> → <b>+</b> → <b>App</b> → <b>PitPat</b> → <b>Wird geschlossen</b> → <b>Sofort ausführen</b> → Kurzbefehl <b>Puls Walking-Pad</b>.</p>
-      <p class="muted small" style="margin-top:10px">Etwa 1 Minute nach dem Laufen steht die Einheit unter Heute → Dein Tag. Was die Uhr in der Zeit schon gezählt hat, zieht Puls ab – nichts zählt doppelt.</p>
+      <p class="muted small" style="margin-top:10px">Etwa 1 Minute nach dem Laufen steht die Einheit unter Heute → Aktivitäten. Was die Uhr in der Zeit schon gezählt hat, zieht Puls ab – nichts zählt doppelt.</p>
       <button class="btn" data-act="sheet-close" style="margin-top:12px">Fertig</button>`;
   } else if (sh.type === 'setup-plan') {
     const gh = ghConfig();
@@ -4167,6 +4344,10 @@ function renderSheet(force = false) {
       <div class="bk-status">${status}</div>
       <p class="muted small">Einspielen: Einstellungen → Komplett-Backup → Einspielen. Was schon auf dem iPhone ist, bleibt – das Backup ergänzt nur, was fehlt.</p>
       <button class="btn ghost" data-act="sheet-close" style="margin-top:8px">Schließen</button>`;
+  } else if (sh.type === 'setup-list') {
+    body = setupListBody();
+  } else if (sh.type === 'layout') {
+    body = layoutBody();
   } else if (sh.type === 'setup-push') {
     body = `<h3>Benachrichtigungen</h3>
       <p class="muted">Puls meldet sich nur, wenn es etwas zu sagen gibt:</p>
@@ -4182,6 +4363,23 @@ function renderSheet(force = false) {
   markBase(sheetEl);
   restoreFields(sheetEl, snap);
   if (snap && sh.type === 'pad-log') document.getElementById('pad-est').innerHTML = padEstimate();
+}
+
+/** „Heute bearbeiten“: Karte ein-/ausblenden, verschieben, Kennzahl wählen, Tageszeit an/aus, zurücksetzen. */
+function layoutAction(act, t) {
+  let L = layout();
+  if (act === 'lo-toggle') L = H.toggleCard(L, t.dataset.id);
+  if (act === 'lo-move') L = H.moveCard(L, t.dataset.id, Number(t.dataset.dir));
+  if (act === 'lo-auto') L = { ...L, auto: !!t.checked };
+  if (act === 'lo-reset') L = H.normLayout({ open: L.open });
+  if (act === 'lo-metric') {
+    const r = H.toggleMetric(L, t.dataset.id);
+    if (!r.ok) toast(L.metrics.includes(t.dataset.id) ? `Mindestens ${H.MIN_METRICS} Kennzahlen.` : `Höchstens ${H.MAX_METRICS} Kennzahlen.`);
+    L = r.layout;
+  }
+  saveLayout(L);
+  renderSheet(true);
+  render();
 }
 
 let breathTimer = null;
@@ -4274,6 +4472,8 @@ sheetEl.addEventListener('click', async (e) => {
   if (!t) return;
   const act = t.dataset.act;
   if (act === 'sheet-close') closeSheet();
+  if (['setup-sync', 'setup-coach', 'setup-push'].includes(act) && state.sheet?.type === 'setup-list') return openSheet({ type: act });
+  if (act.startsWith('lo-')) return layoutAction(act, t);
   if (act === 'sport-pick') return openSheet({ type: 'sport-pick', id: t.dataset.id, date: t.dataset.date });
   if (act === 'food-retry' && state.foodJob) return runFoodJob(state.foodJob);
   if (act === 'food-cancel') {
@@ -4464,7 +4664,7 @@ const ONBOARDING = [
   { color: 'var(--green)', value: 78, max: 100, label: '78%', title: 'Recovery', text: 'Jeden Morgen: Wie erholt bist du? Grün heißt Gas geben, Gelb moderat, Rot Pause.' },
   { color: 'var(--strain)', value: 11.4, max: 21, label: '11,4', band: [12, 15], title: 'Strain', text: 'Wie sehr du dich heute belastest (0–21). Der äußere Bogen ist dein Tagesziel.' },
   { color: 'var(--sleep)', value: 92, max: 100, label: '92%', title: 'Schlaf', text: 'Wie viel deines Schlafbedarfs du geschafft hast – und wann du heute ins Bett solltest.' },
-  { color: 'var(--green)', icon: true, title: 'Coach', text: 'Frag einfach: „Was soll ich heute trainieren?“ Der Coach kennt deine Daten.' },
+  { color: 'var(--green)', icon: true, title: 'Coach', text: 'Oben rechts die Sprechblase antippen und einfach fragen: „Soll ich heute trainieren?“ Der Coach kennt deine Daten.' },
 ];
 
 function renderOnboarding() {
@@ -4567,6 +4767,7 @@ const BACKUP_LS = {
   illness: LS.illness,
   illAsked: LS.illAsked,
   sportAsked: LS.sportAsked,
+  layout: LS.layout,
 };
 
 /** Was gerade auf dem Gerät liegt – in der Demo nur die Demo-Daten. */
@@ -4914,7 +5115,7 @@ function saveSetting(el) {
 // ------------------------------------------------------------------ Ereignisse
 
 app.addEventListener('click', async (e) => {
-  const t = e.target.closest('[data-act],[data-tab],[data-range],[data-day],[data-goto],[data-info],[data-ask],[data-look]');
+  const t = e.target.closest('[data-act],[data-tab],[data-range],[data-day],[data-goto],[data-info],[data-ask],[data-look],[data-coach-q]');
   if (!t) return;
   if (t.dataset.look) {
     Hud.setTheme(t.dataset.look);
@@ -4927,6 +5128,17 @@ app.addEventListener('click', async (e) => {
   if (t.dataset.tab) return setTab(t.dataset.tab);
   if (t.dataset.day) return selectDay(Number(t.dataset.day));
   if (t.dataset.ask) return askCoach(t.dataset.ask);
+  if (t.dataset.coachQ) {
+    state.chatDraft = t.dataset.coachQ;
+    if (state.tab === 'coach') render();
+    else setTab('coach');
+    const box = document.getElementById('askbox');
+    if (box) {
+      box.focus({ preventScroll: true });
+      box.setSelectionRange(box.value.length, box.value.length);
+    }
+    return;
+  }
   if (t.dataset.goto) {
     state.sel = Number(t.dataset.goto);
     state.tab = 'heute';
@@ -4991,6 +5203,14 @@ app.addEventListener('click', async (e) => {
     case 'more-insights':
       state.showAllInsights = !state.showAllInsights;
       render();
+      break;
+    case 'metrics-all':
+      state.showAllMetrics = !state.showAllMetrics;
+      render();
+      break;
+    case 'setup-list':
+    case 'layout':
+      openSheet({ type: t.dataset.act });
       break;
     case 'setup-sync':
     case 'setup-coach':
@@ -5242,6 +5462,20 @@ function savePushPref(el) {
   toast('Gespeichert – gilt ab dem nächsten Abruf.');
 }
 
+// Zuklappbare Karten auf „Heute“: offen/zu bleibt gespeichert (toggle steigt nicht auf – daher capture)
+app.addEventListener(
+  'toggle',
+  (e) => {
+    const el = e.target;
+    if (!el.matches?.('details[data-fold]')) return;
+    const L = layout();
+    const id = el.dataset.fold;
+    if (el.open === L.open.includes(id)) return;
+    saveLayout({ ...L, open: el.open ? [...L.open, id] : L.open.filter((x) => x !== id) });
+  },
+  true,
+);
+
 app.addEventListener('change', (e) => {
   if (e.target.matches('[data-pushpref]')) savePushPref(e.target);
   if (e.target.matches('[data-report-auto]')) {
@@ -5386,6 +5620,7 @@ if ('serviceWorker' in navigator) {
 }
 
 document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'hidden' && state.tab === 'heute') markReportSeen();
   if (document.visibilityState === 'visible') {
     intent = takeIntent() || intent;
     applyIntent();

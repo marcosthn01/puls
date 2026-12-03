@@ -33,6 +33,51 @@ export const SUGGESTIONS = [
   'Was hat mir zuletzt am meisten geschadet?',
 ];
 
+/**
+ * Drei Einstiegsfragen aus dem Zustand von heute (Zone, Schlafschuld, Infekt-Risiko, Essen, Uhrzeit).
+ * opts: { meals: Anzahl Mahlzeiten heute (null = unbekannt), illLevel: 0–3 (sonst aus dem Modell), now }.
+ */
+export function suggestions(model, { meals = null, illLevel = null, now = new Date() } = {}) {
+  const d = model?.days?.[model.days.length - 1];
+  const out = [];
+  const add = (q) => {
+    if (q && !out.includes(q)) out.push(q);
+  };
+  if (d) {
+    const level = illLevel ?? d.ill?.level ?? 0;
+    const h = now.getHours();
+    if (d.alarm || level >= 2) add('Werde ich gerade krank?');
+    if (d.zone === 'red') add('Soll ich heute trainieren?');
+    else if (d.zone === 'yellow') add('Wie viel Training passt heute?');
+    else if (d.zone === 'green') add('Wie hart kann ich heute trainieren?');
+    if ((d.sleepDebt ?? 0) >= 120) add('Wie baue ich meine Schlafschuld ab?');
+    if (level === 1 && !d.alarm) add('Wie hoch ist mein Infekt-Risiko gerade?');
+    if (meals === 0 && h >= 10) add('Was soll ich heute noch essen?');
+    if (d.hrvTrend === 'low') add('Warum ist meine HRV gerade niedrig?');
+    if (h >= 18 || h < 4) add('Wie schlafe ich heute Nacht gut?');
+  }
+  for (const q of SUGGESTIONS) add(q);
+  return out.slice(0, 3);
+}
+
+/** Folgefragen nach Thema der letzten Frage (zwei Chips nach jeder Antwort). */
+const FOLLOW = [
+  [/krank|infekt|erkält|angeschlagen|hals|fieber/i, ['Soll ich heute trotzdem trainieren?', 'Worauf soll ich heute achten?']],
+  [/schlaf|bett|müde|nacht|aufwach|einschlaf/i, ['Wann sollte ich heute ins Bett?', 'Was stört meinen Schlaf am meisten?']],
+  [/essen|ernähr|kalorien|kcal|eiweiß|protein|mahlzeit|hunger|frühstück|abendessen|snack|kochen/i, ['Was esse ich heute Abend?', 'Wie viel Eiweiß fehlt mir heute noch?']],
+  // kurze Wörter nur am Wortanfang: „rad“ steckt sonst in „gerade“
+  [/train|\bgym|\brad|\bpush|\bpull|\bbeine|workout|sport|\bplan|volumen|strain/i, ['Wie sieht mein Training morgen aus?', 'Was soll ich nach dem Training essen?']],
+  [/stress|atem|entspann/i, ['Wie senke ich heute meinen Stress?', 'Wie wirkt Stress auf meinen Schlaf?']],
+  [/recovery|erhol|hrv|ruhepuls|drauf|zone|geschadet/i, ['Was hilft meiner Erholung heute am meisten?', 'Wie war meine Woche insgesamt?']],
+];
+export function followUps(question, model, opts = {}) {
+  const asked = new Set((opts.asked || []).map((x) => String(x).trim()));
+  const pool = [];
+  for (const [re, qs] of FOLLOW) if (re.test(question || '')) pool.push(...qs);
+  pool.push(...suggestions(model, opts), ...SUGGESTIONS);
+  return [...new Set(pool)].filter((q) => !asked.has(q) && q !== String(question || '').trim()).slice(0, 2);
+}
+
 const store = {
   get(k, f = null) {
     try {

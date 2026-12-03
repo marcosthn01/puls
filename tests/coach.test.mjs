@@ -111,3 +111,60 @@ test('Daten-Update im Chat: gleicher Tag bis vor „## Woche“, neuer Tag mit v
   // alter Chat ohne dataDay: Datum aus dem Datenstand
   assert.match(Coach.dataUpdate({ dataStamp: `${E.addDays(day, -1)}T20:00:00+01:00`, messages: [] }, a).content, /^Neuer Tag/);
 });
+
+// ------------------------------------------------------------------ Vorschläge und Folgefragen (P13)
+
+const dayModel = (d) => ({ days: [{ date: '2026-12-02' }, { date: '2026-12-03', zone: 'green', sleepDebt: 0, hrvTrend: 'normal', ...d }] });
+const at = (h) => new Date(2026, 11, 3, h, 15);
+
+test('Vorschläge ändern sich mit der Zone', () => {
+  const red = Coach.suggestions(dayModel({ zone: 'red' }), { now: at(8) });
+  const green = Coach.suggestions(dayModel({ zone: 'green' }), { now: at(8) });
+  const yellow = Coach.suggestions(dayModel({ zone: 'yellow' }), { now: at(8) });
+  assert.equal(red.length, 3);
+  assert.equal(red[0], 'Soll ich heute trainieren?');
+  assert.equal(yellow[0], 'Wie viel Training passt heute?');
+  assert.equal(green[0], 'Wie hart kann ich heute trainieren?');
+  assert.notDeepEqual(red, green);
+  for (const s of [red, green, yellow]) assert.equal(new Set(s).size, s.length);
+});
+
+test('Vorschläge: Schlafschuld, Infekt, fehlendes Essen, Abend', () => {
+  const debt = Coach.suggestions(dayModel({ zone: 'red', sleepDebt: 300 }), { now: at(8) });
+  assert.deepEqual(debt.slice(0, 2), ['Soll ich heute trainieren?', 'Wie baue ich meine Schlafschuld ab?']);
+  const ill = Coach.suggestions(dayModel({ zone: 'red', alarm: true }), { now: at(8) });
+  assert.equal(ill[0], 'Werde ich gerade krank?');
+  const watch = Coach.suggestions(dayModel({ zone: 'yellow' }), { illLevel: 1, now: at(8) });
+  assert.ok(watch.includes('Wie hoch ist mein Infekt-Risiko gerade?'));
+  const hungry = Coach.suggestions(dayModel({ zone: 'green' }), { meals: 0, now: at(13) });
+  assert.ok(hungry.includes('Was soll ich heute noch essen?'));
+  assert.ok(!Coach.suggestions(dayModel({ zone: 'green' }), { meals: 0, now: at(8) }).includes('Was soll ich heute noch essen?'), 'morgens noch nicht');
+  assert.ok(!Coach.suggestions(dayModel({ zone: 'green' }), { meals: 2, now: at(13) }).includes('Was soll ich heute noch essen?'));
+  assert.ok(Coach.suggestions(dayModel({ zone: 'green' }), { now: at(21) }).includes('Wie schlafe ich heute Nacht gut?'));
+  // ohne Daten: die festen Vorschläge
+  assert.deepEqual(Coach.suggestions(null), Coach.SUGGESTIONS.slice(0, 3));
+  assert.deepEqual(Coach.suggestions({ days: [] }), Coach.SUGGESTIONS.slice(0, 3));
+  // mit dem echten Demo-Modell
+  const real = Coach.suggestions(model, { meals: 0, illLevel: 0, now: at(12) });
+  assert.equal(real.length, 3);
+});
+
+test('Folgefragen: zwei passende Chips, ohne schon Gefragtes', () => {
+  const m = dayModel({ zone: 'yellow' });
+  const sleep = Coach.followUps('Wie schlafe ich besser?', m, { now: at(9) });
+  assert.deepEqual(sleep, ['Wann sollte ich heute ins Bett?', 'Was stört meinen Schlaf am meisten?']);
+  const train = Coach.followUps('Soll ich heute ins Gym?', m, { now: at(9) });
+  assert.equal(train.length, 2);
+  assert.equal(train[0], 'Wie sieht mein Training morgen aus?');
+  const asked = Coach.followUps('Wie schlafe ich besser?', m, { now: at(9), asked: ['Wann sollte ich heute ins Bett?'] });
+  assert.equal(asked.length, 2);
+  assert.ok(!asked.includes('Wann sollte ich heute ins Bett?'));
+  // unbekanntes Thema: Vorschläge aus dem Modell, nie die Frage selbst
+  const other = Coach.followUps('Wie bin ich heute drauf?', m, { now: at(9) });
+  assert.equal(other.length, 2);
+  assert.ok(!other.includes('Wie bin ich heute drauf?'));
+  assert.equal(Coach.followUps('', null).length, 2);
+  // „rad“ nur als eigenes Wort: „gerade“ ist keine Trainingsfrage, „aufs Rad“ schon
+  assert.deepEqual(Coach.followUps('Warum ist meine HRV gerade niedrig?', m, { now: at(9) }), ['Was hilft meiner Erholung heute am meisten?', 'Wie war meine Woche insgesamt?']);
+  assert.equal(Coach.followUps('Soll ich heute aufs Rad?', m, { now: at(9) })[0], 'Wie sieht mein Training morgen aus?');
+});
