@@ -15,8 +15,12 @@ const nowMinutes = () => {
   return d.getHours() * 60 + d.getMinutes();
 };
 /** Daten für den Coach – inkl. Training und Infekt-Frühwarnung von Puls. */
-const context = (app, model = app.model(), profile = app.profile?.() || {}) =>
-  E.coachContext(model, app.journal(), model.days.length - 1, profile, `${T.trainingBlock(model, model.days.length - 1, { journal: app.journal(), ...(app.trainingOpts?.() || {}) })}\n\n${Life.lifestyleBlock(model, app.journal())}\n\n${E.illnessBlock(model)}${app.foodBlock ? `\n\n${app.foodBlock()}` : ''}`, { nowMin: nowMinutes() });
+const context = (app, model = app.model(), profile = app.profile?.() || {}) => {
+  const opts = app.trainingOpts?.() || {};
+  // Split-Namen (Push, Pull …) für den Vergleich der letzten Einheiten
+  const split = T.splitNamer(model, opts.labels || {});
+  return E.coachContext(model, app.journal(), model.days.length - 1, profile, `${T.trainingBlock(model, model.days.length - 1, { journal: app.journal(), ...opts })}\n\n${Life.lifestyleBlock(model, app.journal())}\n\n${E.illnessBlock(model)}${app.foodBlock ? `\n\n${app.foodBlock()}` : ''}`, { nowMin: nowMinutes(), split });
+};
 import { esc } from './charts.js';
 import { nbspUnits } from './ui.js';
 

@@ -28,6 +28,25 @@ const PLAN = {
   6: { type: 'cycling', name: 'Radtour', start: 9 * 60 + 30, dur: 75, hrr: 0.64 },
 };
 
+// Messwerte je Sportart (ohne Zufall, damit die übrige Demo gleich bleibt): Rad mit Leistungsmesser – über die
+// Wochen etwas effizienter (mehr Watt bei gleichem Puls) –, Gym mit von der Uhr erkannten Übungen (Wdh. steigen langsam).
+const GYM_EX = {
+  Push: [['BENCH_PRESS', null, 4], ['SHOULDER_PRESS', null, 3], ['TRICEPS_EXTENSION', 'TRICEPS_PRESSDOWN', 3], ['LATERAL_RAISE', null, 3]],
+  Pull: [['PULL_UP', null, 4], ['ROW', 'BENT_OVER_ROW', 4], ['PULL_DOWN', 'LAT_PULLDOWN', 3], ['CURL', 'HAMMER_CURL', 3]],
+};
+function demoDetails(act, hrAbove, day, wd, n) {
+  if (act.type === 'cycling') {
+    const pwr = Math.round(hrAbove * 2 * (1 + day * 0.0008) + (((n * 37) % 11) - 5));
+    const np = Math.round(pwr * (1.04 + (n % 3) * 0.01));
+    return { pwr, np, maxPwr: Math.round(np * 2.1), cad: 84 + (n % 5), elev: Math.round(act.dur * (wd === 0 ? 8 : 5)) };
+  }
+  const plan = GYM_EX[act.name];
+  if (!plan) return {};
+  const perSet = 8 + Math.floor(day / 21) + (n % 2);
+  const ex = plan.map(([c, sc, s]) => ({ c, ...(sc ? { sc } : {}), s, r: s * perSet - (c === 'PULL_UP' ? 2 * s : 0) }));
+  return { sets: ex.reduce((t, x) => t + x.s, 0), reps: ex.reduce((t, x) => t + x.r, 0), ex };
+}
+
 function localDate(now) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
@@ -177,6 +196,7 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
         avgHr,
         maxHr: Math.round(avgHr + 12 + r() * 8),
         kcal: Math.round(act.dur * (act.hrr * 14)),
+        ...demoDetails(act, avgHr - rhr, days - n, wd, n),
       });
       skip(1); // früher Garmin-Trainingseffekt
     }

@@ -72,6 +72,12 @@ export function effectiveLabels(model, labels = {}) {
   return value;
 }
 
+/** Split-Namen („Push“, „Pull“ …) für den Rückblick einer Einheit (sport.js: workoutRecap) – mit ergänzten Splits. */
+export function splitNamer(model, labels = {}) {
+  const map = effectiveLabels(model, labels).map;
+  return (a) => (activityKind(a) === 'gym' ? SPLITS[splitOf(a, map)] || null : null);
+}
+
 const quant = (arr, q) => {
   const a = arr.filter(isNum).sort((x, y) => x - y);
   if (!a.length) return null;

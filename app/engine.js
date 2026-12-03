@@ -174,9 +174,10 @@ function curveSegments(series, from, to, hrr) {
  * Zonenmitte nach Karvonen, sonst nur der Ø-Puls. Kurve und Zonen werden aufs Niveau des Ø-Pulses geschoben (höchstens
  * ±0,15): Garmins Zonengrenzen und die Ränder der 10-Min.-Werte verschieben sonst das Niveau – es bleibt die Form, und
  * die zählt: harte Abschnitte wiegen im TRIMP mehr als ihr Anteil am Ø-Puls (Intervalle).
+ * ``shiftCurve: false`` lässt die Kurve, wie sie ist (für die Anzeige, damit Zonen und Kurve zusammenpassen).
  * Ergebnis: { segs, src: 'curve' | 'zones' | 'avg' } oder null.
  */
-export function activitySegments(act, { rhr, hrMax, series = null } = {}) {
+export function activitySegments(act, { rhr, hrMax, series = null, shiftCurve = true } = {}) {
   const dur = isNum(act?.dur) && act.dur > 0 ? act.dur / 60 : null;
   if (!dur || !isNum(rhr) || !(hrMax > rhr)) return null;
   const hrr = (bpm) => (bpm - rhr) / (hrMax - rhr);
@@ -195,7 +196,7 @@ export function activitySegments(act, { rhr, hrMax, series = null } = {}) {
   }
   if (!segs) return isNum(act.avgHr) ? { segs: [[dur, hrr(act.avgHr)]], src: 'avg' } : null;
   const tot = sumMin(segs);
-  if (isNum(act.avgHr)) {
+  if (isNum(act.avgHr) && (shiftCurve || src !== 'curve')) {
     const level = segs.reduce((s, [m, h]) => s + m * h, 0) / tot;
     const shift = clamp(hrr(act.avgHr) - level, -LOAD.shift, LOAD.shift);
     segs = segs.map(([m, h]) => [m, h + shift]);
@@ -375,6 +376,47 @@ export function trainingLoad(d, S, person) {
   else for (const a of d.acts || []) if (isNum(a.avgHr) && isNum(a.dur)) add(a.avgHr, a.dur / 60);
   const everyday = isNum(d.trimp) ? Math.max(0, d.trimp - trimp) : null;
   return { kcal: Math.round(kcal), sweat: Math.round(sweat * 100) / 100, min: Math.round(min), trimp, everyday };
+}
+
+/**
+ * Zeit einer Einheit in deinen Puls-Zonen (Karvonen, wie am Tag) – aus denselben Abschnitten wie ihr Strain:
+ * Pulskurve im Zeitfenster (so wie gezeigt, ohne Verschiebung), sonst Garmins Zonenzeiten aufs Niveau des Ø-Pulses
+ * umgerechnet, sonst nur der Ø-Puls.
+ * Ergebnis: { zones: [{ zone, lo, hi, min, pct }], below: { min, pct }, src: 'curve' | 'zones' | 'avg' } oder null.
+ */
+export function actZones(act, d, S) {
+  const rhr = d?.rhrRef;
+  const hrMax = S?.maxHr;
+  const series = Array.isArray(d?.raw?.hr?.series) ? d.raw.hr.series : null;
+  const seg = activitySegments(act, { rhr, hrMax, series, shiftCurve: false });
+  if (!seg) return null;
+  const zones = hrZones(rhr, hrMax);
+  const mins = [0, 0, 0, 0, 0, 0]; // Z1–Z5, dann unter Z1
+  for (const [m, h] of seg.segs) {
+    const z = hrZoneOf(rhr + h * (hrMax - rhr), zones);
+    mins[z < 0 ? 5 : z] += m;
+  }
+  const tot = mins.reduce((s, m) => s + m, 0);
+  if (!(tot > 0)) return null;
+  const pct = apportion(mins.map((m) => (100 * m) / tot), 100);
+  return { zones: zones.map((z, k) => ({ ...z, min: Math.round(mins[k]), pct: pct[k] })), below: { min: Math.round(mins[5]), pct: pct[5] }, src: seg.src };
+}
+
+/**
+ * Pulskurve einer Einheit aus der 10-Min.-Kurve des Tages (nur an Detail-Tagen, die letzten 14): Punkte in der Mitte
+ * jedes Abschnitts, mit ``pad`` Minuten davor und danach. Ergebnis: { from, to, pts: [[Minute, bpm]] } oder null.
+ */
+export function actCurve(d, act, pad = 10) {
+  const s = Array.isArray(d?.raw?.hr?.series) ? d.raw.hr.series.filter((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1])) : null;
+  const from = parseClock(act?.start);
+  const len = isNum(act?.dur) ? act.dur / 60 : 0;
+  if (!s || s.length < 2 || from == null || !(len > 0)) return null;
+  const to = from + len;
+  const step = seriesStep(s);
+  const pts = s.map(([m, v]) => [m + step / 2, v]).filter(([m]) => m >= from - pad && m <= to + pad);
+  // mindestens 2 Punkte innerhalb der Einheit – sonst lieber die Zonenbalken
+  if (pts.filter(([m]) => m >= from && m <= to).length < 2) return null;
+  return { from, to, pts };
 }
 
 /** Minuten in einer bestimmten Intensität, um eine TRIMP-Menge zu sammeln. */
@@ -2689,7 +2731,7 @@ export function loadLine(d) {
 }
 
 /** Kompakte Text-Zusammenfassung aller Daten für den Coach (ohne Rohdaten). */
-export function coachContext(model, journal = {}, i = model.days.length - 1, profile = {}, training = '', { nowMin = null } = {}) {
+export function coachContext(model, journal = {}, i = model.days.length - 1, profile = {}, training = '', { nowMin = null, split = null } = {}) {
   const S = model.settings;
   const d = model.days[i];
   const lines = [];
@@ -2733,6 +2775,17 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
     L('Recovery: noch keine Schlafdaten für heute.');
   }
   L(`Strain bisher ${fmtN(d.strain, 1)} von 21${d.acts.length ? `; Aktivitäten (Sportart laut Garmin): ${d.acts.map((a) => `${Sp.sportLine(a)}, ${a.start} ${Math.round(a.dur / 60)} Min. Ø${a.avgHr || '–'} bpm (Strain ${fmtN(a.strain, 1)})`).join('; ')}` : ''}.`);
+  // Rückblick der Einheiten von heute und gestern (Vergleich, Rekorde, Effizienz, Nacht danach)
+  const recaps = [];
+  for (let k = Math.max(0, i - 1); k <= i; k++)
+    for (const a of model.days[k].acts || []) {
+      try {
+        recaps.push(Sp.recapText(Sp.workoutRecap(model, a, { split })));
+      } catch {
+        // ohne Rückblick dieser Einheit – der übrige Kontext bleibt
+      }
+    }
+  if (recaps.some(Boolean)) L(`Einheiten im Vergleich (von Puls berechnet): ${recaps.filter(Boolean).slice(-3).join(' | ')}`);
   if (!training) {
     const coach = buildCoach(model, i);
     if (coach.plan) L(`App-Empfehlung Training: ${coach.plan} ${coach.remaining?.text || ''}`);

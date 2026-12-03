@@ -904,16 +904,97 @@ export function hrCurve(series, zones, colors, { acts = [] } = {}) {
     <g class="tipcur" visibility="hidden"><line x1="0" x2="0" y1="${top - 4}" y2="${bottom}" stroke="var(--text)" stroke-opacity=".5" stroke-width="1"/><circle r="3.5" cx="0" cy="0" fill="var(--text)" stroke="var(--card)" stroke-width="1.5"/></g></svg><div class="tip" hidden></div></div>`;
 }
 
+/**
+ * Pulskurve einer Einheit in Zonenfarben (aus den 10-Min.-Werten des Tages): Zonen als zarte Bänder mit Grenze rechts,
+ * Beginn und Ende als gestrichelte Linien mit Uhrzeit. curve: { from, to, pts: [[Minute, bpm]] } (engine.actCurve).
+ * Antippen oder (nach kurzem Halten) Ziehen zeigt Uhrzeit, Puls und Zone (wie hrCurve).
+ */
+export function actHrCurve(curve, zones, colors, { label = '' } = {}) {
+  const height = 150;
+  const top = 8;
+  const bottom = height - 18;
+  const { from, to } = curve;
+  const pts = (curve.pts || []).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+  if (pts.length < 2) return '';
+  const m0 = Math.min(from, pts[0][0]);
+  const m1 = Math.max(to, pts[pts.length - 1][0]);
+  const vals = pts.map((p) => p[1]);
+  const lo = Math.min(...vals) - 6;
+  const hi = Math.max(...vals, zones[0].lo) + 8;
+  const x = (m) => 6 + ((m - m0) / (m1 - m0 || 1)) * (W - 12);
+  const y = (v) => bottom - ((Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo)) * (bottom - top);
+  const color = (v) => {
+    const z = zoneOfHr(v, zones);
+    return z >= 0 ? colors[z] : 'var(--muted)';
+  };
+  // Zonen als Bänder (nur der sichtbare Teil), Grenzen rechts beschriftet – zu nahe Beschriftungen fallen weg
+  const bands = zones
+    .map((z, k) => {
+      const y0 = y(Math.min(hi, z.hi));
+      const y1 = y(Math.max(lo, z.lo));
+      return z.hi <= lo || z.lo >= hi || y1 - y0 < 1 ? '' : `<rect x="0" y="${f1(y0)}" width="${W}" height="${f1(y1 - y0)}" fill="${colors[k]}" fill-opacity=".07"/>`;
+    })
+    .join('');
+  // Beschriftung über der Linie, ganz oben darunter (sonst ragt sie bei großer Achsenschrift aus dem Bild)
+  let lastY = Infinity;
+  let zoneLabels = '';
+  const zoneLines = zones
+    .filter((z) => z.lo > lo && z.lo < hi)
+    .map((z) => {
+      const yy = y(z.lo);
+      const ly = yy - 17 < 0 ? yy + 13 : yy - 3;
+      // über der Kurve, mit Rand in Kartenfarbe – bleibt lesbar, wenn die Kurve durchläuft
+      if (lastY - ly >= 14) {
+        zoneLabels += `<text x="${W - 2}" y="${f1(ly)}" class="axis gv" text-anchor="end" stroke="var(--halo, var(--card))" stroke-width="3" stroke-linejoin="round" paint-order="stroke">Z${z.zone} ${z.lo}</text>`;
+        lastY = ly;
+      }
+      return `<line x1="0" x2="${W}" y1="${f1(yy)}" y2="${f1(yy)}" stroke="var(--grid)" stroke-opacity=".7"/>`;
+    })
+    .join('');
+  // Abschnitte gleicher Farbe als eine Linie, darauf die Messpunkte
+  const runs = [];
+  let cur = null;
+  for (let k = 1; k < pts.length; k++) {
+    const [a0, v0] = pts[k - 1];
+    const [a1, v1] = pts[k];
+    if (a1 - a0 > 30) {
+      cur = null;
+      continue;
+    }
+    const c = color(Math.max(v0, v1));
+    if (!cur || cur.c !== c) {
+      cur = { c, pts: [[a0, v0]] };
+      runs.push(cur);
+    }
+    cur.pts.push([a1, v1]);
+  }
+  const segs = runs.map((r) => `<polyline points="${r.pts.map(([m, v]) => `${f1(x(m))},${f1(y(v))}`).join(' ')}" fill="none" stroke="${r.c}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"${r.c === 'var(--muted)' ? ' stroke-opacity=".55"' : ''}/>`).join('');
+  const dots = pts.map(([m, v]) => `<circle cx="${f1(x(m))}" cy="${f1(y(v))}" r="3" fill="${color(v)}" stroke="var(--card)" stroke-width="1.2"/>`).join('');
+  // Beginn und Ende der Einheit
+  const clock = (m) => clockOf(Math.round(m)); // erst runden: 17:59,6 → 18:00, nicht 17:00
+  const mark = (m, anchor) => `<line x1="${f1(x(m))}" x2="${f1(x(m))}" y1="${top}" y2="${bottom}" stroke="var(--strain)" stroke-opacity=".6" stroke-dasharray="3 3"/><text x="${f1(anchor === 'end' ? Math.min(W, x(m) + 2) : Math.max(0, x(m) - 2))}" y="${height - 4}" class="axis" text-anchor="${anchor}">${clock(m)}</text>`;
+  const ticks = niceTicks(lo, hi).filter((v) => zones.every((z) => z.lo <= lo || z.lo >= hi || Math.abs(y(v) - y(z.lo)) > 12));
+  const grid = ticks.length ? gridLines(ticks, y, 'bpm') : { lines: '', labels: '' };
+  const every = Math.max(1, Math.ceil(pts.length / 300));
+  const tipPts = pts.filter((_, k) => k % every === 0 || k === pts.length - 1).map(([m, v]) => `${f1(x(m))}:${f1(y(v))}:${Math.round(m)}:${Math.round(v)}:${zoneOfHr(v, zones) + 1}`).join('|');
+  const tipActs = [{ f: Math.round(from), t: Math.round(to), l: String(label || '') }];
+  return `<div class="tipwrap"><svg class="chart hrc axc" viewBox="0 0 ${W} ${height}" role="img" aria-label="Puls während der Einheit" data-tip="hr" data-pts="${tipPts}" data-acts="${esc(JSON.stringify(tipActs))}">${bands}${grid.lines}${zoneLines}${mark(from, 'start')}${mark(to, 'end')}${segs}${dots}${zoneLabels}${grid.labels}
+    <g class="tipcur" visibility="hidden"><line x1="0" x2="0" y1="${top}" y2="${bottom}" stroke="var(--text)" stroke-opacity=".5" stroke-width="1"/><circle r="3.5" cx="0" cy="0" fill="var(--text)" stroke="var(--card)" stroke-width="1.5"/></g></svg><div class="tip" hidden></div></div>`;
+}
+
 // ------------------------------------------------------------------ Tooltip: antippen oder halten und ziehen
 
 const TIP_HOLD = 220; // so lange halten, bis Ziehen den Tooltip bewegt (vorher bleibt es ein Wischen)
 const TIP_MOVE = 8; // mehr Bewegung vor dem Halten = Wischen/Scrollen, kein Tooltip
-const tip = { el: null, timer: 0, start: null, scrub: false, until: 0, wired: false, cache: new WeakMap() };
+const tip = { el: null, timer: 0, start: null, scrub: false, until: 0, roots: new WeakSet(), cache: new WeakMap() };
 
 /** Läuft gerade (oder eben noch) ein Ziehen im Diagramm? Dann kein Tag-Wechsel per Wischen. */
 export const tipBusy = () => tip.scrub || Date.now() < tip.until;
 
-const clockOf = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.round(m) % 60).padStart(2, '0')}`;
+const clockOf = (min) => {
+  const m = ((Math.round(min) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+};
 
 function tipData(svg) {
   let d = tip.cache.get(svg);
@@ -982,8 +1063,8 @@ function hideTips(except = null) {
  * den Cursor (und die Seite scrollt nicht) – schnelles Wischen bleibt Tag-Wechsel bzw. Scrollen.
  */
 export function wireTips(root) {
-  if (tip.wired || !root?.addEventListener) return;
-  tip.wired = true;
+  if (!root?.addEventListener || tip.roots.has(root)) return; // je Container einmal (Seite und Blatt)
+  tip.roots.add(root);
   const svgOf = (e) => e.target?.closest?.('.tipwrap svg[data-tip]');
   root.addEventListener('pointerdown', (e) => {
     const svg = svgOf(e);

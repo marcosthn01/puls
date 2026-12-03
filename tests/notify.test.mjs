@@ -956,3 +956,31 @@ test('Push-Bettzeit = App-Bettzeit, auch mit gelerntem Bedarf (Alkohol, krank) u
   assert.equal(w.needMin, plan.need.total);
   assert.equal(E.bedtimeStatus(w.bp, after).key, 'now');
 });
+
+// --- P18: Abendbericht mit einem Satz zum Einheit-Rückblick ---
+
+test('P18: Abendbericht nennt den wichtigsten Rückblick-Satz (Rekord vor Jubiläum, Effizienz, Strain)', async () => {
+  const Sp = await import('../app/sport.js');
+  const T = await import('../app/training.js');
+  const data = { ...structuredClone(store), settings: {} };
+  const last = Object.keys(data.days).sort().at(-1);
+  // längste Fahrt bisher (3 Std.) am letzten Tag
+  data.days[last].acts = [{ id: 'p18', type: 'cycling', name: 'Lange Runde', start: '06:30', dur: 3 * 3600, avgHr: 128, maxHr: 150 }];
+  const server = modelFrom(data, settingsFor(data, {}));
+  const i = server.days.length - 1;
+  const body = eveningReport(server, i, { ...at(20), date: server.days[i].date }).body.split('\n');
+  assert.match(body[0], /^Training: Radfahren 180 Min\./);
+  assert.match(body[1], /^Neuer Rekord: längste Fahrt \(3:00 Std\.\)/);
+  // Satz = derselbe wie in der App (Split-Namen aus training.js)
+  const split = T.splitNamer(server, server.labels || {});
+  assert.equal(body[1], Sp.bestRecapLine(server.days[i].acts.map((a) => Sp.workoutRecap(server, a, { split }))));
+  // ein Tag ohne Besonderes: keine leere Zeile, Bericht bleibt wie vorher
+  for (let k = i - 20; k < i; k++) {
+    const lines = eveningReport(server, k).body.split('\n');
+    assert.ok(lines.every(Boolean));
+    const acts = server.days[k].acts.filter((a) => a.dur >= 600);
+    const recap = Sp.bestRecapLine(acts.map((a) => Sp.workoutRecap(server, a, { split })));
+    if (acts.length) assert.equal(lines.includes(recap), !!recap);
+    else assert.ok(!lines.some((l) => /Rekord|Jubiläum|bei gleicher Leistung/i.test(l)));
+  }
+});

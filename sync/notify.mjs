@@ -6,7 +6,8 @@
 // Nachrichten (je höchstens einmal am Tag, nur wenn es etwas zu sagen gibt):
 //   morning   – Morgenbericht, sobald die neue Nacht da ist (ab 04:00): Recovery, Schlaf, HRV, Training,
 //               Schlafenszeit; ab 11 Uhr nur noch als Kurzfassung (meist in der Mittags-Nachricht)
-//   evening   – Abendbericht (20–22:30 Uhr): Training mit Sportart, Strain gegenüber Ziel, Schritte, Schlafenszeit
+//   evening   – Abendbericht (20–22:30 Uhr): Training mit Sportart und einem Satz zum Rückblick (Rekord, Vergleich),
+//               Strain gegenüber Ziel, Schritte, Schlafenszeit
 //   midday    – Stress deutlich über deiner Basis, sonst: deutlich weniger Schritte als sonst um diese
 //               Zeit (höchstens 3-mal in 7 Tagen)
 //   afternoon – Trainingsziel (14–18:30 Uhr): wie viel noch fehlt oder „erreicht“
@@ -358,7 +359,7 @@ export function morningShort(model, i = model.days.length - 1) {
   return { title, body: parts.join(' · ') };
 }
 
-/** Abendbericht als Push: Training mit Sportart laut Garmin, Strain gegenüber Ziel, Schritte, Schlafenszeit (wie in der App). */
+/** Abendbericht als Push: Training mit Sportart laut Garmin und Rückblick-Satz, Strain gegenüber Ziel, Schritte, Schlafenszeit (wie in der App). */
 export function eveningReport(model, i = model.days.length - 1, now = null) {
   const d = model.days[i];
   const st = d.stats || {};
@@ -377,6 +378,16 @@ export function eveningReport(model, i = model.days.length - 1, now = null) {
         })
         .join('; ')}`,
     );
+    // Ein Satz zum Rückblick: Rekord, Jubiläum, Effizienz, Gym-Fortschritt oder Strain gegen den Schnitt
+    // (ein Fehler im Rückblick darf den Bericht nicht kosten – dann eben ohne den Satz)
+    let recap = '';
+    try {
+      const split = T.splitNamer(model, model.labels || {});
+      recap = Sp.bestRecapLine(acts.map((a) => Sp.workoutRecap(model, a, { split })));
+    } catch {
+      recap = '';
+    }
+    if (recap) lines.push(recap);
   } else {
     const plan = T.trainingPlan(model, i, { labels: model.labels || {} });
     lines.push(plan.kind === 'rest' ? 'Ruhetag wie geplant – gut für die Erholung.' : 'Heute kein Training – morgen ist es wieder fällig.');

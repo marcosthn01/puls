@@ -1,7 +1,7 @@
 // Puls – Oberfläche. Lädt data.enc.json, entschlüsselt sie auf dem Gerät und zeigt die Auswertung.
 
 import * as E from './engine.js';
-import { arcGauge, armTips, bars, dotStrip, esc, hrCurve, hypnogram, innerOrb, lines, ring, sleepWindows, strainGauge, orb, startOrbs, tipBusy, wakeMotion, wireTips, zonesIn, holdMotion, MOTION_MS } from './charts.js';
+import { actHrCurve, arcGauge, armTips, bars, dotStrip, esc, hrCurve, hypnogram, innerOrb, lines, ring, sleepWindows, strainGauge, orb, startOrbs, tipBusy, wakeMotion, wireTips, zonesIn, holdMotion, MOTION_MS } from './charts.js';
 import { isBox, newKey, openBox, sealBox } from './crypto.js';
 import * as Backup from './backup.js';
 import * as Inf from './infekt.js';
@@ -166,6 +166,7 @@ const I = {
   calendar: svg('<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01"/>'),
   star: svg('<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>'),
   lungs: svg('<path d="M12 4v8"/><path d="M12 12c-1.5-1-3-1-3 1v5c0 1.7-1.6 2.5-3 1.8C4.7 19.2 4 17.8 4 16v-3.5C4 9 6 7 8 7c1.6 0 2.5 1.6 2.5 3"/><path d="M12 12c1.5-1 3-1 3 1v5c0 1.7 1.6 2.5 3 1.8 1.3-.6 2-2 2-3.8v-3.5C20 9 18 7 16 7c-1.6 0-2.5 1.6-2.5 3"/>'),
+  trophy: svg('<path d="M8 21h8M12 16v5"/><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3"/>'),
 };
 const actIcon = (a = {}) => {
   const type = String(a.type || '');
@@ -3506,14 +3507,128 @@ function padRow(p) {
     <div class="st">${int(p.total)}<small>Schritte</small></div></div>`;
 }
 
-function actRow(a) {
+function actRow(a, idx) {
   const title = Sp.activityTitle(a);
   const label = Sp.sportLabel(a);
   const meta = [title !== label ? label : '', a.start, E.fmtDurLong(a.dur / 60), ...Sp.sportMeta(a), a.avgHr ? `Ø ${a.avgHr} bpm` : ''].filter(Boolean).join(' · ');
-  return `<div class="act"><div class="ic" style="color:var(--strain)">${actIcon(a)}</div>
+  return `<div class="act tap" role="button" data-act="act" data-idx="${idx}"><div class="ic" style="color:var(--strain)">${actIcon(a)}</div>
     <div class="body"><div class="name">${esc(title)}</div><div class="meta">${esc(meta)}</div></div>
     <div class="st">${de1(a.strain)}<small>Strain</small></div></div>`;
 }
+
+// ------------------------------------------------------------------ Einheit: Rückblick wie bei WHOOP
+
+const ZONE_COLORS = ['var(--z1)', 'var(--z2)', 'var(--z3)', 'var(--z4)', 'var(--z5)'];
+const n2 = (v) => (v == null ? '–' : (Math.round(v * 100) / 100).toFixed(2).replace('.', ','));
+const ZONE_SRC = {
+  curve: 'aus deiner Pulskurve · Zonen nach deinem Ruhe- und Maximalpuls',
+  zones: 'aus Garmins Zonenzeiten, auf deine Puls-Zonen umgerechnet',
+  avg: 'grob geschätzt aus dem Ø-Puls',
+};
+
+/** Blatt einer Einheit: Strain-Ring, Pulskurve, Zonen mit bpm, Vergleich mit früheren Einheiten, Rekorde, Effizienz, Nacht danach. */
+function actSheet(d, a, idx) {
+  const m = state.model;
+  const S = m.settings;
+  const title = Sp.activityTitle(a);
+  const label = Sp.sportLabel(a);
+  const from = E.parseClock(a.start);
+  const time = from != null ? `${clockDE(from)}${a.dur ? `–${clockDE(from + a.dur / 60)}` : ''}` : '';
+  const rec = safe(() => Sp.workoutRecap(m, a, { split: T.splitNamer(m, splitLabels()), date: d.date }), null);
+  const parts = [];
+
+  // Kopf: Strain-Ring, Sportart, Uhrzeit von–bis
+  const meta = [a.dur ? E.fmtDurLong(a.dur / 60) : '', a.avgHr ? `Ø ${a.avgHr} bpm` : ''].filter(Boolean).join(' · ');
+  parts.push(`<div class="ax-hero">${ring({ value: a.strain, max: 21, color: 'var(--strain)', size: 104, stroke: 9, label: de1(a.strain), sub: 'Strain', labelSize: 30 })}
+    <div class="ax-head"><span class="ax-sport">${actIcon(a)}${esc(label)}</span><h3>${esc(title)}</h3>
+    <p class="muted small">${esc(longDate(d.date))}${time ? ` · ${time}` : ''}</p>${meta ? `<p class="ax-meta">${meta}</p>` : ''}</div></div>`);
+  const odd = sportAsked().includes(String(a.id)) ? null : Sp.suspicious(a);
+  if (a.typeGarmin) parts.push(`<p class="small sp-note">Von dir korrigiert – Garmin hatte „${esc(Sp.sportLabel({ type: a.typeGarmin }))}“ gespeichert.</p>`);
+  else if (odd) parts.push(`<p class="small sp-note warn">${esc(odd)}</p>`);
+  parts.push(`<button class="linkbtn" data-act="sport-pick" data-id="${esc(String(a.id ?? ''))}" data-date="${esc(d.date)}" data-idx="${idx}">Falsche Sportart? Ändern</button>`);
+
+  // Rekorde und Jubiläen
+  const chips = rec ? [...rec.records.map((r) => `<span class="ax-chip rec">${I.trophy}<span>${esc(r.label)} · <b>${esc(r.text)}</b></span></span>`), rec.milestone ? `<span class="ax-chip ms">${I.star}<span>${esc(rec.milestone.text)}</span></span>` : ''].filter(Boolean) : [];
+  if (chips.length) parts.push(`<div class="ax-chips">${chips.join('')}</div>`);
+
+  // Pulskurve (nur an Detail-Tagen) und Zeit in deinen Puls-Zonen
+  const zones = E.hrZones(d.rhrRef, S.maxHr);
+  const curve = safe(() => E.actCurve(d, a), null);
+  const chart = curve ? safe(() => actHrCurve(curve, zones, ZONE_COLORS, { label: title })) : '';
+  if (chart) {
+    const seen = zonesIn(curve.pts, zones);
+    const below = curve.pts.some(([, v]) => v < zones[0].lo);
+    const legend = `${below ? '<span><i style="background:var(--muted);opacity:.5"></i>unter Z1</span>' : ''}${seen.map((k) => `<span><i style="background:${ZONE_COLORS[k]}"></i>Z${zones[k].zone}</span>`).join('')}`;
+    parts.push(`<h3 class="subhead">Puls</h3>${chart}${legend ? `<div class="legend">${legend}</div>` : ''}`);
+  }
+  const az = safe(() => E.actZones(a, d, S), null);
+  if (az) {
+    const row = (name, span, color, z) => `<div class="zonebar ax-z"><span>${name}${span ? `<small>${span}</small>` : ''}</span><div class="bar"><i style="width:${z.pct}%;background:${color}"></i></div><span class="m">${z.min} Min.<small>${z.pct} %</small></span></div>`;
+    const rows = [az.below.min > 0 ? row('unter Z1', '', 'var(--muted)', az.below) : '', ...az.zones.map((z, k) => row(`Z${z.zone}`, `${z.lo}–${z.hi}`, ZONE_COLORS[k], z))].join('');
+    parts.push(`<h3 class="subhead">Zeit in Pulszonen</h3><p class="cardsub">${ZONE_SRC[az.src] || ''}</p><div class="ax-zones">${rows}</div>${chart ? '' : '<p class="muted small" style="margin-top:6px">Die Pulskurve gibt es für die letzten 14 Tage.</p>'}`);
+  }
+
+  // Vergleich mit den letzten 5 gleichen Einheiten
+  const c = rec?.compare;
+  if (c) {
+    const fmt = (v, r) => (r.digits ? de1(v) : int(v));
+    const was = c.n === 1 ? 'vorher' : 'Ø';
+    const rows = c.rows.map((r) => `<div class="ax-row"><span>${esc(r.label)}</span><b>${fmt(r.cur, r)}${r.unit ? `<small> ${r.unit}</small>` : ''}</b><span class="muted">${was} ${fmt(r.avg, r)}</span><em>${sign(r.delta, r.digits)}</em></div>`).join('');
+    parts.push(`<h3 class="subhead">Im Vergleich</h3><p class="cardsub">${c.n === 1 ? `mit deiner letzten Einheit (${esc(c.one || c.label)})` : `mit dem Schnitt der letzten ${c.n} ${esc(c.label)}`}</p><div class="ax-cmp">${rows}</div>`);
+  }
+
+  // Rad: Leistung je Puls und „Watt bei Puls X“ (Regression über 8 Wochen)
+  const e = rec?.eff;
+  if (e) {
+    const cells = [
+      `<div class="mcell"><span>Leistung je Puls</span><b>${n2(e.ef)}<small> W/bpm</small></b><em class="muted">${e.efAvg != null ? `Ø ${n2(e.efAvg)}` : 'noch kein Vergleich'}</em></div>`,
+      e.wRef != null ? `<div class="mcell"><span>Watt bei Puls ${e.ref}</span><b>${e.wRef}<small> W</small></b><em class="muted">${e.then ? `vor ${e.then.weeks} Wo. ${e.then.wRef} W` : `${e.n} Fahrten, 8 Wochen`}</em></div>` : '',
+    ].filter(Boolean);
+    const t = e.then;
+    const verdict = !t
+      ? ''
+      : Math.abs(t.dHr) < 2
+        ? `<span class="dchip">Bei gleicher Leistung etwa gleicher Puls wie vor ${t.weeks} Wochen</span>`
+        : `<span class="dchip ${t.dHr < 0 ? 'good' : 'bad'}"><i>${t.dHr < 0 ? '▼' : '▲'}</i>Bei gleicher Leistung ${Math.abs(t.dHr)} bpm ${t.dHr < 0 ? 'weniger' : 'mehr'} Puls als vor ${t.weeks} Wochen</span>`;
+    parts.push(`<h3 class="subhead">Effizienz</h3><p class="cardsub">Leistung je Herzschlag – steigt sie, bist du fitter</p><div class="mgrid ${cells.length > 1 ? 'two' : 'one'}">${cells.join('')}</div>${verdict ? `<div class="drivers ax-verdict">${verdict}</div>` : ''}`);
+  }
+
+  // Gym: Sätze und Wiederholungen je Übung gegenüber der letzten gleichen Einheit
+  const g = rec?.gym;
+  const ex = g ? g.rows : Sp.exercises(a);
+  if (ex.length || (g?.prev && g.reps)) {
+    const delta = (cur, old, unit) => (cur != null && old != null && cur !== old ? ` <em class="ax-d ${cur > old ? 'up' : 'down'}">${cur > old ? '+' : '−'}${Math.abs(cur - old)}${unit}</em>` : '');
+    const vol = (sets, reps) => `${sets ? `${sets} Sätze` : ''}${sets && reps ? ' · ' : ''}${reps ? `${reps} Wdh.` : ''}`;
+    const items = ex
+      .map((x) => {
+        if (x.gone) return `<li class="gone"><span>${esc(x.name)}<small>diesmal nicht erkannt · zuletzt ${vol(x.prevSets, x.prevReps) || '–'}</small></span><b>–</b></li>`;
+        const was = g?.prev ? (x.fresh ? 'neu' : x.prevSets != null || x.prevReps != null ? `zuletzt ${vol(x.prevSets, x.prevReps)}` : '') : '';
+        return `<li><span>${esc(x.name)}${was ? `<small>${was}</small>` : ''}</span><b>${vol(x.sets, x.reps)}${delta(x.reps, x.prevReps, '')}</b></li>`;
+      })
+      .join('');
+    const sub = g?.prev ? `gegenüber ${g.split ? `deinem letzten ${esc(g.split)}` : 'deiner letzten Einheit'} am ${shortDate(g.prev.date)}` : 'von der Uhr erkannt';
+    const total = g?.prev && (g.reps || g.sets) ? `<p class="small ax-total">Insgesamt <b>${vol(g.sets, g.reps)}</b>${delta(g.reps, g.prevReps, '')}<span class="muted"> · zuletzt ${vol(g.prevSets, g.prevReps) || '–'}</span></p>` : '';
+    parts.push(`<h3 class="subhead">Übungen</h3><p class="cardsub">${sub}</p>${items ? `<ul class="exlist ax-ex">${items}</ul>` : ''}${total}`);
+  }
+
+  // Nacht danach: HRV gegenüber deinem Normal (sonst nach gleichen Einheiten)
+  const nt = rec?.night;
+  if (nt?.pending) parts.push(`<div class="ax-night">${I.sleep}<span>Wie deine Nacht darauf reagiert, siehst du morgen früh hier.</span></div>`);
+  else if (nt) parts.push(`<div class="ax-night">${I.sleep}<span><b>Nacht danach:</b> HRV ${sign(nt.hrv)} ms zu deinem Normal${nt.usual != null ? ` (sonst ${sign(nt.usual)})` : ''}</span></div>`);
+
+  // Alle übrigen Messwerte als kompakte Liste
+  const ml = E.muscleLoad(a);
+  const facts = [
+    ['Max. Puls', a.maxHr ? `${a.maxHr} bpm` : null],
+    ...Sp.sportFacts(a).map((f) => [f.k, `${f.v}${f.u ? ` ${f.u}` : ''}`]),
+    ['Kalorien', a.kcal != null ? `${int(a.kcal)} kcal` : null],
+    ['Muskeln', ml ? `${de1(ml.score)} ${ml.level}` : null],
+  ].filter(([, v]) => v);
+  if (facts.length) parts.push(`<h3 class="subhead">Werte</h3><dl class="ax-list">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`);
+  parts.push('<button class="btn ghost" data-act="sheet-close" style="margin-top:16px">Schließen</button>');
+  return parts.join('');
+}
+
 
 // ------------------------------------------------------------------ Recovery
 
@@ -4089,6 +4204,33 @@ function formCard(m, i) {
     ${note(`${text} Fitness ist dein Trainings-Schnitt der letzten 6 Wochen, Ermüdung der letzten 7 Tage (TRIMP am Tag). Form = Fitness − Ermüdung.`)}`, '', 'form');
 }
 
+/** Persönliche Rekorde über alle Einheiten – Antippen öffnet die Einheit. */
+function recordsCard(m) {
+  const prs = Sp.personalRecords(m);
+  if (!prs.length) return '';
+  const year = todayIso().slice(0, 4);
+  const when = (iso) => `${shortDate(iso)}${iso.slice(0, 4) !== year ? iso.slice(0, 4) : ''}`;
+  const rows = prs
+    .map((r) => `<button class="pr-row" data-act="act" data-idx="${r.idx}" data-date="${esc(r.date)}"><span class="pr-ic">${I.trophy}</span><span class="pr-main"><b>${esc(r.label)}</b><span>${esc(r.title)} · ${esc(when(r.date))}</span></span><span class="pr-val">${esc(r.text)}</span></button>`)
+    .join('');
+  const since = asDate(m.days[0].date).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' });
+  return card('Persönliche Rekorde', `${rows}${note(`Deine Bestwerte seit ${since}. Unplausible Messungen (z. B. GPS-Sprünge) zählen nicht. Antippen öffnet die Einheit.`)}`);
+}
+
+/** Rad-Effizienz: „Watt bei Puls X“ aus je 8 Wochen Fahrten mit Leistungsmesser – Veränderung über 3, 6 und 12 Monate. */
+function effCard(m, i) {
+  const t = Sp.efficiencyTrend(m, i);
+  if (!t) return '';
+  const cell = (c) =>
+    `<div class="mcell"><span>${c.months} Monate</span><b class="${c.delta > 0 ? 'up' : c.delta < 0 ? 'down' : ''}">${c.delta == null ? '–' : `${sign(c.delta)}<small> W</small>`}</b><em class="muted">${c.delta == null ? 'zu wenig Daten' : `${sign(c.pct)} %`}</em></div>`;
+  // Wochenraster: Wochen ohne genug Fahrten bleiben Lücken in der Linie (statt die Zeitachse zu stauchen)
+  const pts = [];
+  for (let e = t.points[0]?.i ?? i; e <= i; e += 7) pts.push(t.points.find((p) => p.i === e) || { i: e, date: m.days[e].date, w: null });
+  const chart = t.points.length >= 2 ? lazyChart(() => lines({ series: [{ values: pts.map((p) => p.w), color: 'var(--c-strain)', width: 2.2, dots: pts.length <= 16 }], labels: pts.map((p) => shortDate(p.date)), every: Math.max(1, Math.ceil(pts.length / 5)), unit: 'W' }), 140) : '';
+  return card('Rad-Effizienz', `<p class="cardsub">Watt bei Puls ${t.ref}: jetzt <b>${t.now} W</b></p><div class="mgrid">${t.changes.map(cell).join('')}</div>${chart}
+    ${note(`So viel Leistung trittst du bei Puls ${t.ref} – aus deinen Fahrten mit Leistungsmesser, je 8 Wochen zusammen gerechnet (zuletzt ${t.n} Fahrten). Mehr Watt bei gleichem Puls heißt: Du bist fitter.`)}`);
+}
+
 function viewStrain(anim) {
   const m = state.model;
   const i = state.sel;
@@ -4127,7 +4269,7 @@ function viewStrain(anim) {
     )),
   );
 
-  if (d.acts.length) parts.push(safe(() => card('Aktivitäten', d.acts.map(actRow).join(''))));
+  if (d.acts.length) parts.push(safe(() => card('Aktivitäten', d.acts.map((a, k) => actRow(a, k)).join(''))));
   const series = d.raw.hr?.series;
   if (series?.length > 5) {
     const top = series.reduce((a, b) => (b[1] > a[1] ? b : a));
@@ -4151,6 +4293,8 @@ function viewStrain(anim) {
   }
   parts.push(safe(() => loadCard(m, i, isToday)));
   parts.push(safe(() => formCard(m, i)));
+  parts.push(safe(() => effCard(m, i)));
+  parts.push(safe(() => recordsCard(m)));
   const { span, labels, every } = trendSpan();
   const avg7 = span.map((x) => {
     const w = m.days.slice(Math.max(0, x.i - 6), x.i + 1).map((y) => y.strain).filter(isNum);
@@ -4573,31 +4717,8 @@ function renderSheet(force = false) {
       <button class="btn" data-act="goals-save">Speichern</button>`;
   } else if (sh.type === 'act') {
     const d = (sh.date && state.model.days[state.model.index[sh.date]]) || state.model.days[state.sel];
-    const a = d.acts[sh.idx];
-    if (a) {
-      const t = (k, v, u = '') => (v == null || v === '' ? '' : tile(k, v, u));
-      const ml = E.muscleLoad(a);
-      const zt = Array.isArray(a.zones) ? a.zones.reduce((x, y) => x + (y || 0), 0) : 0;
-      const zc = ['var(--z1)', 'var(--z2)', 'var(--z3)', 'var(--z4)', 'var(--z5)'];
-      const zones = zt ? `<h3 class="subhead">Zeit in Pulszonen</h3>${a.zones.map((z, k) => `<div class="zonebar"><span>Z${k + 1}</span><div class="bar"><i style="width:${(100 * (z || 0)) / zt}%;background:${zc[k]}"></i></div><span class="m">${Math.round((z || 0) / 60)} Min.</span></div>`).join('')}` : '';
-      const title = Sp.activityTitle(a);
-      const label = Sp.sportLabel(a);
-      const facts = Sp.sportFacts(a);
-      const ex = Sp.exercises(a);
-      const exList = ex.length
-        ? `<h3 class="subhead">Übungen</h3><p class="cardsub">von der Uhr erkannt</p><ul class="exlist">${ex.map((x) => `<li><span>${esc(x.name)}</span><b>${x.sets ? `${x.sets} Sätze` : ''}${x.sets && x.reps ? ' · ' : ''}${x.reps ? `${x.reps} Wdh.` : ''}</b></li>`).join('')}</ul>`
-        : '';
-      const odd = sportAsked().includes(String(a.id)) ? null : Sp.suspicious(a);
-      const fixNote = a.typeGarmin
-        ? `<p class="small sp-note">Von dir korrigiert – Garmin hatte „${esc(Sp.sportLabel({ type: a.typeGarmin }))}“ gespeichert.</p>`
-        : odd
-          ? `<p class="small sp-note warn">${esc(odd)}</p>`
-          : '';
-      body = `<h3>${esc(title)}</h3><p class="muted small">${esc(label)} · ${esc(longDate(d.date))} · ${esc(a.start || '')}</p>${fixNote}
-        <button class="linkbtn" data-act="sport-pick" data-id="${esc(String(a.id ?? ''))}" data-date="${esc(d.date)}" data-idx="${sh.idx}" style="margin-top:6px">Falsche Sportart? Ändern</button>
-        <div class="grid" style="margin-top:12px">${t('Strain', de1(a.strain))}${t('Dauer', E.fmtDur(a.dur / 60), 'Std.')}${t('Ø Puls', a.avgHr, 'bpm')}${t('Max. Puls', a.maxHr, 'bpm')}${facts.map((f) => t(f.k, f.v, f.u)).join('')}${t('Kalorien', a.kcal != null ? int(a.kcal) : null, 'kcal')}${ml ? t('Muskeln', `${de1(ml.score)}`, ml.level) : ''}</div>
-        ${exList}${zones}<button class="btn ghost" data-act="sheet-close" style="margin-top:14px">Schließen</button>`;
-    }
+    const a = d?.acts[sh.idx];
+    if (a) body = actSheet(d, a, sh.idx);
   } else if (['food-wait', 'food-text', 'meal', 'recipe-ask', 'recipes'].includes(sh.type)) {
     body = foodSheet(sh);
   } else if (sh.type === 'sport-pick') {
@@ -4771,6 +4892,7 @@ function renderSheet(force = false) {
   if (sh.type === 'meal') syncFoodFix(); // Text im Korrektur-Feld blieb erhalten → Knopf wieder zeigen
   if (sh.type === 'age') startOrbs(sheetEl);
   fitAxes(sheetEl);
+  armTips(sheetEl); // Pulskurve einer Einheit: Antippen zeigt die Werte
 }
 
 /** „Heute bearbeiten“: Karte ein-/ausblenden, verschieben, Kennzahl wählen, Tageszeit an/aus, zurücksetzen. */
@@ -4853,6 +4975,10 @@ sheetEl.addEventListener('touchstart', (e) => {
 }, { passive: true });
 sheetEl.addEventListener('touchmove', (e) => {
   if (!swipe) return;
+  if (tipBusy() && !swipe.on) {
+    swipe = null; // gerade in der Pulskurve gezogen (Tooltip) – kein Wischen
+    return;
+  }
   const p = e.touches[0];
   const dy = p.clientY - swipe.y0;
   const dx = p.clientX - swipe.x0;
@@ -5934,7 +6060,7 @@ app.addEventListener('click', async (e) => {
       openSheet({ type: t.dataset.act });
       break;
     case 'act':
-      openSheet({ type: 'act', idx: Number(t.dataset.idx), date: state.model.days[state.sel]?.date });
+      openSheet({ type: 'act', idx: Number(t.dataset.idx), date: t.dataset.date || state.model.days[state.sel]?.date });
       break;
     case 'day-prev':
       selectDay(foodTodayExtra() ? state.sel : state.sel - 1);
@@ -6181,6 +6307,7 @@ app.addEventListener(
 
 // Tooltips in Diagrammen (Tagespuls): Tippen zeigt den Wert, Halten und Ziehen fährt die Kurve ab
 wireTips(app);
+wireTips(sheetEl);
 
 // Beim Öffnen und Zurückkehren: Daten nachladen und ggf. frischen Abruf anstoßen
 // ------------------------------------------------------------------ Aufruf aus dem Widget
