@@ -15,7 +15,7 @@ import { widgetScript } from './widget.js';
 import { cachedStorage } from './lscache.js';
 import * as H from './heute.js';
 
-const VERSION = '5.21.0';
+const VERSION = '5.22.0';
 const DATA_URL = 'data.enc.json';
 const WORKFLOW = 'sync.yml';
 const LS = {
