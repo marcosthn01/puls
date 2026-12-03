@@ -119,8 +119,8 @@ export function innerOrb(color, px = 120) {
 export const MOTION_MS = 6000;
 /** Antippen, Scrollen oder Zurückkommen in die App weckt die Bewegung so lange. */
 export const WAKE_MS = 4000;
-const FPS = 15; // höchstens so viele Bilder pro Sekunde
-const EASE_OUT = 2500; // die letzten ms vor dem Standbild wird alles sanft langsamer
+const FPS = 12; // höchstens so viele Bilder pro Sekunde (die Bewegungen sind langsam, mehr sieht man nicht)
+const EASE_OUT = 3000; // die letzten ms vor dem Standbild wird alles sanft langsamer
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const pageVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
@@ -205,7 +205,7 @@ function advance(now) {
 
 /**
  * Ein gemeinsamer Takt für alle bewegten Leinwände (Kugeln, EKG, Hintergrund): alle zeichnen im selben Bild,
- * höchstens 15-mal pro Sekunde, beim Ausklingen seltener. fn(t, dt) liefert true, wenn es etwas zu zeichnen gab.
+ * höchstens 12-mal pro Sekunde, beim Ausklingen seltener. fn(t, dt) liefert true, wenn es etwas zu zeichnen gab.
  */
 export function onTick(fn) {
   mo.ticks.add(fn);
@@ -234,7 +234,7 @@ function tick(now) {
 }
 /** Takt (wieder) starten, z. B. wenn neue Leinwände da sind oder sichtbar werden. */
 export function kickMotion() {
-  if (mo.on && !mo.raf && !mo.wait && mo.ticks.size) mo.raf = requestAnimationFrame(tick);
+  if (mo.on && !mo.raf && !mo.wait && mo.ticks.size && typeof requestAnimationFrame === 'function') mo.raf = requestAnimationFrame(tick);
 }
 function stopTicks() {
   clearTimeout(mo.wait);
@@ -268,6 +268,7 @@ function pruneOrbs() {
     orbs.delete(r);
     orbOf.delete(r.cv);
     orbIO?.unobserve(r.cv);
+    if (r.o.base) r.o.base.width = r.o.base.height = 0; // vorgezeichnete Ebenen gleich freigeben (iOS hält Leinwände lange)
   }
 }
 
@@ -294,7 +295,12 @@ export function startOrbs(root = document) {
     const color = cv.dataset.orb;
     const o = { W2: cv.width, rgb: hexRgb(color), color, soft: cv.dataset.soft === '1', plain: cv.dataset.plain === '1' };
     const nDots = o.plain ? 40 : 90;
-    o.dots = Array.from({ length: nDots }, (_, j) => ({ th: Math.acos(1 - (2 * (j + 0.5)) / nDots), ph: j * 2.39996, s: 0.6 + ((j * 37) % 10) / 10 }));
+    o.dots = Array.from({ length: nDots }, (_, j) => {
+      const th = Math.acos(1 - (2 * (j + 0.5)) / nDots);
+      const ph = j * 2.39996;
+      // Winkel einmal ausrechnen, nicht in jedem Bild
+      return { th, ph, s: 0.6 + ((j * 37) % 10) / 10, st: Math.sin(th), ct: Math.cos(th), sp: Math.sin(ph), cp: Math.cos(ph) };
+    });
     const r = { cv, ctx, o, seen: true };
     drawOrb(r, mo.t); // Standbild sofort (bei „Bewegung reduzieren“ bleibt es dabei)
     if (reducedMotion()) return;
@@ -315,50 +321,79 @@ export function startOrbs(root = document) {
   kickMotion();
 }
 
+/** Außenleuchten und Kugelkörper (ändern sich nie). */
+function softBaseOn(g, o, c, R, k) {
+  const { W2, rgb, plain } = o;
+  const glow = g.createRadialGradient(c, c, R * 0.7, c, c, R * (plain ? 1.05 : 1.25));
+  glow.addColorStop(0, `rgba(${rgb},${0.35 * k})`);
+  glow.addColorStop(1, `rgba(${rgb},0)`);
+  g.fillStyle = glow;
+  g.fillRect(0, 0, W2, W2);
+  g.save();
+  g.beginPath();
+  g.arc(c, c, R, 0, Math.PI * 2);
+  g.clip();
+  const body = g.createRadialGradient(c - R * 0.35, c - R * 0.4, R * 0.1, c, c, R);
+  body.addColorStop(0, `rgba(${rgb},${0.55 * k})`);
+  body.addColorStop(0.55, `rgba(${rgb},${0.18 * k})`);
+  body.addColorStop(1, plain ? `rgba(${rgb},0)` : 'rgba(4,8,8,0.95)');
+  g.fillStyle = body;
+  g.fillRect(c - R, c - R, 2 * R, 2 * R);
+  g.restore();
+}
+/** Die festen Ebenen auf einer eigenen kleinen Leinwand (null, wenn das nicht geht – dann direkt zeichnen). */
+function softBase(o, c, R, k) {
+  try {
+    const b = document.createElement('canvas');
+    b.width = b.height = o.W2;
+    const g = b.getContext('2d');
+    if (!g) return null;
+    softBaseOn(g, o, c, R, k);
+    return b;
+  } catch {
+    return null;
+  }
+}
+
 function drawSoft(ctx, o, t) {
   const { W2, rgb, color, soft, plain } = o;
   const c = W2 / 2;
   const R = W2 * 0.4;
   const k = soft ? 0.5 : 1;
-  // Außenleuchten
-  const glow = ctx.createRadialGradient(c, c, R * 0.7, c, c, R * (plain ? 1.05 : 1.25));
-  glow.addColorStop(0, `rgba(${rgb},${0.35 * k})`);
-  glow.addColorStop(1, `rgba(${rgb},0)`);
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, W2, W2);
-  // Kugel
+  // Außenleuchten und Kugel bewegen sich nicht: einmal vorzeichnen, dann nur noch einsetzen
+  if (o.base === undefined) o.base = softBase(o, c, R, k);
+  if (o.base) ctx.drawImage(o.base, 0, 0);
+  else softBaseOn(ctx, o, c, R, k);
   ctx.save();
   ctx.beginPath();
   ctx.arc(c, c, R, 0, Math.PI * 2);
   ctx.clip();
-  const body = ctx.createRadialGradient(c - R * 0.35, c - R * 0.4, R * 0.1, c, c, R);
-  body.addColorStop(0, `rgba(${rgb},${0.55 * k})`);
-  body.addColorStop(0.55, `rgba(${rgb},${0.18 * k})`);
-  body.addColorStop(1, plain ? `rgba(${rgb},0)` : 'rgba(4,8,8,0.95)');
-  ctx.fillStyle = body;
-  ctx.fillRect(c - R, c - R, 2 * R, 2 * R);
   // wandernde Lichtschleier
   ctx.globalCompositeOperation = 'screen';
   for (let j = 0; j < 3; j++) {
     const a = t * (0.25 + j * 0.11) + j * 2.1;
     const bx = c + Math.cos(a) * R * 0.38;
     const by = c + Math.sin(a * 1.3) * R * 0.32;
-    const g = ctx.createRadialGradient(bx, by, 0, bx, by, R * (0.55 - j * 0.08));
+    const rr = R * (0.55 - j * 0.08);
+    const g = ctx.createRadialGradient(bx, by, 0, bx, by, rr);
     g.addColorStop(0, `rgba(${rgb},${(0.32 - j * 0.07) * (soft ? 0.7 : 1)})`);
     g.addColorStop(1, `rgba(${rgb},0)`);
     ctx.fillStyle = g;
-    ctx.fillRect(c - R, c - R, 2 * R, 2 * R);
+    ctx.fillRect(bx - rr, by - rr, 2 * rr, 2 * rr); // außerhalb des Schleiers ist nichts zu zeichnen (spart Rechenzeit)
   }
   // Lichtpunkte auf einer sich drehenden Kugelschale
   const rot = t * 0.22;
+  const cr = Math.cos(rot);
+  const sr = Math.sin(rot);
+  ctx.fillStyle = '#fff';
   for (const d of o.dots) {
-    const ph = d.ph + rot;
-    const x3 = Math.sin(d.th) * Math.cos(ph);
-    const y3 = Math.cos(d.th);
-    const z3 = Math.sin(d.th) * Math.sin(ph);
+    // Drehung um rot: cos/sin(ph + rot) aus den vorberechneten Werten
+    const x3 = d.st * (d.cp * cr - d.sp * sr);
+    const y3 = d.ct;
+    const z3 = d.st * (d.sp * cr + d.cp * sr);
     const depth = (z3 + 1) / 2;
     const tw = 0.55 + 0.45 * Math.sin(t * 2 * d.s + d.ph);
-    ctx.fillStyle = `rgba(255,255,255,${(0.08 + depth * 0.6) * tw * k})`;
+    ctx.globalAlpha = (0.08 + depth * 0.6) * tw * k;
     ctx.beginPath();
     ctx.arc(c + x3 * R * 0.86, c + y3 * R * 0.86, (0.8 + depth * 1.8) * (W2 / 336) * d.s, 0, Math.PI * 2);
     ctx.fill();
@@ -477,6 +512,31 @@ function drawHolo(ctx, o, t) {
   ctx.restore();
 }
 
+/** Punkte des Drahtgitters auf der Einheitskugel (6 Längen-, 5 Breitenkreise, je 31 Punkte als x,y,z) – einmal berechnet. */
+const WIRE = (() => {
+  const N = 30;
+  const lines = [];
+  for (let m = 0; m < 6; m++) {
+    const ph = (m * Math.PI) / 6;
+    const pts = [];
+    for (let j = 0; j <= N; j++) {
+      const th = (j / N) * Math.PI * 2;
+      pts.push(Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph));
+    }
+    lines.push(pts);
+  }
+  for (const y of [-0.7, -0.38, 0, 0.38, 0.7]) {
+    const rr = Math.sqrt(1 - y * y);
+    const pts = [];
+    for (let j = 0; j <= N; j++) {
+      const a = (j / N) * Math.PI * 2;
+      pts.push(rr * Math.cos(a), y, rr * Math.sin(a));
+    }
+    lines.push(pts);
+  }
+  return lines;
+})();
+
 /** Drahtgitter-Kugel (Längen- und Breitenkreise, vorne hell, hinten schwach), optional Lichtpunkte
  *  und eine Scan-Linie, die langsam auf und ab wandert. */
 function holoWire(ctx, o, t, { c, cy, R, k, lw, front: fa, back: ba, dots, scan }) {
@@ -497,33 +557,15 @@ function holoWire(ctx, o, t, { c, cy, R, k, lw, front: fa, back: ba, dots, scan 
   // Drahtgitter: Längen- und Breitenkreise, vorne/hinten getrennt
   const back = new Path2D();
   const front = new Path2D();
-  const seg = (pts) => {
-    for (let j = 1; j < pts.length; j++) {
-      const a = pts[j - 1];
-      const b = pts[j];
+  for (const line of WIRE) {
+    let a = proj(line[0], line[1], line[2]);
+    for (let j = 3; j < line.length; j += 3) {
+      const b = proj(line[j], line[j + 1], line[j + 2]);
       const p = a[2] + b[2] > 0 ? front : back;
       p.moveTo(a[0], a[1]);
       p.lineTo(b[0], b[1]);
+      a = b;
     }
-  };
-  const N = 30;
-  for (let m = 0; m < 6; m++) {
-    const ph = (m * Math.PI) / 6;
-    const pts = [];
-    for (let j = 0; j <= N; j++) {
-      const th = (j / N) * Math.PI * 2;
-      pts.push(proj(Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)));
-    }
-    seg(pts);
-  }
-  for (const y of [-0.7, -0.38, 0, 0.38, 0.7]) {
-    const rr = Math.sqrt(1 - y * y);
-    const pts = [];
-    for (let j = 0; j <= N; j++) {
-      const a = (j / N) * Math.PI * 2;
-      pts.push(proj(rr * Math.cos(a), y, rr * Math.sin(a)));
-    }
-    seg(pts);
   }
   ctx.lineWidth = lw;
   ctx.strokeStyle = `rgba(${rgb},${ba * k})`;
@@ -533,7 +575,7 @@ function holoWire(ctx, o, t, { c, cy, R, k, lw, front: fa, back: ba, dots, scan 
 
   // Lichtpunkte auf der Oberfläche
   if (dots) for (const d of o.dots) {
-    const [x, y, z] = proj(Math.sin(d.th) * Math.cos(d.ph), Math.cos(d.th), Math.sin(d.th) * Math.sin(d.ph));
+    const [x, y, z] = proj(d.st * d.cp, d.ct, d.st * d.sp);
     if (z < -0.1) continue;
     const tw = 0.5 + 0.5 * Math.sin(t * 2.2 * d.s + d.ph);
     ctx.fillStyle = `rgba(230,255,255,${((0.15 + z * 0.75) * tw * k).toFixed(3)})`;

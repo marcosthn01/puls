@@ -12,6 +12,7 @@ import * as Sp from './sport.js';
 import * as Food from './food.js';
 import * as Life from './lifestyle.js';
 import { widgetScript } from './widget.js';
+import { cachedStorage } from './lscache.js';
 
 const VERSION = '5.17.0';
 const DATA_URL = 'data.enc.json';
@@ -59,58 +60,10 @@ const PUSH_KINDS = [
   ['pad', 'Walking-Pad', 'kurze Bestätigung nach dem Laufen'],
 ];
 
-/** localStorage mit Zwischenspeicher: jeder Schlüssel wird nur einmal gelesen und entpackt (das Tagebuch
- *  wurde sonst bei jedem Neuzeichnen mehrfach geparst). Gelieferte Werte nicht verändern – immer mit set speichern.
+/** localStorage mit Zwischenspeicher (siehe lscache.js): jeder Schlüssel wird nur einmal gelesen.
  *  Ändert ein anderer Tab etwas (storage-Ereignis), wird neu gelesen. */
-const lsCache = new Map();
-const ls = {
-  get(k, fallback = null) {
-    // Zwischengespeichert wird der Text, nicht das Objekt: jeder Aufruf bekommt wie bisher eine
-    // eigene Kopie, Änderungen ohne ls.set landen so nie unbemerkt im Speicher.
-    if (!lsCache.has(k)) {
-      let raw = null;
-      try {
-        raw = localStorage.getItem(k);
-      } catch {
-        /* privater Modus: wie leer */
-      }
-      lsCache.set(k, raw);
-    }
-    const raw = lsCache.get(k);
-    if (raw == null) return fallback;
-    try {
-      const v = JSON.parse(raw);
-      return v == null ? fallback : v;
-    } catch {
-      return fallback; // kaputter Eintrag: wie leer
-    }
-  },
-  set(k, v) {
-    try {
-      const text = JSON.stringify(v);
-      localStorage.setItem(k, text);
-      lsCache.set(k, text === undefined ? null : text);
-    } catch {
-      lsCache.delete(k); // privater Modus oder voll: beim nächsten Lesen gilt, was wirklich gespeichert ist
-    }
-  },
-  del(k) {
-    lsCache.delete(k);
-    try {
-      localStorage.removeItem(k);
-    } catch {
-      /* egal */
-    }
-  },
-  /** Nach direktem Schreiben an localStorage vorbei: Zwischenspeicher für ``k`` verwerfen. */
-  forget(k) {
-    lsCache.delete(k);
-  },
-};
-addEventListener('storage', (e) => {
-  if (e.key == null) lsCache.clear();
-  else lsCache.delete(e.key);
-});
+const ls = cachedStorage();
+addEventListener('storage', (e) => ls.forget(e.key));
 // Bis 5.8.0 wurden Rückfragen beim Antippen als erledigt gemerkt, ohne die Antwort zu speichern
 ls.del('puls.illAsked');
 
@@ -428,7 +381,8 @@ function feelOn(date) {
 const reportExtra = () => (feelOn(state.model.days[state.model.days.length - 1].date) ? 'krank' : '');
 const planFor = (i) => T.trainingPlan(state.model, i, { labels: splitLabels(), feel: feelOn(state.model.days[i].date), journal: journal() });
 const questions = () => E.journalQuestions(ls.get(LS.customQ, []));
-const journal = () => (state.demo ? state.demoJournal : ls.get(LS.journal, {}));
+// Das Tagebuch wird nur gelesen (Änderungen über saveJournal): einmal entpacken, nicht bei jedem Neuzeichnen mehrfach
+const journal = () => (state.demo ? state.demoJournal : ls.shared(LS.journal, {}));
 
 // ------------------------------------------------------------------ Infekt-Lernen: deine Angaben
 
@@ -669,7 +623,9 @@ async function unlock(box, passphrase, { animate = true } = {}) {
     const store = E.sanitizeStore(opened.data);
     state.error = null;
     const fresh = prev.store && store.generated !== prev.store.generated;
-    setStore(store, { animate });
+    // Neue Werte nach einem Abruf zählen wieder hoch (sonst nur beim ersten Zeichnen der Sitzung) –
+    // nur in den Tages-Ansichten; Coach, Trends und Einstellungen bauen sich dabei nicht neu auf
+    setStore(store, { animate: animate || (fresh && state.syncing && prev.view === 'main' && DAY_TABS.includes(state.tab)) });
     if (fresh && state.syncing) toast('Aktualisiert.');
   } catch (e) {
     // Neue Daten lassen sich nicht auswerten: den letzten guten Stand behalten (oder keinen)
@@ -1426,12 +1382,15 @@ function paintApp(shown, html) {
   markBase(app);
   restoreFields(app, snap);
 }
+let fullAt = { shown: '', t: 0 }; // letzter voller Aufbau (Seite, Zeit)
 function render() {
   renderTabbar();
   renderSheet(); // offenes Blatt nur neu, wenn ein anderes dran ist – Eingaben bleiben
   renderOnboarding();
-  const anim = state.animate;
+  let anim = state.animate;
   state.animate = false;
+  // Dieselbe Seite gleich danach noch einmal (z. B. Abruf-Hinweis kommt oder geht): den Aufbau nicht abbrechen
+  if (!anim && fullAt.shown === `${state.view}|${state.tab}` && performance.now() - fullAt.t < 250) anim = 'again';
   document.body.classList.toggle('chatmode', state.view === 'main' && state.tab === 'coach');
   if (state.view === 'loading') {
     appShown = '';
@@ -1463,7 +1422,8 @@ function render() {
   const body = safe(() => views[state.tab](!!anim), null) ?? card('', `<h3>Dieser Bereich lässt sich gerade nicht anzeigen.</h3><p class="muted small">Die anderen Bereiche funktionieren weiter.</p><button class="btn ghost" data-act="diag" style="margin-top:12px">Diagnose senden</button>`);
   const top = `${state.tab !== 'coach' ? staleChip() : ''}${state.tab === 'heute' ? safe(statusBanner) : ''}`;
   // Voller Aufbau nur beim ersten Zeichnen und mit neuen Daten; Tab- und Tageswechsel blenden nur kurz über
-  const full = anim === 'full';
+  const full = anim === 'full' || anim === 'again';
+  if (anim === 'full') fullAt = { shown: `${state.view}|${state.tab}`, t: performance.now() };
   paintApp(`${state.view}|${state.tab}`, `${head}<div class="screen${full ? ' anim' : anim ? ' fade' : ''}">${top}${body}</div>`);
   if (draft && document.getElementById('askbox')) document.getElementById('askbox').value = draft;
   if (full) animateCounts();
@@ -2745,6 +2705,7 @@ async function runFoodJob(job) {
     }
     meal.photo = meal.photo || !!job.thumb;
     if (job.thumb) {
+      if (state.thumbs[meal.id] !== job.thumb) dropThumb(state.thumbs[meal.id]); // Nachschlag: alte Vorschau freigeben
       state.thumbs[meal.id] = job.thumb;
       if (!state.demo) await FoodDB.putPhoto(meal.id, job.thumb);
     }
@@ -4195,6 +4156,7 @@ sheetEl.addEventListener('click', async (e) => {
   if (act === 'sport-pick') return openSheet({ type: 'sport-pick', id: t.dataset.id, date: t.dataset.date });
   if (act === 'food-retry' && state.foodJob) return runFoodJob(state.foodJob);
   if (act === 'food-cancel') {
+    dropThumb(state.foodJob?.thumb); // verworfene Vorschau nicht im Speicher halten
     state.foodJob = null;
     return closeSheet();
   }

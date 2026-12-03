@@ -3,7 +3,7 @@
 // Bewegt wird nur kurz nach dem Aufbau und bei Antippen/Scrollen (siehe charts.js: wakeMotion), sonst Standbild.
 // Alles ruht, sobald die App im Hintergrund ist. Bei „Bewegung reduzieren“ bleibt alles still.
 
-import { motionOn, onMotion } from './charts.js';
+import { kickMotion, motionOn, onMotion, onTick } from './charts.js';
 
 // Darstellung: „premium“ (Standard: ruhig, Hologramm nur in den Emblemen) oder „scifi“ (volles HUD)
 export const THEME_KEY = 'puls.look';
@@ -112,17 +112,7 @@ export function startBackdrop() {
   };
   resize();
   let t = 0; // eigene Uhr: steht im Standbild still, damit nichts springt
-  let last = 0;
-  let raf = 0;
-  const frame = (now) => {
-    raf = 0;
-    if (!fx || !motionOn() || document.visibilityState !== 'visible') return;
-    raf = requestAnimationFrame(frame);
-    if (now - last < 33) return; // 30 Bilder pro Sekunde genügen
-    const dt = Math.min(0.1, (now - (last || now)) / 1000);
-    last = now;
-    draw(dt);
-  };
+  let moved = false; // seit dem letzten Standbild bewegt
   /** Ein Bild; ``scan`` = Scan-Linie zeigen (im Standbild nicht, sie bliebe sonst mitten im Bild stehen). */
   const draw = (dt, scan = true) => {
     t += dt;
@@ -174,31 +164,37 @@ export function startBackdrop() {
       ctx.fillRect(0, y, w, 1);
     }
   };
-  const stop = () => {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-    last = 0;
-  };
-  const wake = (on) => {
-    if (!on) {
-      if (raf) draw(0, false); // Standbild ohne Scan-Linie
-      return stop();
-    }
-    if (fx && !raf && document.visibilityState === 'visible' && !still()) raf = requestAnimationFrame(frame);
-  };
+  // Im gemeinsamen Takt mit Kugeln und EKG (höchstens 12 Bilder pro Sekunde, beim Ausklingen langsamer).
+  // Der Lichtstaub zieht langsam: ohne Scan-Linie genügt jedes zweite Bild (die große Leinwand kostet am meisten).
+  let owe = 0; // noch nicht gezeichnete Zeit
+  let skip = false;
+  const offTick = onTick((_, dt) => {
+    if (still()) return false;
+    owe += dt;
+    const scanning = (t + owe) % 11 < 2.6;
+    skip = !skip;
+    if (skip && !scanning && owe < 0.2) return true;
+    draw(Math.min(0.25, owe));
+    owe = 0;
+    moved = true;
+    return true;
+  });
+  const offMotion = onMotion((on) => {
+    if (on || !moved) return;
+    moved = false;
+    draw(0, false); // Standbild ohne Scan-Linie
+  });
   const onResize = () => {
     resize();
     draw(0, false); // nach dem Drehen nicht leer bleiben
   };
-  fx = { cv, stop, onResize, off: onMotion(wake) };
+  fx = { cv, onResize, off: () => (offTick(), offMotion()) };
   window.addEventListener('resize', onResize);
   draw(0, false); // sofort ein Bild – bei „Bewegung reduzieren“ bleibt es still
-  wake(motionOn());
 }
 
 export function stopBackdrop() {
   if (!fx) return;
-  fx.stop();
   fx.off();
   window.removeEventListener('resize', fx.onResize);
   fx.cv.remove();
@@ -298,12 +294,11 @@ export function ecgShape(p) {
   return g(0.16, 0.028, 0.12) + g(0.29, 0.009, -0.14) + g(0.315, 0.011, 1) + g(0.342, 0.011, -0.3) + g(0.56, 0.05, 0.24);
 }
 
-// EKG-Linien: eine gemeinsame Schleife und ein Beobachter für alle – keine Listener je Leinwand
+// EKG-Linien: ein gemeinsamer Takt und ein Beobachter für alle – keine Listener je Leinwand
 // (die hielten früher jede alte Seite samt Leinwand im Speicher).
 const ecgs = new Set(); // { cv, visible, draw }
 const ecgOf = new WeakMap();
 let ecgIO = null;
-let ecgRaf = 0;
 
 /** Wie viele EKG-Leinwände gerade gezeichnet werden (für Tests und die Diagnose). */
 export const activeEcgs = () => ecgs.size;
@@ -318,23 +313,37 @@ function pruneEcgs() {
   }
 }
 
-function ecgFrame(now) {
-  ecgRaf = 0;
-  pruneEcgs(); // nicht verbundene fallen im Frame heraus
-  if (!ecgs.size || !motionOn() || document.visibilityState !== 'visible') return;
-  ecgRaf = requestAnimationFrame(ecgFrame);
-  for (const e of ecgs) if (e.visible) e.draw(now);
-}
-function ecgKick() {
-  if (!ecgRaf && ecgs.size && motionOn() && !still()) ecgRaf = requestAnimationFrame(ecgFrame);
-}
-onMotion((on) => {
-  if (on) ecgKick();
-  else if (ecgRaf) {
-    cancelAnimationFrame(ecgRaf);
-    ecgRaf = 0;
+/** Ein Bild aller sichtbaren EKG-Linien (im Takt von charts.js); nicht verbundene fallen dabei heraus. */
+export function ecgTick(dt) {
+  pruneEcgs();
+  let any = false;
+  for (const e of ecgs) {
+    if (!e.visible) continue;
+    any = true;
+    e.draw(dt);
   }
-});
+  return any;
+}
+onTick((_, dt) => ecgTick(dt));
+
+/** EKG-Leinwand in den Takt aufnehmen; gezeichnet wird nur, solange sie zu sehen ist. */
+export function trackEcg(cv, draw) {
+  const e = { cv, visible: true, draw };
+  ecgs.add(e);
+  ecgOf.set(cv, e);
+  if (typeof IntersectionObserver === 'function') {
+    ecgIO ||= new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        const x = ecgOf.get(en.target);
+        if (x) x.visible = en.isIntersecting;
+      }
+      kickMotion();
+    });
+    ecgIO.observe(cv);
+  }
+  kickMotion();
+  return e;
+}
 
 /** Startet die EKG-Linien auf der Seite: wandernder Stift, Spur verblasst langsam. */
 function startEcg(scope) {
@@ -354,63 +363,57 @@ function startEcg(scope) {
     const speed = w / (3.2 * period);
     const color = cv.dataset.color || '#5ff0ff';
     const yOf = (t) => h * 0.68 - ecgShape((t % period) / period) * h * 0.58;
-    if (still()) {
-      // ruhende Linie: ein ganzer Durchlauf ohne Bewegung
+    /** Ruhende Linie: ein ganzer Durchlauf ohne Bewegung. */
+    const stillLine = () => {
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       for (let x = 0; x <= w; x += 1) ctx[x ? 'lineTo' : 'moveTo'](x, yOf(x / speed));
       ctx.stroke();
+    };
+    if (still()) {
+      stillLine();
       return;
     }
     let t = 0; // eigene Uhr: läuft nur bei Bewegung, der Stift setzt nach dem Standbild dort fort
-    let last = 0;
-    let prev = null;
-    const draw = (now) => {
-      if (now - last < 30) return;
-      t += last ? Math.min(0.1, (now - last) / 1000) : 0;
-      last = now;
+    /** Ein Schritt um ``dt`` Sekunden (im gemeinsamen Takt, höchstens 12-mal pro Sekunde). */
+    const draw = (dt) => {
+      dt = Math.min(0.1, Math.max(0, dt));
+      if (!dt) return;
+      const t0 = t;
+      t += dt;
+      const x0 = (t0 * speed) % w;
       const x = (t * speed) % w;
-      const y = yOf(t);
-      // ältere Spur verblasst
+      // ältere Spur verblasst (nach Zeit, nicht nach Bildern: gleich lange Spur bei jeder Bildrate)
       ctx.globalCompositeOperation = 'destination-out';
-      ctx.fillStyle = 'rgba(0,0,0,0.045)';
+      ctx.fillStyle = `rgba(0,0,0,${(1 - 0.955 ** (dt * 33)).toFixed(3)})`;
       ctx.fillRect(0, 0, w, h);
       ctx.clearRect(x + 1, 0, 12, h);
       ctx.globalCompositeOperation = 'source-over';
-      if (prev && x > prev.x) {
-        ctx.strokeStyle = color;
-        ctx.globalAlpha = 0.3;
-        ctx.lineWidth = 5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(prev.x, prev.y);
-        ctx.lineTo(x, y);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
-        ctx.lineWidth = 0.7;
-        ctx.stroke();
-      }
-      prev = { x, y };
+      if (x <= x0) return; // Stift springt an den Anfang
+      // Kurve pixelgenau nachzeichnen, damit die schmale Zacke auch bei wenigen Bildern nicht fehlt
+      const n = Math.max(1, Math.ceil(x - x0));
+      ctx.beginPath();
+      ctx.moveTo(x0, yOf(t0));
+      for (let k = 1; k <= n; k++) ctx.lineTo(x0 + ((x - x0) * k) / n, yOf(t0 + (dt * k) / n));
+      ctx.strokeStyle = color;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.globalAlpha = 0.3;
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
     };
-    const e = { cv, visible: true, draw };
-    ecgs.add(e);
-    ecgOf.set(cv, e);
-    if (typeof IntersectionObserver === 'function') {
-      ecgIO ||= new IntersectionObserver((entries) => {
-        for (const en of entries) {
-          const x = ecgOf.get(en.target);
-          if (x) x.visible = en.isIntersecting;
-        }
-        ecgKick();
-      });
-      ecgIO.observe(cv);
-    }
+    // Neu gezeichnet, während alles ruht (ohne Antippen): nicht leer lassen – beim Wecken verblasst sie
+    if (!motionOn()) stillLine();
+    trackEcg(cv, draw);
   });
-  ecgKick();
+  kickMotion();
 }
 
 /** Lichtimpuls in den Linien-Diagrammen nur laufen lassen, solange sie zu sehen sind.
