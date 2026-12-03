@@ -256,7 +256,9 @@ function render(d, env) {
   const PLAN_C = { gym: C.gym, bike: C.bike, rest: C.sleep, done: C.green, none: C.dim };
   const planKind = d.plan?.kind || (d.plan ? (/rad/i.test(d.plan.short || '') ? 'bike' : /pause/i.test(d.plan.short || '') ? 'rest' : 'gym') : 'none');
   const ill = d.ill && d.ill.level >= 2;
-  const sleepSub = d.sleepMin != null ? `${hm(d.sleepMin)} Std.` : '';
+  // Schlaf-Score (Puls' eigener, 0–100) unter dem Schlaf-Ring; ältere Widget-Dateien ohne Feld zeigen nur die Dauer
+  const scoreSub = typeof d.sleepScore === 'number' ? `Score ${d.sleepScore}` : '';
+  const sleepSub = d.sleepMin != null ? `${hm(d.sleepMin)}${scoreSub ? ` · ${scoreSub}` : ' Std.'}` : scoreSub;
   const strainSub = d.target ? `Ziel ${de(d.target[0], 0)}–${de(d.target[1], 0)}` : '';
 
   // ---- Sperrbildschirm

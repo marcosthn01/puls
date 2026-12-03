@@ -95,6 +95,7 @@ button.card { display: flex; width: 100%; text-align: left; color: inherit; font
 .ring { display: block; max-width: 100%; height: auto; }
 .ring-label { fill: var(--text); font-weight: 750; letter-spacing: -0.02em; }
 .ring-sub { fill: var(--muted); font-size: 12px; }
+.ring-extra { fill: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* ---------- Coach */
 .coach h3 { font-size: 19px; line-height: 1.3; }
@@ -154,6 +155,20 @@ button.card { display: flex; width: 100%; text-align: left; color: inherit; font
 .bed-now { display: flex; flex-direction: column; gap: 2px; margin: 0 0 10px; padding: 9px 12px; border-radius: 12px; background: var(--card2); border-left: 3px solid var(--yellow); }
 .bed-now span { font-size: 12px; color: var(--muted); }
 .nap-line { margin-top: 8px; text-align: center; }
+
+/* ---------- Schlaf-Score und Chronotyp */
+.ss-head { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.ss-head > b { font-size: 44px; line-height: 1; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.ss-head > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ss-head em { font-style: normal; font-weight: 700; font-size: 16px; }
+.ss-head small { font-size: 13px; color: var(--muted); line-height: 1.35; }
+.sleepscore .factor .val small { font-size: 12px; font-weight: 600; color: var(--muted); margin-left: 1px; }
+.chrono-head { display: flex; flex-direction: column; gap: 2px; }
+.chrono-head b { font-size: 18px; }
+.chrono-head span { font-size: 13px; color: var(--muted); }
+.chrono-scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 10px; }
+.chrono-scale span { text-align: center; font-size: 11px; padding: 5px 0; border-radius: 8px; background: var(--card2); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chrono-scale span.on { background: var(--sleep); color: #0b0f14; font-weight: 700; }
 
 /* ---------- Phasen */
 .stage { display: grid; grid-template-columns: 62px 1fr 92px; align-items: center; gap: 10px; font-size: 14px; padding: 4px 0; }
@@ -1256,6 +1271,9 @@ details.disclose p { font-size: 13.5px; line-height: 1.5; }
 [data-theme="hud"] .rtrack { stroke: rgba(95, 240, 255, 0.17); stroke-dasharray: 0.5 0.9; }
 [data-theme="hud"] .ring-label { fill: #f4feff; }
 [data-theme="hud"] .ring-sub { fill: var(--hud); font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.16em; }
+[data-theme="hud"] .ring-extra { font-family: var(--mono); letter-spacing: 0.08em; }
+[data-theme="hud"] .chrono-scale span { border-radius: 1px; }
+[data-theme="hud"] .chrono-scale span.on { background: var(--hud); }
 [data-theme="hud"] .hero .ring-sub { font-size: 11px !important; }
 [data-theme="hud"] .rings.v4 .cap { font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.22em; text-transform: uppercase; color: var(--hud); margin-top: 12px; text-shadow: 0 0 10px rgba(95, 240, 255, 0.45); }
 [data-theme="hud"] .rings.v4 .cap i { color: var(--hud-a); }

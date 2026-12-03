@@ -42,6 +42,9 @@ test('Widget-Inhalt: Recovery, Schlaf, Strain, Training – ohne Rohdaten', () =
   assert.ok(JSON.stringify(p).length < 2000);
   assert.equal(p.wk.length, 7);
   assert.ok(p.hrv > 0 && p.rhr > 0);
+  // Puls' eigener Schlaf-Score als Zahl 0–100 (gleich wie in der App)
+  assert.equal(p.sleepScore, model.days[model.days.length - 1].sleepScore.value);
+  assert.ok(Number.isInteger(p.sleepScore) && p.sleepScore >= 0 && p.sleepScore <= 100);
 });
 
 test('Scriptable-Code ist gültiges JavaScript mit Adresse und Schlüssel', () => {
@@ -82,6 +85,8 @@ test('Widget läuft mit der echten Scriptable-API: alle Größen, Sperrbildschir
   assert.ok(large.texts.includes('SCHLAF') && large.texts.includes('RECOVERY') && large.texts.includes('STRAIN'));
   assert.ok(large.texts.some((t) => /Infekt-Frühwarnung/.test(t)));
   assert.ok(large.texts.includes('HRV') && large.texts.includes('RUHEPULS'));
+  // großes Widget: Schlafdauer und Puls' Schlaf-Score unter dem Schlaf-Ring
+  assert.ok(large.texts.some((t) => new RegExp(`^\\d+:\\d\\d · Score ${payload.sleepScore}$`).test(t)), large.texts.join(' | '));
   // Ohne Test: Tippen startet das Script; keine Lifestyle-Knöpfe
   assert.ok(large.urls.every((u) => u.startsWith('scriptable:///run/Puls')));
   assert.ok(!large.urls.some((u) => /log=/.test(u)));

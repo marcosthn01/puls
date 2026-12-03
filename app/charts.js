@@ -8,8 +8,9 @@ export function esc(s) {
 }
 
 /** Ring mit Wert (z. B. Recovery 0–100, Strain 0–21). ``band`` = [von, bis] als dünner Außenbogen.
- *  ``count`` lässt die Zahl beim Erscheinen hochzählen, ``anim`` füllt den Ring animiert. */
-export function ring({ value, max, color, size = 132, stroke = 11, label = '', sub = '', band = null, labelSize = 34, count = null, digits = 0, suffix = '', anim = false, glow = false }) {
+ *  ``count`` lässt die Zahl beim Erscheinen hochzählen, ``anim`` füllt den Ring animiert.
+ *  ``extra`` = { text, color }: zweite Zahl unter der Unterzeile (z. B. „Score 78“ am Schlaf-Ring). */
+export function ring({ value, max, color, size = 132, stroke = 11, label = '', sub = '', band = null, labelSize = 34, count = null, digits = 0, suffix = '', anim = false, glow = false, extra = null }) {
   const r = (size - stroke) / 2 - (band ? 5 : 0);
   const c = 2 * Math.PI * r;
   const frac = value == null ? 0 : Math.max(0, Math.min(1, value / max));
@@ -35,13 +36,18 @@ export function ring({ value, max, color, size = 132, stroke = 11, label = '', s
     tip = `<circle class="ringtip" cx="${f1(mid + r * Math.cos(a))}" cy="${f1(mid + r * Math.sin(a))}" r="${f1(stroke * 0.3)}" fill="#fff"/>`;
   }
   const style = glow && frac > 0 ? ` style="filter:drop-shadow(0 0 ${Math.round(size / 16)}px ${color})"` : '';
-  return `<svg class="ring" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="${esc(label)} ${esc(sub)}"${style}>
+  const ex = extra?.text ? extra : null;
+  const lift = ex ? Math.round(labelSize * 0.24) : 0; // mit zweiter Zahl rückt alles etwas nach oben
+  const subY = mid - lift + labelSize * 0.18 + Math.max(16, labelSize * 0.5);
+  const exSize = Math.max(12, Math.round(labelSize * 0.36));
+  return `<svg class="ring" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="${esc(label)} ${esc(sub)}${ex ? ` ${esc(ex.text)}` : ''}"${style}>
     <circle class="rtrack" cx="${mid}" cy="${mid}" r="${f1(r)}" fill="none" stroke="var(--track)" stroke-width="${stroke}" pathLength="100"/>
     ${valArc}
     ${tip}
     ${bandArc}
-    <text x="${mid}" y="${mid + (sub ? labelSize * 0.18 : labelSize * 0.35)}" text-anchor="middle" class="ring-label" style="font-size:${labelSize}px"${countAttr}>${esc(label)}</text>
-    ${sub ? `<text x="${mid}" y="${mid + labelSize * 0.18 + Math.max(16, labelSize * 0.5)}" text-anchor="middle" class="ring-sub" style="font-size:${Math.max(11, Math.round(labelSize * 0.33))}px">${esc(sub)}</text>` : ''}
+    <text x="${mid}" y="${f1(mid - lift + (sub ? labelSize * 0.18 : labelSize * 0.35))}" text-anchor="middle" class="ring-label" style="font-size:${labelSize}px"${countAttr}>${esc(label)}</text>
+    ${sub ? `<text x="${mid}" y="${f1(subY)}" text-anchor="middle" class="ring-sub" style="font-size:${Math.max(11, Math.round(labelSize * 0.33))}px">${esc(sub)}</text>` : ''}
+    ${ex ? `<text x="${mid}" y="${f1(subY + exSize + 6)}" text-anchor="middle" class="ring-extra" style="font-size:${exSize}px${ex.color ? `;fill:${ex.color}` : ''}">${esc(ex.text)}</text>` : ''}
   </svg>`;
 }
 

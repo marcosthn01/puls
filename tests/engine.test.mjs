@@ -514,6 +514,8 @@ test('Guard: Coach-Kontext, Tagesdetails und Tabelle ohne Garmin-Bewertungen –
   // auch ohne Säubern nutzt die Auswertung Garmins Werte nicht
   const raw = E.analyze(legacy, {});
   assert.deepEqual(raw.days.map((d) => d.recovery), model.days.map((d) => d.recovery));
+  // Puls' Schlaf-Score kommt nur aus Messwerten: Garmins alter Schlaf-Score ändert ihn nicht
+  assert.deepEqual(raw.days.map((d) => d.sleepScore?.value ?? null), model.days.map((d) => d.sleepScore?.value ?? null));
   assert.doesNotMatch(E.coachContext(raw, store.journal), GARMIN_SCORE_TEXT);
 });
 
@@ -686,4 +688,233 @@ test('Um 22:30 nach geplanter Zeit 21:14 heißt es „Jetzt ins Bett“, danach 
   assert.equal(E.bedtimeStatus(p, after).key, 'now');
   assert.match(E.dayReview(model, last, { now: after }).tonight, /jetzt ins Bett, spätestens \d\d:\d\d\./);
   assert.match(E.dayReview(model, last, { now: { date: p.date, minutes: 1440 + p.bed - 60 } }).tonight, /ins Bett um \d\d:\d\d\./);
+});
+
+// ---------------------------------------------------------------- Schlaf-Score, Regelmäßigkeit (SRI) und Chronotyp
+
+/** Wie sleepStore, aber mit Schlafphasen: g(k) → { deep, rem } in Prozent (null = Nacht ohne Phasen). */
+function stageStore(n, f, g) {
+  const s = sleepStore(n, f);
+  Object.keys(s.days).sort().forEach((date, k) => {
+    const sl = s.days[date].sleep;
+    const p = sl && g(k);
+    if (!p) return;
+    sl.deep = Math.round((sl.dur * p.deep) / 100);
+    sl.rem = Math.round((sl.dur * p.rem) / 100);
+    sl.light = sl.dur - sl.deep - sl.rem;
+    sl.awake = 20 * 60;
+    sl.awakeCount = 2;
+  });
+  return s;
+}
+
+test('SRI: 7 gleiche Nächte = 100, abwechselnd ±3 Std. unter 40', () => {
+  const same = E.analyze(sleepStore(7, () => ({ dur: 450, wake: 420 })), {});
+  assert.equal(same.days.at(-1).sri, 100);
+  // jede zweite Nacht 3 Std. früher, dazwischen 3 Std. später (6 Std. Versatz)
+  const alt = E.analyze(sleepStore(7, (k) => ({ dur: 450, wake: 420 + (k % 2 ? 180 : -180) })), {});
+  const v = alt.days.at(-1).sri;
+  assert.ok(v != null && v < 40, `SRI ${v}`);
+  // auch nur „normal / 3 Std. später“ im Wechsel ist deutlich unregelmäßiger als gleiche Nächte
+  const half = E.analyze(sleepStore(7, (k) => ({ dur: 450, wake: 420 + (k % 2 ? 180 : 0) })), {}).days.at(-1).sri;
+  assert.ok(half < 60 && half > v, `SRI ${half}`);
+  // Formel: alle Minuten gleich = 100, nur die Hälfte (Zufall) = 0
+  assert.equal(E.sriFrom([1440, 1440]), 100);
+  assert.equal(E.sriFrom([720]), 0);
+  assert.equal(E.sriFrom([]), null);
+  // Wachphasen aus der Detailkurve zählen als wach (levels: Minuten ab dem Einschlafen, 3 = wach)
+  assert.deepEqual(E.asleepIntervals({ bed: -60, wake: 420, levels: [[0, 100, 1], [100, 130, 3], [130, 480, 2]] }), [[660, 760], [790, 1140]]);
+  assert.equal(E.asleepIntervals({ bed: 420, wake: 400 }), null);
+  // zu wenige Nächte: kein Wert
+  assert.equal(E.analyze(sleepStore(3, () => ({ dur: 450, wake: 420 })), {}).days.at(-1).sri, null);
+  // 14 Tage
+  assert.equal(E.analyze(sleepStore(14, () => ({ dur: 450, wake: 420 })), {}).days.at(-1).sri14, 100);
+});
+
+test('Schlaf-Score: Beiträger ergeben genau den Score, Stufen und Ø in den Demo-Daten', () => {
+  const scored = model.days.filter((d) => d.sleepScore);
+  assert.ok(scored.length >= 85);
+  for (const d of scored) {
+    const sc = d.sleepScore;
+    assert.ok(sc.value >= 0 && sc.value <= 100, d.date);
+    assert.equal(sc.parts.reduce((s, p) => s + p.points, 0), sc.value, d.date);
+    assert.equal(sc.parts.reduce((s, p) => s + p.max, 0), 100, d.date);
+    assert.ok(sc.parts.every((p) => p.points >= 0 && p.points <= p.max && p.minus === p.max - p.points), d.date);
+    assert.equal(sc.label, E.sleepLevel(sc.value).label);
+    if (sc.top) assert.equal(sc.text, `−${sc.top.minus} P.: ${sc.top.why}`);
+  }
+  // mit Phasen und genug Verlauf: alle sieben Beiträger mit den festen Gewichten
+  const full = model.days[last].sleepScore;
+  assert.deepEqual(Object.fromEntries(full.parts.map((p) => [p.key, p.max])), E.SLEEP_WEIGHTS);
+  assert.equal(full.reweighted, false);
+  // Kalibrierung: Ø etwa 70–85, nicht jede Nacht „sehr hoch“
+  const avg = E.mean(scored.map((d) => d.sleepScore.value));
+  assert.ok(avg > 68 && avg < 86, `Ø ${avg}`);
+  assert.ok(scored.some((d) => d.sleepScore.value < 70));
+  // die Erkältungsnächte sind schlechter als der Schnitt
+  assert.ok(model.days[last - 36].sleepScore.value < avg);
+  // Stufen
+  assert.deepEqual([90, 85, 84, 70, 69, 55, 54, 40, 39].map((v) => E.sleepLevel(v).label), ['sehr hoch', 'sehr hoch', 'hoch', 'hoch', 'mittel', 'mittel', 'niedrig', 'niedrig', 'sehr niedrig']);
+  assert.equal(E.sleepLevel(null), null);
+});
+
+test('Schlaf-Score: Nacht ohne Phasen wird umgewichtet, Summe bleibt der Score', () => {
+  const copy = structuredClone(store);
+  const k = Object.keys(copy.days).sort().at(-1);
+  const sl = copy.days[k].sleep;
+  delete sl.levels; delete sl.deep; delete sl.rem; delete sl.light;
+  const sc = E.analyze(copy, {}).days.at(-1).sleepScore;
+  assert.ok(sc.reweighted);
+  assert.deepEqual(sc.missing, ['deep', 'rem']);
+  assert.ok(!sc.parts.some((p) => p.key === 'deep' || p.key === 'rem'));
+  assert.equal(sc.parts.reduce((s, p) => s + p.max, 0), 100);
+  assert.equal(sc.parts.reduce((s, p) => s + p.points, 0), sc.value);
+  // Dauer wiegt jetzt mehr (35 von 80 → 44 von 100)
+  assert.equal(sc.parts.find((p) => p.key === 'dur').max, 44);
+  // Phasen alle 0 (Uhr hat keine erkannt) zählt wie ohne Phasen
+  const zero = structuredClone(store);
+  Object.assign(zero.days[k].sleep, { deep: 0, rem: 0, light: 0 });
+  delete zero.days[k].sleep.levels;
+  assert.deepEqual(E.analyze(zero, {}).days.at(-1).sleepScore.missing, ['deep', 'rem']);
+  // ältere Nächte ohne Detailkurve (nach 14 Tagen gekürzt) behalten ihren Score mit Phasen
+  const old = structuredClone(store);
+  for (const d of Object.values(old.days)) if (d.sleep) delete d.sleep.levels;
+  const mo = E.analyze(old, {});
+  const d0 = mo.days[last - 20];
+  assert.ok(!d0.sleepScore.reweighted);
+  assert.equal(d0.sleepScore.value, model.days[last - 20].sleepScore.value);
+  // ohne Schlaf kein Score
+  assert.equal(E.sleepScore({ sleep: null }, model), null);
+});
+
+test('Schlaf-Score: kurze Nacht – größter Abzug als Satz, Score fällt', () => {
+  const copy = structuredClone(store);
+  const k = Object.keys(copy.days).sort().at(-1);
+  const sl = copy.days[k].sleep;
+  sl.dur = 5 * 3600;
+  sl.bed = sl.wake - Math.round(sl.dur / 60 / 0.92);
+  delete sl.levels;
+  const d = E.analyze(copy, {}).days.at(-1);
+  const sc = d.sleepScore;
+  assert.ok(sc.value < model.days[last].sleepScore.value - 15, `${sc.value}`);
+  assert.equal(sc.top.key, 'dur');
+  assert.match(sc.text, /^−\d+ P\.: (\d+ Min\.|\d+ Std\.( \d+ Min\.)?) weniger geschlafen als dein Bedarf$/);
+  // zu kurz: „Zu wenig Schlaf“ reicht, keine zweite Score-Warnung mit derselben Aussage
+  const titles = E.buildInsights(E.analyze(copy, {}), last).map((x) => x.title);
+  assert.ok(titles.includes('Zu wenig Schlaf'), titles.join(' | '));
+  assert.ok(!titles.some((t) => /^Schlaf-Score/.test(t)), titles.join(' | '));
+  // lang genug, aber zerstückelt und ohne Tief/REM: Score-Warnung mit dem größten Abzug
+  const rough = structuredClone(store);
+  const rs = rough.days[k].sleep;
+  Object.assign(rs, { bed: rs.bed - 200, awake: 200 * 60, awakeCount: 9, deep: Math.round(rs.dur * 0.03), rem: Math.round(rs.dur * 0.05) });
+  rs.light = rs.dur - rs.deep - rs.rem;
+  delete rs.levels;
+  const mr = E.analyze(rough, {});
+  const sr = mr.days.at(-1).sleepScore;
+  assert.ok(sr.value < 55 && ['eff', 'wake'].includes(sr.top.key), JSON.stringify(sr.top));
+  assert.equal(mr.days.at(-1).sleepScore.parts.find((p) => p.key === 'wake').value, '9 Wachphasen');
+  assert.ok(E.buildInsights(mr, last).some((x) => x.title === `Schlaf-Score ${sr.value} – ${sr.label}` && x.text === `Größter Abzug: ${sr.top.why}.`));
+  // später eingeschlafen als sonst → Satz bei der Regelmäßigkeit
+  const late = structuredClone(store);
+  const ls = late.days[k].sleep;
+  ls.bed += 75; ls.wake += 75;
+  delete ls.levels;
+  const reg = E.analyze(late, {}).days.at(-1).sleepScore.parts.find((p) => p.key === 'reg');
+  assert.match(reg.why, /^\d+ Min\. später (eingeschlafen|aufgewacht) als sonst$/);
+});
+
+test('Tief- und REM-Hinweis gegen die eigene Basis statt fester Grenzen', () => {
+  // jemand mit dauerhaft 10 % Tiefschlaf (früher: feste Warnung unter 12 %) – das ist sein Normal
+  const base = (k) => ({ deep: 10, rem: 20 });
+  const m1 = E.analyze(stageStore(21, () => ({ dur: 450, wake: 420 }), base), {});
+  const d1 = m1.days.at(-1);
+  assert.ok(d1.stageBase.deep.own >= 7);
+  assert.ok(Math.abs(d1.stageBase.deep.mean - 11) < 1.5, `${d1.stageBase.deep.mean}`);
+  const t1 = E.buildInsights(m1, m1.days.length - 1).map((x) => x.title);
+  assert.ok(!t1.includes('Weniger Tiefschlaf als sonst'), t1.join(' | '));
+  const deep1 = d1.sleepScore.parts.find((p) => p.key === 'deep');
+  assert.ok(deep1.points >= deep1.max - 2, JSON.stringify(deep1)); // kaum Abzug fürs eigene Normal
+  // letzte Nacht deutlich weniger als sonst → Hinweis und Abzug
+  const m2 = E.analyze(stageStore(21, () => ({ dur: 450, wake: 420 }), (k) => (k === 20 ? { deep: 3, rem: 8 } : base(k))), {});
+  const d2 = m2.days.at(-1);
+  const t2 = E.buildInsights(m2, m2.days.length - 1).map((x) => x.title);
+  assert.ok(t2.includes('Weniger Tiefschlaf als sonst'), t2.join(' | '));
+  assert.ok(t2.includes('Weniger REM-Schlaf als sonst'), t2.join(' | '));
+  const deep2 = d2.sleepScore.parts.find((p) => p.key === 'deep');
+  assert.ok(deep2.points < deep2.max, JSON.stringify(deep2));
+  // wenige eigene Nächte: kein Hinweis, Score nutzt die Startwerte
+  const m3 = E.analyze(stageStore(4, () => ({ dur: 450, wake: 420 }), (k) => (k === 3 ? { deep: 3, rem: 8 } : base(k))), {});
+  assert.ok(!E.buildInsights(m3, 3).some((x) => /als sonst/.test(x.title)));
+  assert.match(m3.days.at(-1).sleepScore.parts.find((p) => p.key === 'deep').sub, /^Basis \d+ % \(lernt noch, 3 Nächte\)$/);
+});
+
+test('Chronotyp (MSF_sc) und sozialer Jetlag aus Arbeits- und freien Nächten', () => {
+  // Mo–Fr 22:26–6:30, Sa/So 23:49–9:30 (länger geschlafen)
+  const f = (k, date, wd) => (wd === 0 || wd === 6 ? { dur: 540, wake: 570 } : { dur: 450, wake: 390 });
+  const m = E.analyze(sleepStore(28, f), {});
+  const ch = E.chronotype(m.days);
+  assert.ok(ch.ready);
+  assert.equal(ch.msw, 148); // Mitte Arbeitstage 2:28
+  assert.equal(ch.msf, 280); // Mitte frei 4:40 (279,5 gerundet)
+  assert.equal(ch.jetlag, 132);
+  assert.ok(ch.msfSc < ch.msf - 30, 'Nachholschlaf wird herausgerechnet');
+  assert.equal(ch.type, 'mid');
+  assert.equal(ch.label, 'Normaltyp');
+  // gleiche Zeiten jeden Tag: kein sozialer Jetlag
+  const sameModel = E.analyze(sleepStore(28, () => ({ dur: 450, wake: 390 })), {});
+  const same = E.chronotype(sameModel.days);
+  assert.equal(same.jetlag, 0);
+  // Coach-Kontext ohne Jetlag-Hinweis: Satz endet sauber („Std.“ statt „Std..“)
+  const chLine = E.coachContext(sameModel, {}).split('\n').find((l) => l.startsWith('Chronotyp:'));
+  assert.match(chLine, /sozialer Jetlag 0:00 Std\.$/);
+  assert.equal(same.msfSc, same.msf);
+  assert.equal(same.type, 'early2'); // Mitte 2:28 (vor 2:30) → ausgeprägter Frühtyp
+  // zu wenige Nächte
+  const few = E.chronotype(E.analyze(sleepStore(5, f), {}).days);
+  assert.equal(few.ready, false);
+  // fünf Stufen, sortiert
+  assert.deepEqual(E.CHRONOTYPES.map((c) => c.key), ['early2', 'early', 'mid', 'late', 'late2']);
+});
+
+test('SRI ersetzt die Konstanz: Puls-Alter, Gesundheits-Check, Einflüsse, Coach-Kontext und Tagesdetails', () => {
+  const age = E.healthAge(model);
+  const it = age.items.find((x) => x.key === 'sri');
+  assert.ok(it, 'Faktor Schlafrhythmus');
+  assert.equal(it.label, 'Schlafrhythmus');
+  assert.match(it.value, /^SRI \d+$/);
+  assert.ok(!age.items.some((x) => /Konstanz|consist/i.test(`${x.key} ${x.label}`)));
+  const ht = E.healthTrends(model, last);
+  const rh = ht.items.find((x) => x.key === 'rhythm');
+  assert.equal(rh.label, 'Schlafrhythmus (SRI)');
+  assert.ok(rh.value >= 0 && rh.value <= 100);
+  // unregelmäßige Woche → Hinweis im Gesundheits-Check und in den Erkenntnissen
+  const copy = structuredClone(store);
+  Object.keys(copy.days).sort().slice(-14).forEach((k, j) => {
+    const sl = copy.days[k].sleep;
+    if (!sl) return;
+    const sh = j % 2 ? 180 : -150;
+    sl.bed += sh; sl.wake += sh;
+    delete sl.levels;
+  });
+  const mi = E.analyze(copy, {});
+  assert.ok(mi.days.at(-1).sri < 60, `SRI ${mi.days.at(-1).sri}`);
+  assert.ok(E.healthTrends(mi).flags.some((f) => f.key === 'rhythm'));
+  assert.ok(E.buildInsights(mi, mi.days.length - 1).some((x) => x.title === 'Unregelmäßiger Schlaf'));
+  // Einfluss „Regelmäßige Schlafzeiten“ nutzt den SRI
+  const inf = mi.influences.items.find((x) => x.id === 'sri');
+  if (inf) assert.equal(inf.title, 'Regelmäßige Schlafzeiten');
+  // Coach-Kontext: Score und SRI von Puls, als solche gekennzeichnet
+  const ctx = E.coachContext(model, store.journal);
+  const sc = model.days[last].sleepScore;
+  assert.ok(ctx.includes(`Schlaf-Score (von Puls berechnet, 0–100): ${sc.value} (${sc.label})`));
+  assert.match(ctx, /Regelmäßigkeit SRI \d+ \(7 Tage\), \d+ \(14 Tage\)/);
+  assert.match(ctx, /Chronotyp: .+sozialer Jetlag \d+:\d\d Std\./);
+  assert.doesNotMatch(ctx, /\.\./);
+  assert.doesNotMatch(ctx, /Konstanz/);
+  // Tagesdetails und Tabelle
+  const dd = E.dayDetails(model, model.days[last].date, store.journal);
+  assert.equal(dd.sleep.sleepScore.value, sc.value);
+  assert.equal(dd.sleep.regularitySri7, model.days[last].sri);
+  assert.equal(Object.keys(dd.sleep.sleepScore.parts).length, sc.parts.length);
+  assert.equal(E.daysTable(model, model.days[last].date, model.days[last].date)[0].sleepScore, sc.value);
 });

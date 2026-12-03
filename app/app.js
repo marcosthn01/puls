@@ -213,6 +213,9 @@ const orbRing = (ringSvg, hex, px = 120, co = null) => {
 };
 const zoneName = (z) => ({ green: 'Grün', yellow: 'Gelb', red: 'Rot' })[z] || '';
 const scoreColor = (s) => (s >= 67 ? 'var(--green)' : s >= 34 ? 'var(--yellow)' : 'var(--red)');
+/** Farbe des Schlaf-Scores: ab 70 (hoch) grün, ab 55 gelb, darunter rot. */
+const sleepScoreColor = (v) => (v >= 70 ? 'var(--green)' : v >= 55 ? 'var(--yellow)' : 'var(--red)');
+const sriClass = (v) => (v == null ? '' : v >= E.SRI_GOAL ? 'up' : v < 60 ? 'down' : '');
 const sign = (v, digits = 0) => {
   const txt = Math.abs(v).toFixed(digits);
   const zero = Number(txt) === 0;
@@ -236,16 +239,18 @@ const INFO = {
   recovery: ['Recovery', 'Wie erholt dein Körper heute ist (0–100 %). Grün = bereit für harte Belastung, Gelb = moderat, Rot = Erholung. Berechnet aus HRV, Ruhepuls und Schlaf – verglichen mit deinen letzten 30 Tagen.'],
   strain: ['Strain', 'Wie stark du Herz und Kreislauf heute belastest (0–21). Der äußere Bogen ist dein Tagesziel – passend zu deiner Recovery. Ab 14 ist ein harter Tag, ab 18 sehr hart.'],
   sleep: ['Schlaf', 'Wie viel deines Schlafbedarfs du geschafft hast. Deine Basis lernt Puls aus Nächten, in denen du ausschlafen konntest. Der Bedarf steigt nach harten Tagen und wenn dir Schlaf fehlt, ein Nickerchen senkt ihn. Der Schlafplaner sagt dir, wann du ins Bett solltest.'],
+  sleepscore: ['Schlaf-Score', 'Wie gut deine Nacht war (0–100) – Puls rechnet ihn selbst aus Messwerten, es ist nicht Garmins Bewertung. Punkte gibt es für die Dauer gegen deinen Bedarf (35), Effizienz (15), wenige Unterbrechungen (15), Tief- und REM-Schlaf gegen deinen eigenen Schnitt der letzten 30 Tage (je 10), regelmäßige Schlafzeiten (10) und Timing passend zu deinem Chronotyp (5). Fehlt ein Teil, zählen die anderen mehr. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.'],
+  chrono: ['Rhythmus & Chronotyp', 'Der Sleep Regularity Index (SRI) misst Minute für Minute, ob du zur gleichen Uhrzeit wie am Vortag schläfst oder wach bist (100 = jeden Tag gleich). In großen Studien (UK Biobank) sagt er das Sterberisiko stärker voraus als die Schlafdauer – Ziel ab 80. Dein Chronotyp ist deine Schlafmitte an freien Tagen (Wochenende), korrigiert um Nachholschlaf (nach Roenneberg). Sozialer Jetlag ist der Abstand zwischen deiner Schlafmitte an freien und an Arbeitstagen – ab 1 Std. lohnt es sich, ihn zu verkleinern.'],
   hrv: ['HRV', 'Herzfrequenzvariabilität: wie flexibel dein Herzschlag ist, gemessen im Schlaf. Höher als normal = gut erholt. Niedriger = Stress, Infekt, Alkohol oder Ermüdung.'],
   body: ['Körper-Check', 'Prüft jede Nacht HRV, Ruhepuls, Atemfrequenz und Blutsauerstoff gegen deinen persönlichen Normalbereich. Mehrere auffällige Werte zugleich deuten oft auf einen Infekt hin.'],
   stress: ['Stress', 'Die Uhr misst über den Tag deine HRV und leitet daraus einen Stresswert ab (0–100) – das ist ein Messwert. Garmins eigene Bewertungen wie Body Battery nutzt Puls bewusst nicht; Erholung und Belastung rechnet Puls selbst aus.'],
-  age: ['Puls-Alter', 'Eine Schätzung, wie alt dein Körper wirkt – aus Ruhepuls, Schlafdauer, Schlafrhythmus, Zeit in den Pulszonen, Krafttraining und Schritten der letzten 30 Tage. Jeder Faktor zählt nur ein paar Jahre. Kein medizinischer Wert.'],
+  age: ['Puls-Alter', 'Eine Schätzung, wie alt dein Körper wirkt – aus Ruhepuls, Schlafdauer, Schlafrhythmus (SRI), Zeit in den Pulszonen, Krafttraining und Schritten der letzten 30 Tage. Jeder Faktor zählt nur ein paar Jahre. Kein medizinischer Wert.'],
   load: ['Trainingslast', 'Deine Belastung der letzten 7 Tage im Vergleich zu den letzten 28. Zwischen 0,8 und 1,3 machst du Fortschritte, darüber steigt das Verletzungsrisiko.'],
   pad: ['Walking-Pad', 'Schritte von deinem Walking-Pad – von Hand eingetragen (Kilometer aus PitPat, umgerechnet mit deiner Schrittlänge) oder über Apple Health und den Kurzbefehl. Wenn du am Schreibtisch läufst, zählt die Uhr kaum mit, weil der Arm still bleibt. Puls zieht ab, was die Uhr in der Zeit schon gezählt hat, und addiert nur den Rest. So zählt nichts doppelt.'],
   food: ['Tages-Check Ernährung', 'Puls vergleicht, was du gegessen hast, mit deinen Tageszielen (aus deinem Garmin-Verbrauch, Training und Ziel) und prüft Eiweiß und seine Verteilung, Ballaststoffe (≥ 30 g), Obst & Gemüse (≥ 400 g), Zucker (WHO: unter 10 % der Kalorien), gesättigte Fette (unter 10 %), Salz (max. 6 g), Alkohol, Hochverarbeitetes und das Timing (letzte Mahlzeit 3 Std. vor dem Schlafen, Koffein-Grenze). Der Score kommt abends, wenn der Tag komplett ist. Die Werte schätzt Claude aus deinen Fotos – gut für Tendenzen, nicht aufs Gramm.'],
   report: ['Dein Bericht – passend zur Uhrzeit', 'Der KI-Coach (Claude) schaut sich alle deine Werte an – wie ein Arzt, Trainer und Ernährungscoach zusammen – und schreibt je nach Tageszeit: morgens (4–11 Uhr) Nacht, Erholung und Plan für heute; mittags (11–15 Uhr) Bilanz des Vormittags und was noch ansteht; nachmittags (15–18 Uhr) Training und Essen bis zum Abend; abends (ab 18 Uhr) Tagesbilanz mit deinem Training, Schlafenszeit und Ausblick auf morgen. Ein neuer Bericht entsteht nur, wenn du die App in einer neuen Tageszeit öffnest (oder ein Training dazukommt) – höchstens etwa 4 am Tag, je ca. 5–15 Cent über deinen Claude-Schlüssel (mit Sonnet etwa die Hälfte). Keine ärztliche Diagnose.'],
   nutrition: ['Ernährung heute', 'Dein Tagesbedarf aus deinem echten Garmin-Verbrauch der letzten 2 Wochen, angepasst an die Belastung von heute und dein Ziel. Eiweiß je nach Ziel 1,4–2,0 g pro kg, Kohlenhydrate 3–7 g pro kg je nach Strain (harte Tage brauchen mehr), Fett mindestens 0,8 g pro kg. Wasser: 35 ml pro kg plus 0,6 L pro Trainingsstunde. Richtwerte, keine Diät.'],
-  health: ['Gesundheits-Check', 'Wie ein Arzt auf Trends schaut: Ruhepuls, HRV, Atemfrequenz und Schlaf der letzten Tage werden mit deinen eigenen Werten der 2 Monate davor verglichen. Dazu prüft Puls Schlafrhythmus, Blutsauerstoff, Hauttemperatur, Bewegung und Schritte gegen feste Richtwerte. Einzelne schlechte Nächte sind normal; wichtig sind Veränderungen über Tage. Bei Hinweisen der Stufe „Arzt“ bitte ärztlich abklären lassen.'],
+  health: ['Gesundheits-Check', 'Wie ein Arzt auf Trends schaut: Ruhepuls, HRV, Atemfrequenz und Schlaf der letzten Tage werden mit deinen eigenen Werten der 2 Monate davor verglichen. Dazu prüft Puls Schlafrhythmus (SRI), Blutsauerstoff, Hauttemperatur, Bewegung und Schritte gegen feste Richtwerte. Einzelne schlechte Nächte sind normal; wichtig sind Veränderungen über Tage. Bei Hinweisen der Stufe „Arzt“ bitte ärztlich abklären lassen.'],
   journal: ['Morgen-Check', 'Tippe jeden Morgen an, was gestern war (z. B. Alkohol, spätes Essen). Nach ein paar Wochen zeigt Puls, was deine Recovery wirklich hebt oder senkt.'],
 };
 
@@ -3397,8 +3402,9 @@ function viewSleep(anim) {
   const parts = [];
 
   if (s) {
+    const sc = d.sleepScore;
     parts.push(safe(() => `<section class="hero" style="--glow:var(--sleep)">
-      ${orbRing(ring({ value: d.perf, max: 100, color: 'var(--sleep)', size: 184, stroke: 17, label: `${Math.round(d.perf)}%`, sub: 'Performance', labelSize: 48, count: Math.round(d.perf), suffix: '%', anim, glow: true }), HEX.sleep, 142, [
+      ${orbRing(ring({ value: d.perf, max: 100, color: 'var(--sleep)', size: 184, stroke: 17, label: `${Math.round(d.perf)}%`, sub: 'Performance', labelSize: 48, count: Math.round(d.perf), suffix: '%', anim, glow: true, extra: sc ? { text: `Score ${sc.value}`, color: sleepScoreColor(sc.value) } : null }), HEX.sleep, 142, [
         { k: 'Effizienz', v: isNum(d.eff) ? Math.round(d.eff * 100) : null, u: '%' },
         { k: 'Tief', v: isNum(d.stages?.deep) ? Math.round(d.stages.deep) : null, u: '%' },
         { k: 'REM', v: isNum(d.stages?.rem) ? Math.round(d.stages.rem) : null, u: '%' },
@@ -3414,6 +3420,7 @@ function viewSleep(anim) {
     parts.push(safe(() => card('', '<h3>Keine Schlafdaten für diese Nacht</h3><p class="muted small">Öffne kurz Garmin Connect, damit die Uhr synchronisiert.</p>')));
   }
 
+  if (s) parts.push(safe(() => sleepScoreCard(d)));
   parts.push(safe(() => isLatest ? tonightCard(E.bedtimePlan(m, i), m.settings) : card('Bedarf in dieser Nacht', needRows(d.need))));
   if (s?.levels?.length) parts.push(safe(() => card('Schlafphasen', hypnogram(s.levels, s.bed, clockDE))));
   if (s) parts.push(safe(() => stagesCard(d)));
@@ -3421,16 +3428,17 @@ function viewSleep(anim) {
     const t = [];
     if (d.restorative != null) t.push(tile('Erholsam', E.fmtDur(d.restorative), 'Std.', 'Tief + REM'));
     if (d.eff != null) t.push(tile('Effizienz', Math.round(d.eff * 100), '%'));
-    if (d.consistency != null) t.push(tile('Konstanz', d.consistency, '%'));
+    if (d.sri != null) t.push(tile('Rhythmus', `<span class="${sriClass(d.sri)}">${d.sri}</span>`, '', `SRI 7 Tage · Ziel ab ${E.SRI_GOAL}`));
     if (d.sleepDebt != null) {
       const extra = E.debtExtra(d.debtRaw); // derselbe Zuschlag wie im Bedarf der nächsten Nacht
       t.push(tile('Schlafschuld', E.fmtDur(d.sleepDebt), 'Std.', extra ? `+${extra} Min. Bedarf` : 'kein Zuschlag'));
     }
-    if (isNum(s.awakeCount)) t.push(tile('Wachphasen', s.awakeCount, '', isNum(s.awake) ? `${Math.round(s.awake / 60)} Min. wach` : 'nach dem Einschlafen'));
-    else if (isNum(s.awake)) t.push(tile('Wachphasen', Math.round(s.awake / 60), 'Min.', 'wach nach dem Einschlafen'));
+    // Schlaf-Score statt der Übergangs-Kachel „Wachphasen“ (die stecken jetzt im Beiträger „Unterbrechungen“)
+    if (d.sleepScore) t.push(tile('Schlaf-Score', `<span style="color:${sleepScoreColor(d.sleepScore.value)}">${d.sleepScore.value}</span>`, '', d.sleepScore.label));
     if (s.resp != null) t.push(tile('Atmung', de1(s.resp), '/Min.'));
     parts.push(safe(() => card('Kennzahlen', `<div class="grid">${t.join('')}</div>`)));
   }
+  parts.push(safe(() => chronoCard(m, i)));
 
   const { span, labels, every } = trendSpan();
   parts.push(safe(() => `<h2 class="section">Verlauf</h2>${rangeSeg()}`));
@@ -3447,12 +3455,61 @@ function viewSleep(anim) {
       })}<div class="legend"><span><i style="background:var(--sleep)"></i>≥ 85 %</span><span><i style="background:var(--yellow)"></i>70–84 %</span><span><i style="background:var(--red)"></i>&lt; 70 %</span><span>— Bedarf</span></div>${sleepNote(span)}`,
     )),
   );
+  parts.push(safe(() => sleepScoreTrend(span, labels, every)));
   const win = span.slice(-14);
   const beds = win.map((n) => n.sleep?.bed).filter(isNum);
   const wakes = win.map((n) => n.sleep?.wake).filter(isNum);
+  const sri14 = d.sri14 != null ? ` Regelmäßigkeit (SRI, 14 Tage): <span class="${sriClass(d.sri14)}">${d.sri14}</span> – Ziel ab ${E.SRI_GOAL}.` : '';
   parts.push(safe(() => card('Schlafenszeiten', `${sleepWindows(win.map((n) => ({ bed: n.sleep?.bed ?? null, wake: n.sleep?.wake ?? null, label: state.range === 7 ? wdShort(n.date) : shortDate(n.date) })), clockDE)}
-    ${beds.length >= 3 ? note(`Im Schnitt eingeschlafen um ${clockDE(E.mean(beds))} (±${Math.round(E.sd(beds) || 0)} Min.), aufgewacht um ${clockDE(E.mean(wakes))} (±${Math.round(E.sd(wakes) || 0)} Min.). Je gleichmäßiger, desto besser deine Recovery.`) : ''}`)));
+    ${beds.length >= 3 ? note(`Im Schnitt eingeschlafen um ${clockDE(E.mean(beds))} (±${Math.round(E.sd(beds) || 0)} Min.), aufgewacht um ${clockDE(E.mean(wakes))} (±${Math.round(E.sd(wakes) || 0)} Min.). Je gleichmäßiger, desto besser deine Recovery.${sri14}`) : ''}`)));
   return parts.join('');
+}
+
+const SCORE_PART_NAMES = { eff: 'Effizienz', wake: 'Unterbrechungen', deep: 'Tiefschlaf', rem: 'REM-Schlaf', reg: 'Regelmäßigkeit (braucht 5 Nächte am Stück)', timing: 'Timing (braucht ein paar Wochen)' };
+
+/** Schlaf-Score mit seinen Beiträgern (Punkte je Teil, zusammen = Score) und dem größten Abzug als Satz. */
+function sleepScoreCard(d) {
+  const sc = d.sleepScore;
+  if (!sc) return '';
+  const head = `<div class="ss-head"><b style="color:${sleepScoreColor(sc.value)}">${sc.value}</b><span><em>${esc(sc.label[0].toUpperCase() + sc.label.slice(1))}</em><small>${sc.text ? `Größter Abzug ${esc(sc.text)}` : 'Kein großer Abzug – eine runde Nacht.'}</small></span></div>`;
+  const rows = sc.parts.map((p) => factor(p.label, `${p.points}<small>/${p.max}</small>`, `${esc(p.value)} · ${esc(p.sub)}`, (100 * p.points) / p.max)).join('');
+  const miss = sc.missing.map((k) => SCORE_PART_NAMES[k]).filter(Boolean);
+  const foot = sc.reweighted && miss.length ? `<p class="muted small" style="margin-top:8px">Ohne ${esc(miss.length > 1 ? `${miss.slice(0, -1).join(', ')} und ${miss.at(-1)}` : miss[0])} – die anderen Teile zählen dafür mehr.</p>` : '';
+  return card('Schlaf-Score', `${head}${rows}${foot}`, 'sleepscore', 'sleepscore');
+}
+
+/** Schlaf-Score im Verlauf (Balken in der Farbe der Stufe). */
+function sleepScoreTrend(span, labels, every) {
+  const vals = span.map((n) => n.sleepScore?.value ?? null);
+  const nums = vals.filter(isNum);
+  if (nums.length < 2) return '';
+  const good = nums.filter((v) => v >= 70).length;
+  return card('Schlaf-Score', `${bars({ values: vals.map((v) => ({ v, color: v == null ? 'var(--track)' : sleepScoreColor(v) })), labels, every, max: 100, refs: [{ v: 85, color: 'var(--grid)', dash: true }, { v: 70, color: 'var(--grid)', dash: true }] })}
+    <div class="legend"><span><i style="background:var(--green)"></i>ab 70 (hoch)</span><span><i style="background:var(--yellow)"></i>55–69</span><span><i style="background:var(--red)"></i>unter 55</span></div>
+    ${note(`Ø ${Math.round(E.mean(nums))} · ${good} von ${nums.length} Nächten „hoch“ oder besser.`)}`, '', 'sleepscore');
+}
+
+/** Regelmäßigkeit (SRI) und Chronotyp mit sozialem Jetlag. */
+function chronoCard(m, i) {
+  const d = m.days[i];
+  const ch = E.chronotype(m.days, i);
+  if (!ch.ready && d.sri == null && d.sri14 == null) return '';
+  const sriTile = (k, v) => tile(k, v == null ? '–' : `<span class="${sriClass(v)}">${v}</span>`, '', `Ziel ab ${E.SRI_GOAL}`);
+  const t = [sriTile('SRI 7 Tage', d.sri), sriTile('SRI 14 Tage', d.sri14)];
+  let head;
+  if (ch.ready) {
+    const k = E.CHRONOTYPES.findIndex((c) => c.key === ch.type);
+    const scale = `<div class="chrono-scale">${E.CHRONOTYPES.map((c, j) => `<span class="${j === k ? 'on' : ''}">${c.short}</span>`).join('')}</div>`;
+    head = `<div class="chrono-head"><b>${esc(ch.label)}</b><span>Schlafmitte an freien Tagen ${clockDE(ch.msfSc)}${ch.msfSc !== ch.msf ? ' (ohne Nachholschlaf)' : ''}</span></div>${scale}`;
+    t.push(tile('Frei', clockDE(ch.msf), '', 'Schlafmitte Sa/So'), tile('Arbeit', clockDE(ch.msw), '', 'Schlafmitte Mo–Fr'));
+    t.push(tile('Jetlag', `<span class="${ch.jetlag >= 60 ? 'down' : 'up'}">${E.fmtDur(ch.jetlag)}</span>`, 'Std.', ch.jetlag >= 60 ? 'sozial · zu viel' : 'sozial · gut'));
+  } else {
+    head = `<p class="muted small">Chronotyp: Puls braucht noch mehr Nächte aus den letzten 6 Wochen (${Math.min(ch.nFree, 3)} von 3 am Wochenende, ${Math.min(ch.nWork, 6)} von 6 unter der Woche).</p>`;
+  }
+  const hint = ch.ready && ch.jetlag >= 60
+    ? `<div class="rp-note" style="margin-top:10px"><i style="background:var(--yellow)"></i><div><b>Sozialer Jetlag ${esc(E.fmtDurLong(ch.jetlag))}</b> Am Wochenende liegt deine Schlafmitte so viel später als unter der Woche – als würdest du jedes Wochenende eine Zeitzone reisen. Geh am Wochenende höchstens 1 Std. später ins Bett und steh höchstens 1 Std. später auf, morgens raus ans Tageslicht.</div></div>`
+    : '';
+  return card('Rhythmus & Chronotyp', `${head}<div class="grid" style="margin-top:10px">${t.join('')}</div>${hint}`, 'chrono', 'chrono');
 }
 
 function sleepNote(span) {
@@ -3495,15 +3552,22 @@ function tonightCard(plan, S) {
 
 function stagesCard(d) {
   const s = d.sleep;
+  // Tief und REM: heller Bereich = dein eigener Normalbereich (Schnitt ± Streuung der letzten 30 Tage), sobald Puls ihn kennt
+  const own = (key, fixed) => {
+    const b = d.stageBase?.[key];
+    return b && b.own >= 7 ? [Math.max(0, Math.round(b.mean - b.sd)), Math.min(100, Math.round(b.mean + b.sd))] : fixed;
+  };
+  const personal = ['deep', 'rem'].some((k) => d.stageBase?.[k]?.own >= 7);
   const rows = [
-    ['Tief', d.stages.deep, 'var(--deep)', [13, 23], s.deep],
-    ['REM', d.stages.rem, 'var(--rem)', [20, 25], s.rem],
+    ['Tief', d.stages.deep, 'var(--deep)', own('deep', [13, 23]), s.deep],
+    ['REM', d.stages.rem, 'var(--rem)', own('rem', [20, 25]), s.rem],
     ['Leicht', d.stages.light, 'var(--light)', [45, 60], s.light],
   ]
     .filter((r) => r[1] != null)
     .map(([name, p, color, [lo, hi], secs]) => `<div class="stage"><span>${name}</span><div class="bar"><u style="left:${lo}%;width:${hi - lo}%"></u><i style="width:${Math.min(100, p)}%;background:${color}"></i></div><span class="pv">${Math.round(p)} % · ${E.fmtDur(secs / 60)}</span></div>`)
     .join('');
-  return card('Phasen', `${rows}${s.awake != null ? `<p class="muted small" style="margin-top:6px">Wach: ${Math.round(s.awake / 60)} Min. · heller Bereich = normal</p>` : ''}`);
+  const legend = personal ? 'heller Bereich = dein Normalbereich (30 Tage)' : 'heller Bereich = übliche Werte';
+  return card('Phasen', `${rows}<p class="muted small" style="margin-top:6px">${s.awake != null ? `Wach: ${Math.round(s.awake / 60)} Min. · ` : ''}${legend}</p>`);
 }
 
 // ------------------------------------------------------------------ Belastung
@@ -4763,10 +4827,12 @@ function viewSettings() {
     <details><summary>Infekt-Frühwarnung</summary><p>Ein lernendes Modell (Bayes). <b>Basis:</b> Für Ruhepuls, HRV, Atemfrequenz, Hauttemperatur und Sauerstoff rechnet Puls deinen Normalwert aus den Tagen −60 bis −3 – Median und MAD (robust gegen Ausreißer), ohne Krankheitstage, ab 10 Nächten. Jede Nacht zählt die Abweichung davon, zwei Nächte geglättet. <b>Störfaktoren:</b> Alkohol, unterwegs schlafen und harte Trainingstage verschieben die Werte auch ohne Infekt – wie stark bei dir, misst Puls an deinen Tagen und zieht es ab. <b>Gelernte Verschiebungen:</b> Startwerte aus Studien (wie weit ein Signal vor einem Infekt abweicht) zählen wie 2 Infekte; jeder echte Infekt rückt sie zu deinem Muster. Daraus, aus der Grundrate (Studien: 2,5 Infekte im Jahr, plus deine eigene Häufigkeit) und Risikofaktoren (wenig Schlaf, Lastspitze) entsteht die Wahrscheinlichkeit, dass in den nächsten 3 Tagen ein Infekt beginnt. „Angeschlagen“ oder „krank“ im Morgen-Check zählt stark (Chance × 6). <b>Persönliche Schwelle:</b> Standard 15 %; ab 2 Infekten stellt der Rückblick sie so ein, dass möglichst viele Infekte vorher erkannt werden und Fehlalarme selten sind. Ab der halben Schwelle „beobachten“, ab der Schwelle „erhöht“ (Recovery höchstens 55 %, nur lockeres Training), ab dem 2,5-Fachen (mind. 40 %) „hoch“ (Recovery höchstens 33 %, Pause).</p></details>
     <details><summary>Ziel-Strain</summary><p>Mitte = 5,5 + 0,125 × Recovery, Bereich ±1,5. Gesenkt, wenn deine Last stark steigt oder Warnsignale da sind.</p></details>
     <details><summary>Schlafbedarf</summary><p><b>Basis:</b> Puls lernt sie selbst (Garmins Schlafbedarf zählt nicht) – aus deinen freien Nächten der letzten 90 Tage: mindestens 1 Std. später aufgewacht als an Werktagen üblich, vorher weniger als 1 Std. Schlafschuld, kein Alkohol am Vorabend, nicht krank. Basis = (Anzahl × Median + 5 × 8 Std.) ÷ (Anzahl + 5), zwischen 7 und 9 Std. – bei wenigen freien Nächten bleibt sie nah am Startwert 8 Std. <b>Bedarf:</b> Basis + 2 Min. je Strain-Punkt über 10 am Vortag + ein Drittel deiner Schlafschuld (max. 60 Min.) + 15 Min. nach roter Recovery − Nickerchen am Vortag (max. 60 Min.). Für heute Nacht rechnet Puls mit mindestens der Mitte deines Ziel-Strains. <b>Schlafschuld:</b> jede Nacht Basis − Schlaf − Nickerchen dazu, die alte Schuld verblasst um knapp ein Fünftel (× e<sup>−1/5</sup>); bis zu 1 Std. Vorrat zählt mit. <b>Schlafenszeit</b> = Weckzeit − Bedarf ÷ Schlafeffizienz − 10 Min.; „spätestens“ gilt für 85 % des Bedarfs.</p></details>
+    <details><summary>Schlaf-Score</summary><p>Puls rechnet ihn selbst aus Messwerten – Garmins Schlaf-Bewertung zählt nicht. 0–100 Punkte aus 7 Beiträgern: <b>Dauer</b> gegen deinen Bedarf (35; je 10 % zu wenig kosten 25 % der Punkte), <b>Effizienz</b> (15; voll ab 95 % Schlaf zwischen Einschlafen und Aufwachen, null bei 75 %), <b>Unterbrechungen</b> (15; aus Wachphasen ab der zweiten und Wachminuten über 15), <b>Tief</b>- und <b>REM-Schlaf</b> (je 10; z-Wert gegen deinen eigenen Schnitt der letzten 30 Tage statt fester Grenzen – am Handgelenk wären feste Grenzen Dauerwarnungen; Startwerte von 16 % Tief und 21 % REM zählen wie 5 Nächte mit, damit die Basis anfangs nicht springt), <b>Regelmäßigkeit</b> (10; SRI der letzten 7 Tage, voll ab 80) und <b>Timing</b> (5; Schlafmitte bis 1 Std. neben deinem Chronotyp voll, ab 3 Std. null). Fehlt ein Teil – etwa eine Nacht ohne Schlafphasen –, zählen die anderen anteilig mehr. Die Punkte der Beiträger ergeben zusammen genau den Score; der größte Abzug steht als Satz dabei. Ab 85 sehr hoch, ab 70 hoch, ab 55 mittel, ab 40 niedrig, darunter sehr niedrig.</p></details>
+    <details><summary>Regelmäßigkeit & Chronotyp</summary><p><b>Sleep Regularity Index (SRI, Phillips 2017):</b> Puls legt jede Nacht als Minutenraster von 12 bis 12 Uhr an (Schlaf von Einschlafen bis Aufwachen, an den letzten 14 Tagen ohne die Wachphasen der Nacht) und zählt, in wie vielen Minuten du im selben Zustand warst wie 24 Std. davor: SRI = −100 + 200 × Anteil gleicher Minuten. 100 = jeden Tag gleich, 0 = Zufall. Über 7 und 14 Tage, Ziel ab 80. Nickerchen fehlen, weil Garmin für sie keine Uhrzeit liefert. <b>Chronotyp</b> (nach Roenneberg): deine Schlafmitte an freien Tagen (Nächte auf Samstag und Sonntag, Median der letzten 6 Wochen), korrigiert um Nachholschlaf – in 5 Stufen von „ausgeprägter Frühtyp“ (vor 2:30) bis „ausgeprägter Spättyp“ (ab 5:30). <b>Sozialer Jetlag</b> = Abstand der Schlafmitte an freien und an Arbeitstagen; ab 1 Std. gibt Puls einen Hinweis.</p></details>
     <details><summary>Tagesbericht</summary><p>Jeden Morgen bekommt der KI-Coach (Claude) alle deine Werte: Recovery mit Bestandteilen, Schlaf, die letzten 14 Tage, den Gesundheits-Check, deinen Morgen-Check, die berechneten Ernährungsziele und deine Angaben (Ziel, Training, Essen, Gesundheit). Er schreibt daraus eine persönliche Einschätzung wie ein Sportarzt, Trainer und Ernährungscoach. Die Zahlen rechnet Puls selbst – der Coach erklärt und verknüpft sie.</p></details>
-    <details><summary>Gesundheits-Check</summary><p>Schnitt der letzten 7 Tage (Schlaf: 14 Tage) gegen deine eigenen Werte der bis zu 60 Tage davor: Ruhepuls (auffällig ab +4 bpm, Arzt ab +8 bpm über eine Woche oder dauerhaft über 90), HRV (auffällig ab −12 %), Atemfrequenz (Infekt-Frühzeichen), Schlaf (Hinweis unter 6 Std.). Dazu feste Richtwerte: Schlafrhythmus (Schwankung über 60 Min.), Blutsauerstoff (mehrere Nächte unter 92 % → Schlafapnoe abklären), Hauttemperatur (mehrere Nächte über +0,5 °C), Bewegung (WHO: 150 Min./Woche) und Schritte (ab 8.000 am Tag gut).</p></details>
+    <details><summary>Gesundheits-Check</summary><p>Schnitt der letzten 7 Tage (Schlaf: 14 Tage) gegen deine eigenen Werte der bis zu 60 Tage davor: Ruhepuls (auffällig ab +4 bpm, Arzt ab +8 bpm über eine Woche oder dauerhaft über 90), HRV (auffällig ab −12 %), Atemfrequenz (Infekt-Frühzeichen), Schlaf (Hinweis unter 6 Std.). Dazu feste Richtwerte: Schlafrhythmus (SRI der letzten 14 Tage unter 60, Ziel ab 80), Blutsauerstoff (mehrere Nächte unter 92 % → Schlafapnoe abklären), Hauttemperatur (mehrere Nächte über +0,5 °C), Bewegung (WHO: 150 Min./Woche) und Schritte (ab 8.000 am Tag gut).</p></details>
     <details><summary>Ernährung</summary><p>Verbrauch = dein Garmin-Gesamtverbrauch (Median der letzten 14 Tage), angepasst an den Ziel-Strain von heute (±3 % pro Strain-Punkt). Ziel: Abnehmen −18 % (an roten Tagen −10 %), Muskelaufbau +8 %. Eiweiß 1,4–2,0 g/kg (ISSN), Kohlenhydrate 3–7 g/kg je nach Belastung (ACSM), Fett mindestens 0,8 g/kg, Ballaststoffe 30 g, Wasser 35 ml/kg + 0,6 L pro Trainingsstunde, Koffein bis 8 Std. vor dem Schlafen. Bei BMI über 27 wird mit dem Normalgewicht gerechnet.</p></details>
-    <details><summary>Puls-Alter</summary><p>Ruhepuls, Schlafdauer und -rhythmus, Minuten in den Pulszonen 1–3 und 4–5, Krafttraining und Schritte der letzten 30 Tage – jeder Faktor verschiebt das Alter um wenige Jahre. Eine Schätzung, kein medizinischer Wert.</p></details>
+    <details><summary>Puls-Alter</summary><p>Ruhepuls, Schlafdauer, Schlafrhythmus (SRI über 30 Tage: 70 zählt neutral, je 20 Punkte mehr oder weniger 1 Jahr, höchstens ±1,5 Jahre), Minuten in den Pulszonen 1–3 und 4–5, Krafttraining und Schritte der letzten 30 Tage – jeder Faktor verschiebt das Alter um wenige Jahre. Eine Schätzung, kein medizinischer Wert.</p></details>
     <p class="muted small" style="margin-top:10px">Puls ist kein Medizinprodukt. Bei Beschwerden zum Arzt.</p>
   </section>
 

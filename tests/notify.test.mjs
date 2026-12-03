@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { makeDemoStore } from '../app/demo.js';
 import * as E from '../app/engine.js';
-import { dueMessages, localNow, needsNightWatch, planRun, seal, unseal } from '../sync/notify.mjs';
+import { dueMessages, localNow, morningReport, needsNightWatch, planRun, seal, sleepScoreLine, unseal } from '../sync/notify.mjs';
 
 const store = makeDemoStore({ now: new Date('2026-11-09T16:30:00') });
 const model = E.analyze(store, {});
@@ -28,6 +28,28 @@ test('Morgens kommt der Morgenbericht genau einmal', () => {
   assert.ok(!dueMessages(model, at(7, 30), { morning: today }).some((x) => x.kind === 'morning'));
   assert.ok(!dueMessages(model, at(15), {}).some((x) => x.kind === 'morning'));
   assert.deepEqual(dueMessages(model, at(8, 0, E.addDays(today, 1)), {}), []);
+});
+
+test('Morgenbericht nennt Puls\' eigenen Schlaf-Score als Satz – auch in der Kurzfassung', () => {
+  const d = model.days[model.days.length - 1];
+  const sc = d.sleepScore;
+  assert.ok(sc && sc.value >= 0 && sc.value <= 100);
+  const m = dueMessages(model, at(7, 30), {}).find((x) => x.kind === 'morning');
+  assert.match(m.body, /^Schlaf-Score \d+ \((sehr hoch|hoch|mittel|niedrig|sehr niedrig)\)( – größter Abzug: .+)?\.$/m);
+  assert.ok(m.body.includes(`Schlaf-Score ${sc.value} (${sc.label})`));
+  // Reihenfolge: erst Schlaf, dann Score, dann Körperwerte
+  const lines = m.body.split('\n');
+  assert.ok(lines.findIndex((l) => l.startsWith('Schlaf-Score')) === lines.findIndex((l) => l.startsWith('Schlaf ')) + 1, m.body);
+  const short = morningShort(model);
+  assert.match(short.body, new RegExp(`Schlaf-Score ${sc.value}`));
+  // großer Abzug kommt als Grund dazu, kleiner nicht
+  assert.equal(sleepScoreLine({ sleepScore: { value: 52, label: 'niedrig', top: { minus: 12, why: '2 Std. 5 Min. weniger geschlafen als dein Bedarf' } } }), 'Schlaf-Score 52 (niedrig) – größter Abzug: 2 Std. 5 Min. weniger geschlafen als dein Bedarf.');
+  assert.equal(sleepScoreLine({ sleepScore: { value: 91, label: 'sehr hoch', top: { minus: 3, why: 'x' } } }), 'Schlaf-Score 91 (sehr hoch).');
+  assert.equal(sleepScoreLine({ sleepScore: null }), '');
+  // ohne Score (keine Nacht) kein leerer Satz
+  const copy = structuredClone(model);
+  copy.days[copy.days.length - 1].sleepScore = null;
+  assert.doesNotMatch(morningReport(copy).body, /Schlaf-Score/);
 });
 
 test('Nachmittags kommt ein Hinweis zum Trainingsziel', () => {

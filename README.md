@@ -4,6 +4,10 @@ Eine private iPhone-App (Web-App für den Home-Bildschirm), die deine Garmin-Dat
 und so auswertet wie Whoop:
 
 - **Recovery, Strain, Schlaf** als leuchtende Ringe, mit Tagesziel und Schlafplaner.
+- **Eigener Schlaf-Score** (0–100) mit Beiträgern wie bei Oura: Dauer gegen deinen Bedarf, Effizienz,
+  Unterbrechungen, Tief- und REM-Schlaf gegen deinen eigenen Schnitt, Regelmäßigkeit und Timing – der
+  größte Abzug steht als Satz dabei. Dazu **Schlaf-Regelmäßigkeit (SRI)**, dein **Chronotyp** und
+  dein **sozialer Jetlag** (Schlafmitte am Wochenende gegen unter der Woche).
 - **Dein Bericht – wie beim Arzt, passend zur Uhrzeit:** Der KI-Coach schaut sich alle deine Werte an
   (Nacht, Tag bis jetzt, Trends der letzten Wochen, Morgen-Check, deine Angaben zu Ziel, Essen und Gesundheit)
   und schreibt je nach Tageszeit: **morgens** (4–11 Uhr) Nacht, Erholung und Plan für heute, **mittags**
@@ -79,7 +83,7 @@ und so auswertet wie Whoop:
     Wahrscheinlichkeit. Deine Angaben gehen verschlüsselt zum Abruf, damit die Morgen-Push dasselbe
     Modell nutzt. Eine Schätzung, keine Diagnose.
 - **Gesundheits-Check:** deine letzten 7 Tage gegen deine eigenen 2 Monate davor (Ruhepuls, HRV,
-  Atmung, Schlaf), dazu Schlafrhythmus, Blutsauerstoff, Hauttemperatur, Bewegung und Schritte gegen
+  Atmung, Schlaf), dazu Schlafrhythmus (SRI), Blutsauerstoff, Hauttemperatur, Bewegung und Schritte gegen
   feste Richtwerte – wie ein Arzt auf Trends schaut.
 - **KI-Coach im Chat** (Claude): „Wie bin ich heute drauf?“, „Mach mir einen Trainingsplan“ – er kennt
   deine Daten, schlägt einzelne Tage nach und kann Morgen-Check und Einstellungen für dich eintragen.
@@ -87,7 +91,7 @@ und so auswertet wie Whoop:
   Daten von Garmin (ca. 1 Minute, mit sichtbarem Fortschritt). Fehlt morgens die Nacht noch, wartet
   die Morgenwache darauf und holt sie, sobald sie bei Garmin ist – auch bei geschlossener App.
 - **Benachrichtigungen** (jede einzeln abschaltbar, je höchstens einmal am Tag):
-  - **Morgenbericht**, sobald die Nacht da ist (ab 4 Uhr): Recovery, Schlaf, HRV und Ruhepuls gegenüber
+  - **Morgenbericht**, sobald die Nacht da ist (ab 4 Uhr): Recovery, Schlaf mit Schlaf-Score, HRV und Ruhepuls gegenüber
     deinem Normalbereich, Training für heute, Schlafenszeit (bei Infekt-Zeichen als Frühwarnung).
     Kommt die Nacht erst nach 11 Uhr an, gibt es eine Kurzfassung – meist in der Mittags-Nachricht
   - mittags: „Erst 1.200 Schritte – sonst bist du um diese Zeit bei etwa 2.600“ (gegen den Median
@@ -237,11 +241,11 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
 - **Garmin liefert nur Messwerte, die Auswertung macht Puls:** übernommen werden Puls, HRV, Atmung,
   Hauttemperatur, SpO₂, Schlafphasen, Schritte, Aktivitäten (Dauer, Puls) und der Stresswert der Uhr
   (aus der HRV gemessen). Garmins eigene Bewertungen – Body Battery, Training Readiness, Trainingszustand,
-  Schlaf-Score, HRV-Status und -Normalband, Trainingseffekt und -last, VO₂max-Schätzung, Laktatschwelle,
+  Garmins Schlaf-Score, HRV-Status und -Normalband, Trainingseffekt und -last, VO₂max-Schätzung, Laktatschwelle,
   Trainingsvorschläge – nutzt Puls bewusst **nicht** und speichert sie auch nicht (ältere Daten räumt der
   nächste Abruf einmalig auf). Bis 5 eigene Nächte da sind, zeigt die HRV „lernt noch“ und die Recovery
   stützt sich bis dahin auf den Schlaf.
-  Recovery, Strain, Schlafbedarf, Trainings-Empfehlung, Infekt-Modell, Puls-Alter und Lifestyle-Einflüsse
+  Recovery, Strain, Schlaf-Score, Schlafbedarf, Trainings-Empfehlung, Infekt-Modell, Puls-Alter und Lifestyle-Einflüsse
   rechnet Puls selbst; der KI-Coach (Claude) wertet auf dieser Grundlage aus.
 
 - **Dein ganzer Verlauf seit Tag 1:** Der erste Abruf holt 90 Tage. Ältere Tage lädt ein Start von
@@ -318,7 +322,7 @@ Am Schreibtisch zählt die Uhr kaum Schritte, weil der Arm still bleibt. Zwei We
 
 ```
 app/          Web-App (ohne Build-Schritt, ohne externe Bibliotheken)
-  engine.js   Auswertung: Recovery, Strain, Schlafbedarf, Puls-Alter, Coach-Kontext
+  engine.js   Auswertung: Recovery, Strain, Schlafbedarf, Schlaf-Score, SRI, Puls-Alter, Coach-Kontext
   app.js      Oberfläche
   sport.js    Sportarten wie auf der Garmin-Uhr + alle Messwerte je Einheit
   food.js     Essens-Tagebuch: Nährwerte, Tages-Check, Woche, Zusammenhang mit Recovery

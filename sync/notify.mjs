@@ -292,7 +292,14 @@ const pct = (v, ref) => (v != null && ref ? Math.round(100 * (v / ref - 1)) : nu
 const signed = (n, unit = '') => `${n >= 0 ? '+' : '−'}${Math.abs(n)}${unit}`;
 const zoneDot = { green: '💚', yellow: '💛', red: '❤️' };
 
-/** Morgenbericht als Push: Recovery, Nacht, Körperwerte gegenüber deinem Normalbereich, Training, Schlafenszeit. */
+/** Schlaf-Score als Satz (Puls' eigener Score, wie in der App): „Schlaf-Score 78 (hoch) – größter Abzug: …“. */
+export function sleepScoreLine(d) {
+  const sc = d?.sleepScore;
+  if (!sc) return '';
+  return `Schlaf-Score ${sc.value} (${sc.label})${sc.top && sc.top.minus >= 4 ? ` – größter Abzug: ${sc.top.why}` : ''}.`;
+}
+
+/** Morgenbericht als Push: Recovery, Nacht, Schlaf-Score, Körperwerte gegenüber deinem Normalbereich, Training, Schlafenszeit. */
 export function morningReport(model, i = model.days.length - 1) {
   const d = model.days[i];
   const ill = d.ill?.level ?? 0;
@@ -304,6 +311,8 @@ export function morningReport(model, i = model.days.length - 1) {
   const rd = d.rhr != null && d.base?.rhr ? round(d.rhr - d.base.rhr.mean) : null;
   const body = [d.hrv != null ? `HRV ${round(d.hrv)} ms${hp != null ? ` (${signed(hp, ' %')})` : ''}` : '', d.rhr != null ? `Ruhepuls ${round(d.rhr)}${rd != null ? ` (${signed(rd)})` : ''}` : ''].filter(Boolean).join(' · ');
   if (sleep) lines.push(sleep);
+  const ss = sleepScoreLine(d);
+  if (ss) lines.push(ss);
   if (body) lines.push(body);
   let title;
   if (ill >= 2) {
@@ -336,6 +345,7 @@ export function morningShort(model, i = model.days.length - 1) {
   if (ill >= 2 || d.alarm) parts.push(full.body.split('\n')[0]);
   else {
     if (d.sleepMin != null) parts.push(`Schlaf ${E.fmtDur(d.sleepMin)} Std.`);
+    if (d.sleepScore) parts.push(`Schlaf-Score ${d.sleepScore.value}`);
     const plan = T.trainingPlan(model, i, { labels: model.labels || {} });
     const line = plan.kind === 'done' ? 'Training erledigt' : T.planLine(plan);
     if (line) parts.push(plan.kind === 'done' ? line : `Training: ${line}`);
@@ -718,6 +728,7 @@ export function widgetPayload(model) {
     zone: d.zone,
     recY: prev?.recovery ?? null,
     sleep: d.perf == null ? null : Math.round(d.perf),
+    sleepScore: d.sleepScore ? d.sleepScore.value : null, // Puls' eigener Schlaf-Score (0–100)
     sleepMin: r0(d.sleepMin),
     needMin: r0(sp.need.total),
     strain: r1(d.strain),

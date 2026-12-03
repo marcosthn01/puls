@@ -267,6 +267,246 @@ export function needForNight(j, days, S, { strain: strainNow = null } = {}) {
   return { base, strain, debt, recovery, nap, total: base + strain + debt + recovery - nap };
 }
 
+// ---------------------------------------------------------------- Schlaf-Regelmäßigkeit (SRI) und Chronotyp
+
+const NOON = 720; // eine Nacht = Fenster von 12 Uhr am Vortag bis 12 Uhr (Minuten relativ zu Mitternacht)
+export const SRI_GOAL = 80;
+
+/**
+ * Schlaf einer Nacht als Minuten-Abschnitte im Fenster 0…1440 (12 Uhr am Vortag bis 12 Uhr): von bed bis wake,
+ * an Detail-Tagen ohne die Wachphasen aus ``levels``. Nickerchen fehlen – Garmin liefert für sie keine Uhrzeit.
+ */
+export function asleepIntervals(sl) {
+  if (!sl || !isNum(sl.bed) || !isNum(sl.wake) || sl.wake <= sl.bed) return null;
+  const start = sl.bed + NOON;
+  const a = clamp(start, 0, 1440);
+  const b = clamp(sl.wake + NOON, 0, 1440);
+  if (b <= a) return null;
+  let iv = [[a, b]];
+  for (const l of Array.isArray(sl.levels) ? sl.levels : []) {
+    if (!isLevel(l) || l[2] !== 3) continue;
+    const x = start + l[0]; // levels: Minuten ab dem Einschlafen
+    const y = start + l[1];
+    iv = iv.flatMap(([p, q]) => (y <= p || x >= q ? [[p, q]] : [[p, Math.max(p, x)], [Math.min(q, y), q]].filter(([u, v]) => v > u)));
+  }
+  return iv;
+}
+const ivLen = (iv) => iv.reduce((s, [a, b]) => s + b - a, 0);
+function ivOverlap(A, B) {
+  let s = 0;
+  for (const [a, b] of A) for (const [c, e] of B) s += Math.max(0, Math.min(b, e) - Math.max(a, c));
+  return s;
+}
+/** Minuten, in denen du in zwei aufeinanderfolgenden Nächten (24 Std. versetzt) im selben Zustand warst (beide Schlaf oder beide wach). */
+export const sriAgree = (A, B) => 1440 - (ivLen(A) + ivLen(B) - 2 * ivOverlap(A, B));
+
+/**
+ * Sleep Regularity Index (Phillips 2017): SRI = −100 + 200 ÷ (M · (N − 1)) · Σδ – δ = 1, wenn eine Minute
+ * im selben Zustand ist wie 24 Std. davor, M = 1440 Minuten, N − 1 = Paare aufeinanderfolgender Nächte.
+ * ``agrees``: gleiche Minuten je Paar (fehlende Paare zählen nicht). 100 = jeden Tag genau gleich, 0 = Zufall.
+ */
+export function sriFrom(agrees) {
+  const v = agrees.filter(isNum);
+  return v.length ? -100 + (200 * v.reduce((s, x) => s + x, 0)) / (1440 * v.length) : null;
+}
+
+/** SRI über die letzten ``n`` Nächte bis Tag i (``cur`` = Tag i, falls noch nicht in ``days``); mindestens ``minPairs`` Paare. */
+function sriWindow(days, i, n, cur = days[i], minPairs = Math.ceil((n - 1) * 0.6)) {
+  const agrees = [];
+  for (let k = Math.max(1, i - n + 2); k <= i; k++) {
+    const v = (k === i ? cur : days[k])?.sriAgree;
+    if (isNum(v)) agrees.push(v);
+  }
+  return agrees.length >= minPairs ? Math.round(sriFrom(agrees)) : null;
+}
+
+/** SRI eines Zeitraums aus einem fertigen Modell (z. B. 30 Tage fürs Puls-Alter). */
+export function sriSpan(model, i, n) {
+  return sriWindow(model.days, i, n);
+}
+
+/** Chronotyp nach Schlafmitte an freien Tagen (MSF_sc, Roenneberg) – 5 Stufen. Grenzen in Minuten nach Mitternacht. */
+export const CHRONOTYPES = [
+  { max: 150, key: 'early2', label: 'Ausgeprägter Frühtyp', short: 'Sehr früh' },
+  { max: 210, key: 'early', label: 'Leichter Frühtyp', short: 'Früh' },
+  { max: 270, key: 'mid', label: 'Normaltyp', short: 'Mittel' },
+  { max: 330, key: 'late', label: 'Leichter Spättyp', short: 'Spät' },
+  { max: Infinity, key: 'late2', label: 'Ausgeprägter Spättyp', short: 'Sehr spät' },
+];
+
+/**
+ * Chronotyp nach Roenneberg (MCTQ) aus den Nächten der letzten 6 Wochen bis Tag i: Schlafmitte an freien Tagen
+ * (Nächte auf Samstag und Sonntag, MSF) und an Arbeitstagen (MSW), Median. Wer frei länger schläft, holt Schlaf nach –
+ * das rechnet MSF_sc = MSF − (SD_frei − SD_Woche) ÷ 2 heraus (SD_Woche = (5 · SD_Arbeit + 2 · SD_frei) ÷ 7).
+ * Sozialer Jetlag = |MSF − MSW|. Ab 3 freien und 6 Arbeitsnächten.
+ */
+export function chronotype(days, i = days.length - 1, span = 42) {
+  const work = [];
+  const free = [];
+  for (let k = Math.max(0, i - span + 1); k <= i; k++) {
+    const s = days[k]?.sleep;
+    if (!s || !isNum(s.bed) || !isNum(s.wake) || s.wake <= s.bed) continue;
+    const wd = weekday(days[k].date);
+    (wd === 0 || wd === 6 ? free : work).push({ mid: (s.bed + s.wake) / 2, len: s.wake - s.bed });
+  }
+  if (free.length < 3 || work.length < 6) return { ready: false, nFree: free.length, nWork: work.length };
+  const msf = median(free.map((x) => x.mid));
+  const msw = median(work.map((x) => x.mid));
+  const sdf = median(free.map((x) => x.len));
+  const sdw = median(work.map((x) => x.len));
+  const sdWeek = (5 * sdw + 2 * sdf) / 7;
+  const msfSc = sdf > sdw ? msf - (sdf - sdWeek) / 2 : msf;
+  const type = CHRONOTYPES.find((c) => msfSc < c.max);
+  return { ready: true, msf: Math.round(msf), msw: Math.round(msw), msfSc: Math.round(msfSc), sdf: Math.round(sdf), sdw: Math.round(sdw), jetlag: Math.round(Math.abs(msf - msw)), type: type.key, label: type.label, short: type.short, nFree: free.length, nWork: work.length };
+}
+
+// ---------------------------------------------------------------- Schlaf-Score (eigener, keine Garmin-Bewertung)
+
+/** Gewichte der Beiträger (zusammen 100). Fehlt ein Beiträger, verteilt Puls sein Gewicht auf die anderen. */
+export const SLEEP_WEIGHTS = { dur: 35, eff: 15, wake: 15, deep: 10, rem: 10, reg: 10, timing: 5 };
+const STAGE_PRIOR = { deep: { mean: 16, sd: 5 }, rem: { mean: 21, sd: 5 } }; // Startwerte am Handgelenk, zählen wie 5 Nächte
+export const SLEEP_LEVELS = [
+  { min: 85, key: 'veryhigh', label: 'sehr hoch' },
+  { min: 70, key: 'high', label: 'hoch' },
+  { min: 55, key: 'mid', label: 'mittel' },
+  { min: 40, key: 'low', label: 'niedrig' },
+  { min: -Infinity, key: 'verylow', label: 'sehr niedrig' },
+];
+export const sleepLevel = (v) => (isNum(v) ? SLEEP_LEVELS.find((l) => v >= l.min) : null);
+
+/** Hat die Nacht Schlafphasen? (Tief, REM und Leicht von Garmin – fehlen sie oder sind alle 0, zählt der Phasenanteil nicht.) */
+export const hasStages = (sl) => !!sl && isNum(sl.deep) && isNum(sl.rem) && sl.deep + sl.rem + (isNum(sl.light) ? sl.light : 0) > 0;
+
+/**
+ * Deine Basis für Tief- und REM-Anteil (%) aus den Nächten der 30 Tage vor Tag i – gemischt mit Startwerten
+ * (Tief 16 ± 5 %, REM 21 ± 5 %), die wie 5 Nächte zählen. ``own`` = Zahl deiner Nächte.
+ */
+export function stageBaseline(days, i) {
+  const out = {};
+  for (const key of ['deep', 'rem']) {
+    const v = [];
+    for (let k = Math.max(0, i - 30); k < i; k++) {
+      const x = days[k];
+      if (x?.sleep && hasStages(x.sleep) && isNum(x.stages?.[key])) v.push(x.stages[key]);
+    }
+    const p = STAGE_PRIOR[key];
+    const n = v.length;
+    const m = n ? (n * mean(v) + PRIOR_WEIGHT * p.mean) / (n + PRIOR_WEIGHT) : p.mean;
+    const s2 = n >= 3 ? ((n - 1) * sd(v) ** 2 + PRIOR_WEIGHT * p.sd ** 2) / (n - 1 + PRIOR_WEIGHT) : p.sd ** 2;
+    out[key] = { mean: m, sd: Math.max(2.5, Math.sqrt(s2)), own: n };
+  }
+  return out;
+}
+
+/** Gewichte auf ganze Punkte verteilen, die genau ``total`` ergeben (größte Reste zuerst). */
+function apportion(values, total) {
+  const fl = values.map(Math.floor);
+  let rest = total - fl.reduce((s, v) => s + v, 0);
+  const order = values.map((v, k) => [v - fl[k], k]).sort((a, b) => b[0] - a[0]);
+  for (let j = 0; rest > 0 && j < order.length; j++, rest--) fl[order[j][1]]++;
+  return fl;
+}
+
+const minText = (m) => (Math.abs(m) < 120 ? `${Math.round(Math.abs(m))} Min.` : fmtDurLong(Math.abs(m)));
+
+/**
+ * Eigener Schlaf-Score 0–100 einer Nacht – aus Messwerten, nicht aus Garmins Bewertung. Beiträger (Punkte):
+ * Dauer gegen deinen Bedarf 35, Effizienz 15, Unterbrechungen (Wachphasen und Wachminuten) 15, Tief- und REM-Anteil
+ * je 10 (z-Wert gegen deine 30-Tage-Basis statt fester Grenzen), Regelmäßigkeit (SRI der letzten 7 Tage) 10 und
+ * Timing (Schlafmitte gegen deinen Chronotyp) 5. Fehlt ein Teil (z. B. Nacht ohne Phasen), wird umgewichtet.
+ * Die Punkte der Beiträger ergeben zusammen genau den Score. ``model`` braucht nur ``days`` bis zum Vortag.
+ */
+export function sleepScore(d, model) {
+  const sl = d?.sleep;
+  if (!sl || !isNum(d.sleepMin) || !isNum(d.need?.total) || d.need.total <= 0) return null;
+  const days = model?.days || [];
+  const i = isNum(d.i) ? d.i : days.length;
+  const parts = [];
+  const add = (key, label, f, value, sub, why) => parts.push({ key, label, f: clamp(f, 0, 1), value, sub, why });
+
+  // Dauer gegen Bedarf
+  const r = d.sleepMin / d.need.total;
+  const short = d.need.total - d.sleepMin;
+  add('dur', 'Dauer', 1 - 2.5 * (1 - r), `${fmtDur(d.sleepMin)} Std.`, `von ${fmtDur(d.need.total)} Std. Bedarf · ${Math.round(100 * Math.min(1, r))} %`, short >= 1 ? `${minText(short)} weniger geschlafen als dein Bedarf` : 'Bedarf gedeckt');
+
+  // Effizienz: Anteil Schlaf an der Zeit vom Einschlafen bis zum Aufwachen
+  if (isNum(d.eff) && isNum(d.inBed)) {
+    add('eff', 'Effizienz', (d.eff - 0.75) / 0.2, `${Math.round(d.eff * 100)} %`, `${fmtDurLong(d.inBed - d.sleepMin)} wach zwischen Einschlafen und Aufwachen`, `nur ${Math.round(d.eff * 100)} % der Nacht geschlafen`);
+  }
+
+  // Unterbrechungen: Wachphasen (Garmin awakeCount) und Wachminuten nach dem Einschlafen
+  const lv = Array.isArray(sl.levels) ? sl.levels.filter((l) => isLevel(l) && l[2] === 3) : [];
+  const waso = isNum(sl.awake) ? sl.awake / 60 : lv.length ? lv.reduce((s, l) => s + l[1] - l[0], 0) : null;
+  const count = isNum(sl.awakeCount) ? sl.awakeCount : lv.length ? lv.length : null;
+  if (waso != null || count != null) {
+    const pc = count != null ? clamp((count - 1) / 6, 0, 1) : null;
+    const pw = waso != null ? clamp((waso - 15) / 45, 0, 1) : null;
+    const pen = pc != null && pw != null ? (pc + pw) / 2 : pc ?? pw;
+    const phases = count != null ? `${count} ${count === 1 ? 'Wachphase' : 'Wachphasen'}` : null;
+    const awake = waso != null ? `${Math.round(waso)} Min. wach` : null;
+    const why = `${[phases, awake].filter(Boolean).join(', ')} nach dem Einschlafen`;
+    // Anzeige: Wert und Unterzeile ohne Doppelung („2 Wachphasen · 36 Min. wach nach dem Einschlafen“)
+    add('wake', 'Unterbrechungen', 1 - pen, phases || awake, phases && awake ? `${awake} nach dem Einschlafen` : 'nach dem Einschlafen', why);
+  }
+
+  // Tief und REM gegen deine eigene Basis
+  if (hasStages(sl)) {
+    const base = d.stageBase || stageBaseline(days, i);
+    for (const [key, label, word] of [['deep', 'Tiefschlaf', 'Tiefschlaf'], ['rem', 'REM-Schlaf', 'REM-Schlaf']]) {
+      const p = d.stages?.[key];
+      if (!isNum(p)) continue;
+      const b = base[key];
+      const z = (p - b.mean) / b.sd;
+      const ref = b.own >= 7 ? `sonst ${Math.round(b.mean)} %` : `Basis ${Math.round(b.mean)} % (lernt noch, ${b.own} ${b.own === 1 ? 'Nacht' : 'Nächte'})`;
+      add(key, label, z >= 0 ? 1 : 1 + 0.4 * z, `${Math.round(p)} %`, ref, `weniger ${word} als sonst (${Math.round(p)} % statt ${Math.round(b.mean)} %)`);
+    }
+  }
+
+  // Regelmäßigkeit: SRI der letzten 7 Tage; der Satz nennt, was heute Nacht anders war
+  if (isNum(d.sri)) {
+    const prev = days.slice(Math.max(0, i - 14), i).map((x) => x?.sleep).filter((s) => s && isNum(s.bed) && isNum(s.wake));
+    let why = `unregelmäßige Schlafzeiten in den letzten 7 Tagen (SRI ${d.sri}, Ziel ab ${SRI_GOAL})`;
+    if (prev.length >= 5 && isNum(sl.bed) && isNum(sl.wake)) {
+      const db = sl.bed - median(prev.map((s) => s.bed));
+      const dw = sl.wake - median(prev.map((s) => s.wake));
+      if (Math.max(Math.abs(db), Math.abs(dw)) >= 30) {
+        why = Math.abs(db) >= Math.abs(dw) ? `${minText(db)} ${db > 0 ? 'später' : 'früher'} eingeschlafen als sonst` : `${minText(dw)} ${dw > 0 ? 'später' : 'früher'} aufgewacht als sonst`;
+      }
+    }
+    add('reg', 'Regelmäßigkeit', (d.sri - 40) / 40, `SRI ${d.sri}`, `letzte 7 Tage · Ziel ab ${SRI_GOAL}`, why);
+  }
+
+  // Timing: Schlafmitte gegen deinen Chronotyp (aus den Nächten davor)
+  const ch = chronotype(days, i - 1);
+  if (ch.ready && isNum(sl.bed) && isNum(sl.wake)) {
+    const mid = (sl.bed + sl.wake) / 2;
+    const dm = mid - ch.msfSc;
+    add('timing', 'Timing', 1 - (Math.abs(dm) - 60) / 120, `Mitte ${fmtClock(mid)}`, `dein Chronotyp: ${fmtClock(ch.msfSc)}`, `Schlafmitte ${minText(dm)} ${dm < 0 ? 'früher' : 'später'} als dein Chronotyp (${fmtClock(ch.msfSc)})`);
+  }
+
+  // Umgewichten und auf ganze Punkte verteilen: Summe der Beiträger = Score
+  const wsum = parts.reduce((s, p) => s + SLEEP_WEIGHTS[p.key], 0);
+  const maxes = apportion(parts.map((p) => (100 * SLEEP_WEIGHTS[p.key]) / wsum), 100);
+  parts.forEach((p, k) => {
+    p.max = maxes[k];
+    p.points = clamp(Math.round(p.f * p.max), 0, p.max);
+    p.minus = p.max - p.points;
+  });
+  const value = parts.reduce((s, p) => s + p.points, 0);
+  const lvl = sleepLevel(value);
+  const top = parts.filter((p) => p.minus >= 2).sort((a, b) => b.minus - a.minus)[0] || null;
+  return {
+    value,
+    level: lvl.key,
+    label: lvl.label,
+    parts,
+    missing: Object.keys(SLEEP_WEIGHTS).filter((k) => !parts.some((p) => p.key === k)),
+    reweighted: wsum < 100,
+    top: top ? { key: top.key, minus: top.minus, why: top.why } : null,
+    text: top ? `−${top.minus} P.: ${top.why}` : null,
+  };
+}
+
 // ---------------------------------------------------------------- Tagesberechnung
 
 export function zoneOf(rec) {
@@ -401,6 +641,14 @@ function computeDay(i, date, raw, days, S) {
   d.need = needForNight(i, days, S);
   d.perf = sl ? clamp((100 * d.sleepMin) / d.need.total, 0, 100) : null;
 
+  // Regelmäßigkeit (SRI, 7 und 14 Tage) und eigener Schlaf-Score mit Beiträgern
+  d.sleepIv = asleepIntervals(sl);
+  d.sriAgree = d.sleepIv && days[i - 1]?.sleepIv ? sriAgree(days[i - 1].sleepIv, d.sleepIv) : null;
+  d.sri = sriWindow(days, i, 7, d);
+  d.sri14 = sriWindow(days, i, 14, d);
+  d.stageBase = stageBaseline(days, i);
+  d.sleepScore = sl ? sleepScore(d, { days }) : null;
+
   // Basiswerte der letzten 30 Tage (ohne heute). HRV erst ab 5 eigenen Nächten – vorher „lernt noch“
   // (kein Garmin-Normalband als Ersatz: Puls rechnet jede Bewertung selbst)
   const lnHist = win(30, (x) => (x.hrv ? Math.log(x.hrv) : null));
@@ -492,19 +740,6 @@ function computeDay(i, date, raw, days, S) {
   }
   const rhr3 = span(3, (x) => x.rhr);
   d.rhr3 = rhr3.length >= 2 ? mean(rhr3) : null;
-
-  const nights = [];
-  for (let k = Math.max(0, i - 6); k <= i; k++) {
-    const s = k === i ? sl : days[k].sleep;
-    if (s && isNum(s.bed) && isNum(s.wake)) nights.push(s);
-  }
-  if (nights.length >= 4) {
-    d.sdBed = sd(nights.map((n) => n.bed));
-    d.sdWake = sd(nights.map((n) => n.wake));
-    d.consistency = Math.round(clamp(100 - (1.2 * (d.sdBed + d.sdWake)) / 2, 0, 100));
-  } else {
-    d.consistency = null;
-  }
 
   // Schlafschuld als Speicher (Basis − Schlaf − Nickerchen, verblasst jede Nacht): dieselbe Größe wie der Zuschlag im Bedarf
   const prev = days[i - 1];
@@ -919,16 +1154,27 @@ export function buildInsights(model, i, journal = null) {
       const late = d.sleep.bed - median(beds);
       if (late >= 45) add('info', 'Später eingeschlafen', `${fmtDurLong(late)} später als üblich.`, 6);
     }
-    if (d.stages.deep != null && d.stages.deep < 12) add('info', 'Wenig Tiefschlaf', `Nur ${pct(d.stages.deep)}. Hilft: kühles Zimmer, kein Alkohol oder Sport spät abends.`, 6);
-    if (d.stages.rem != null && d.stages.rem < 15) add('info', 'Wenig REM-Schlaf', `Nur ${pct(d.stages.rem)}. Kommt vor allem morgens – länger schlafen hilft.`, 7);
+    // Tief und REM gegen deine eigene Basis (keine festen Grenzen: am Handgelenk wären das Dauerwarnungen)
+    const low = (key) => {
+      const b = d.stageBase?.[key];
+      const v = d.stages?.[key];
+      return hasStages(d.sleep) && isNum(v) && b && b.own >= 7 && (v - b.mean) / b.sd <= -1.5 ? Math.round(b.mean) : null;
+    };
+    const deepRef = low('deep');
+    const remRef = low('rem');
+    if (deepRef != null) add('info', 'Weniger Tiefschlaf als sonst', `${pct(d.stages.deep)} statt sonst ${deepRef} %. Hilft: kühles Zimmer, kein Alkohol oder Sport spät abends.`, 6);
+    if (remRef != null) add('info', 'Weniger REM-Schlaf als sonst', `${pct(d.stages.rem)} statt sonst ${remRef} %. REM kommt vor allem morgens – länger schlafen hilft.`, 7);
+    const sc = d.sleepScore;
+    // Score-Warnung nur, wenn der Grund nicht schon „Zu wenig Schlaf“ ist (sonst zweimal dieselbe Aussage)
+    if (sc && sc.value < 55 && sc.top && !(sc.top.key === 'dur' && d.perf < 85)) add('warn', `Schlaf-Score ${sc.value} – ${sc.label}`, `Größter Abzug: ${sc.top.why}.`, 3);
   }
   if (d.sleepDebt != null) {
     if (d.sleepDebt >= 180) add('warn', 'Schlafschuld', `Dir fehlen ${fmtDurLong(d.sleepDebt)} Schlaf – dein Bedarf steigt deshalb um ${debtExtra(d.debtRaw)} Min. Ein paar Abende früher ins Bett.`, 3);
     else if (d.sleepDebt < 30) add('good', 'Kaum Schlafschuld', 'Du hast zuletzt so viel geschlafen, wie du brauchst.', 8);
   }
-  if (d.consistency != null) {
-    if (d.consistency < 60) add('warn', 'Unregelmäßiger Schlaf', `Schlafzeiten schwanken um ±${Math.round((d.sdBed + d.sdWake) / 2)} Min. Feste Zeiten verbessern HRV und Tiefschlaf.`, 4);
-    else if (d.consistency >= 80) add('good', 'Sehr regelmäßiger Schlaf', 'Einer der stärksten Hebel für gute Recovery.', 8);
+  if (d.sri != null) {
+    if (d.sri < 60) add('warn', 'Unregelmäßiger Schlaf', `Schlaf-Regelmäßigkeit (SRI) ${d.sri} von 100 – Ziel ab ${SRI_GOAL}. Jeden Tag ähnliche Einschlaf- und Aufstehzeiten verbessern HRV und Tiefschlaf.`, 4);
+    else if (d.sri >= 85) add('good', 'Sehr regelmäßiger Schlaf', `SRI ${d.sri} – einer der stärksten Hebel für gute Recovery.`, 8);
   }
 
   const y = days[i - 1];
@@ -1030,9 +1276,9 @@ export function computeInfluences(days) {
       text: `Nach aktiven Tagen liegt deine Recovery bei ${pct(a)}, nach weniger Bewegung bei ${pct(b)}.`,
     }));
   }
-  test('consistency', (d) => (d.consistency == null ? null : d.consistency >= 75 ? true : d.consistency < 60 ? false : null), (a, b) => ({
+  test('sri', (d) => (d.sri == null ? null : d.sri >= SRI_GOAL ? true : d.sri < 65 ? false : null), (a, b) => ({
     title: 'Regelmäßige Schlafzeiten',
-    text: `In Wochen mit festem Rhythmus (Konstanz ≥ 75 %) liegt deine Recovery bei ${pct(a)}, bei unregelmäßigem Schlaf bei ${pct(b)}.`,
+    text: `In Wochen mit festem Rhythmus (SRI ab ${SRI_GOAL}) liegt deine Recovery bei ${pct(a)}, bei unregelmäßigem Schlaf (SRI unter 65) bei ${pct(b)}.`,
   }));
 
   return { ready: true, n: withRec.length, items: items.sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff)) };
@@ -1273,8 +1519,9 @@ export function healthAge(model, i = model.days.length - 1) {
     const y = sleepH < 7 ? clamp((7 - sleepH) * 1.2, 0, 3) : sleepH > 9 ? clamp((sleepH - 9) * 1, 0, 2) : -0.5;
     add('sleep', 'Schlafdauer', `${fmtDur(sleepH * 60)} Std.`, y, '7–9 Stunden pro Nacht sind ideal.');
   }
-  const cons = avg(all, (d) => d.consistency);
-  if (cons != null) add('consistency', 'Schlafrhythmus', `${Math.round(cons)} %`, clamp(-(cons - 70) / 20, -1.5, 1.5), 'Jeden Tag ähnliche Schlafzeiten, auch am Wochenende.');
+  // Schlafrhythmus: SRI über 30 Tage (UK Biobank: unregelmäßiger Schlaf sagt die Sterblichkeit stärker voraus als die Dauer)
+  const sri30 = sriWindow(model.days, i, 30, model.days[i], 14);
+  if (sri30 != null) add('sri', 'Schlafrhythmus', `SRI ${sri30}`, clamp((70 - sri30) / 20, -1.5, 1.5), `Jeden Tag ähnliche Einschlaf- und Aufstehzeiten, auch am Wochenende (Ziel: SRI ab ${SRI_GOAL}).`);
   const z13 = avg(full, (d) => (d.zoneMin ? d.zoneMin[0] + d.zoneMin[1] + d.zoneMin[2] : null));
   if (z13 != null) add('z13', 'Zonen 1–3 (Woche)', `${fmtDur(z13 * 7)} Std.`, clamp(1.2 - ((z13 * 7) / 150) * 1.4, -1.5, 1.2), 'Mindestens 2,5 Std. pro Woche mit leicht erhöhtem Puls (zügiges Gehen, lockeres Radeln).');
   const z45 = avg(full, (d) => (d.zoneMin ? d.zoneMin[3] + d.zoneMin[4] : null));
@@ -1586,11 +1833,11 @@ export function healthTrends(model, i = model.days.length - 1) {
   item('sleep', 'Schlaf (14 Tage)', 'Std.', sleepNow, sleepBase, { digits: 1, goodUp: true, warnAbs: 0.5, text: 'Erwachsene brauchen 7–9 Std. Dauerhaft unter 6 Std. erhöht Infekt-, Herz- und Stoffwechselrisiken.' });
   if (sleepNow != null && sleepNow < 6) flag('beobachten', 'sleep', 'Zu wenig Schlaf', `Seit 2 Wochen im Schnitt nur ${fmtDur(sleepNow * 60)} Std. – das bremst Erholung, Leistung und Abnehmen.`);
 
-  const beds = two.map((x) => x.sleep?.bed).filter(isNum);
-  if (beds.length >= 7) {
-    const spread = Math.round(sd(beds));
-    items.push({ key: 'rhythm', label: 'Schlafrhythmus', unit: 'Min.', value: spread, base: null, delta: null, status: spread > 60 ? 'watch' : spread <= 30 ? 'good' : 'ok', text: 'Wie stark deine Einschlafzeit schwankt (Standardabweichung). Unter 30 Min. ist ideal.', spread: true });
-    if (spread > 60) flag('beobachten', 'rhythm', 'Unregelmäßiger Schlafrhythmus', `Deine Einschlafzeit schwankt um ±${spread} Min. Feste Zeiten (auch am Wochenende) verbessern Tiefschlaf und HRV.`);
+  // Schlafrhythmus: Sleep Regularity Index der letzten 14 Tage (statt der Schwankung der Einschlafzeit)
+  const sri = days[i]?.sri14;
+  if (isNum(sri)) {
+    items.push({ key: 'rhythm', label: 'Schlafrhythmus (SRI)', unit: '', value: sri, base: null, delta: null, status: sri < 60 ? 'watch' : sri >= SRI_GOAL ? 'good' : 'ok', text: `Wie gleich deine Schlaf- und Wachzeiten von Tag zu Tag sind (Sleep Regularity Index, 14 Tage, 0–100). Ab ${SRI_GOAL} ist ideal.` });
+    if (sri < 60) flag('beobachten', 'rhythm', 'Unregelmäßiger Schlafrhythmus', `Deine Schlaf-Regelmäßigkeit (SRI) liegt bei ${sri} von 100 – Ziel ab ${SRI_GOAL}. Feste Zeiten (auch am Wochenende) verbessern Tiefschlaf und HRV.`);
   }
 
   const spo = two.map((x) => x.sleep?.spo2).filter(isNum);
@@ -1685,11 +1932,15 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
       isNum(s.awake) ? `Wach ${fmtN(s.awake / 60)} Min.` : null,
       isNum(s.awakeCount) ? `Wachphasen ${fmtN(s.awakeCount)}` : null,
       isNum(d.eff) ? `Effizienz ${fmtN(d.eff * 100)} %` : null,
-      isNum(d.consistency) ? `Konstanz ${fmtN(d.consistency)} %` : null,
+      isNum(d.sri) ? `Regelmäßigkeit SRI ${d.sri} (7 Tage)${isNum(d.sri14) ? `, ${d.sri14} (14 Tage)` : ''}` : null,
       `Schlafschuld ${fmtDur(d.sleepDebt || 0)} Std.`,
     ].filter(Boolean);
-    L(`Letzte Nacht: ${night.join(', ')}.`);
+    L(`Letzte Nacht: ${night.join(', ')}`.replace(/\.?$/, '.'));
+    const sc = d.sleepScore;
+    if (sc) L(`Schlaf-Score (von Puls berechnet, 0–100): ${sc.value} (${sc.label}) – ${sc.parts.map((p) => `${p.label} ${p.points}/${p.max}`).join(', ')}${sc.reweighted ? ' (umgewichtet, es fehlen Teile)' : ''}${sc.top ? `; größter Abzug ${sc.text}` : ''}.`);
   }
+  const ch = chronotype(model.days, i);
+  if (ch.ready) L(`Chronotyp: ${ch.label} (Schlafmitte an freien Tagen ${fmtClock(ch.msfSc)}, korrigiert um Nachholschlaf; an Arbeitstagen ${fmtClock(ch.msw)}), sozialer Jetlag ${fmtDur(ch.jetlag)} Std.${ch.jetlag >= 60 ? ' – ab 1 Std. ein Hinweis.' : ''}`);
   const v = vitals(model, i);
   L(`Körper-Check: ${v.items.map((x) => `${x.label} ${x.digits ? fmtN(x.value, 1) : fmtN(x.value)} ${x.unit} (${x.status})`).join(', ')}.`);
   if (d.load) L(`Trainingslast: akut/chronisch ${d.load.ratio.toFixed(2)} (optimal 0,8–1,3).`);
@@ -1732,12 +1983,12 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
   }
   L();
 
-  L('## Letzte 14 Tage (Datum | Recovery | HRV | Ruhepuls | Schlaf Std. | Schlaf-% | Strain | Schritte | Stress | Training | Morgen-Check des Vortags)');
+  L('## Letzte 14 Tage (Datum | Recovery | HRV | Ruhepuls | Schlaf Std. | Schlaf-% | Schlaf-Score (von Puls berechnet) | Strain | Schritte | Stress | Training | Morgen-Check des Vortags)');
   for (let k = Math.max(0, i - 13); k <= i; k++) {
     const x = model.days[k];
     const j = journal?.[addDays(x.date, -1)];
     const jtxt = j?._done ? JOURNAL_QUESTIONS.filter((q) => j[q.id]).map((q) => q.label).join('+') || 'nichts' : '';
-    L(`${wd(x.date)} ${x.date} | ${x.recovery ?? '–'} | ${fmtN(x.hrv)} | ${fmtN(x.rhr)} | ${x.sleepMin != null ? fmtDur(x.sleepMin) : '–'} | ${fmtN(x.perf)} | ${fmtN(x.strain, 1)} | ${fmtN(x.stats?.steps)} | ${fmtN(x.stats?.stress)} | ${x.acts.map((a) => `${Sp.activityTitle(a)}${Sp.activityTitle(a) !== Sp.sportLabel(a) ? ` (${Sp.sportLabel(a)})` : ''} ${Math.round(a.dur / 60)}′`).join(', ') || '–'} | ${jtxt}`);
+    L(`${wd(x.date)} ${x.date} | ${x.recovery ?? '–'} | ${fmtN(x.hrv)} | ${fmtN(x.rhr)} | ${x.sleepMin != null ? fmtDur(x.sleepMin) : '–'} | ${fmtN(x.perf)} | ${fmtN(x.sleepScore?.value)} | ${fmtN(x.strain, 1)} | ${fmtN(x.stats?.steps)} | ${fmtN(x.stats?.stress)} | ${x.acts.map((a) => `${Sp.activityTitle(a)}${Sp.activityTitle(a) !== Sp.sportLabel(a) ? ` (${Sp.sportLabel(a)})` : ''} ${Math.round(a.dur / 60)}′`).join(', ') || '–'} | ${jtxt}`);
   }
   const last30 = model.days.slice(Math.max(0, i - 29), i + 1);
   const m30 = (f) => mean(last30.map(f).filter(isNum));
@@ -1774,7 +2025,9 @@ export function dayDetails(model, date, journal = {}) {
           awakeMin: d.sleep.awake != null ? Math.round(d.sleep.awake / 60) : null,
           awakenings: d.sleep.awakeCount ?? null,
           efficiencyPct: d.eff != null ? Math.round(d.eff * 100) : null,
-          consistencyPct: d.consistency,
+          regularitySri7: d.sri,
+          regularitySri14: d.sri14,
+          sleepScore: d.sleepScore ? { value: d.sleepScore.value, level: d.sleepScore.label, parts: Object.fromEntries(d.sleepScore.parts.map((p) => [p.key, `${p.points}/${p.max} – ${p.value}`])), biggestDeduction: d.sleepScore.text } : null,
           respiration: d.resp,
           spo2: d.sleep.spo2 ?? null,
         }
@@ -1802,6 +2055,7 @@ export function daysTable(model, from, to, journal = {}) {
       rhr: d.rhr,
       sleepHours: d.sleepMin != null ? Math.round((d.sleepMin / 60) * 10) / 10 : null,
       sleepPerf: d.perf != null ? Math.round(d.perf) : null,
+      sleepScore: d.sleepScore?.value ?? null,
       strain: d.strain != null ? Math.round(d.strain * 10) / 10 : null,
       steps: d.stats?.steps ?? null,
       ...(d.pad ? { walkingPad: { steps: d.pad.total, addedToWatch: d.pad.added, minutes: d.pad.minutes } } : {}),
