@@ -152,38 +152,119 @@ export function resolveSettings(user = {}, profile = {}, rawDays = [], year = ne
   let observed = actMax.length >= 2 ? actMax[1] : actMax[0] ?? null;
   if (observed) observed = Math.min(observed, tanaka + 15);
   const maxHrAuto = Math.max(tanaka, observed || 0);
-  const garminNeeds = rawDays.slice(-30).map((d) => d.sleep?.need).filter(isNum);
-  const sleepNeedAuto = garminNeeds.length ? Math.round(median(garminNeeds)) : 480;
+  // Schlafbedarf: von dir eingestellt oder aus deinen freien Nächten gelernt (setzt analyze, siehe learnSleepBase)
+  const manualNeed = Number(user.sleepNeed) || null;
   return {
     sex,
     birthYear,
     age,
     maxHrAuto,
     maxHr: Number(user.maxHr) || maxHrAuto,
-    sleepNeedAuto,
-    sleepNeed: Number(user.sleepNeed) || sleepNeedAuto,
+    sleepNeedAuto: SLEEP_PRIOR,
+    sleepNeed: manualNeed || SLEEP_PRIOR,
+    sleepBase: { base: manualNeed || SLEEP_PRIOR, n: 0, median: null, workWake: null, free: [], manual: !!manualNeed },
     wakeTime: parseClock(user.wakeTime) != null ? user.wakeTime : null,
     sport: SPORTS[user.sport] ? user.sport : 'mix',
   };
 }
 
-// ---------------------------------------------------------------- Schlafbedarf
+// ---------------------------------------------------------------- Schlafbedarf und Schlafschuld
 
-/** Bedarf für die Nacht, die am Tag ``j`` endet (j darf = days.length sein: heute Nacht). */
-export function needForNight(j, days, S) {
-  const yesterday = days[j - 1];
-  const base = S.sleepNeed;
-  const strain = yesterday?.strain != null ? Math.max(0, yesterday.strain - 10) * 4 : 0;
-  // Schlafschuld: ein Teil dessen, was in den letzten 3 Nächten gefehlt hat
-  // (gemessen ohne deren eigene Schuld, damit sie sich nicht endlos aufschaukelt).
-  let debt = 0;
-  [0.3, 0.15, 0.05].forEach((w, k) => {
-    const night = days[j - 1 - k];
-    if (night?.sleepMin != null && night.need) debt += w * Math.max(0, night.need.total - night.need.debt - night.sleepMin);
+export const SLEEP_PRIOR = 480; // Startwert 8 Std. – zählt wie 5 freie Nächte
+const PRIOR_WEIGHT = 5;
+const BASE_DAYS = 90; // gelernt aus den freien Nächten der letzten 90 Tage
+const DEBT_KEEP = Math.exp(-1 / 5); // Schlafschuld verblasst jede Nacht um knapp ein Fünftel
+const DEBT_FLOOR = -60; // höchstens 1 Std. Schlaf „auf Vorrat“
+const DEBT_FREE = 60; // freie Nacht nur mit weniger Schuld davor (sonst schläfst du Schuld ab)
+
+/** Zuschlag im Bedarf aus der Schlafschuld: ein Drittel, höchstens 60 Min. – dieselbe Größe wie die Anzeige. */
+export const debtExtra = (D) => Math.round(Math.min(60, Math.max(0, isNum(D) ? D : 0) / 3));
+
+/** Nickerchen eines Tages in Minuten (Garmin: sleep.nap in Sekunden). */
+const napMin = (sleep) => (isNum(sleep?.nap) && sleep.nap > 0 ? sleep.nap / 60 : 0);
+
+/** Schuld-Speicher nach einer Nacht: alte Schuld verblasst, dazu Basis − Schlaf − Nickerchen am Vortag. Ohne Nacht nur verblassen. */
+function debtStep(prev, base, sleepMin, napBefore) {
+  const kept = (prev || 0) * DEBT_KEEP;
+  if (sleepMin == null) return kept;
+  return Math.max(DEBT_FLOOR, kept + base - sleepMin - Math.min(180, napBefore || 0));
+}
+
+/** Tage nach Alkohol am Vorabend und Krankheitstage (deine Angaben, Morgen-Check, Kalender) – zählen nicht als freie Nacht. */
+function nightLabels(illness) {
+  const alcohol = new Set();
+  const sick = new Set();
+  const conf = isObj(illness?.conf) ? illness.conf : {};
+  for (const [date, c] of Object.entries(conf)) if (isObj(c) && c.a > 0) alcohol.add(date);
+  const eps = [...(Array.isArray(illness?.pos) ? illness.pos : []), ...(Array.isArray(illness?.cal) ? illness.cal : [])];
+  for (const x of eps) {
+    if (!isObj(x) || !isDayKey(x.s)) continue;
+    const end = isDayKey(x.e) && x.e >= x.s ? x.e : addDays(x.s, 3);
+    for (let d = x.s, k = 0; d <= end && k < 60; d = addDays(d, 1), k++) sick.add(d);
+  }
+  return { alcohol, sick };
+}
+
+/**
+ * Schlafbedarf-Basis aus „freien Nächten“ der letzten 90 Tage: mindestens 60 Min. später aufgewacht als an
+ * Werktagen üblich (Median Mo–Fr), vorher weniger als 60 Min. Schlafschuld, kein Alkohol am Vorabend, nicht krank.
+ * B = (n · Median + 5 · 480) ÷ (n + 5), begrenzt auf 7–9 Std. – bei wenigen Nächten bleibt sie nah am Startwert.
+ * ``nights``: [{ date, sleepMin, wake, nap }] aufsteigend, lückenlos (fehlende Nacht: sleepMin null).
+ * Die Vorschuld misst Puls gegen die Basis, die alle spät aufgewachten Nächte zusammen ergäben – nicht gegen den
+ * Startwert allein: sonst hielte ein zu hoher Startwert die Schuld künstlich hoch und keine Nacht zählte je als frei.
+ */
+export function learnSleepBase(nights, { illness = null, prior = SLEEP_PRIOR } = {}) {
+  const none = { base: prior, n: 0, median: null, workWake: null, free: [] };
+  const from = Math.max(0, nights.length - BASE_DAYS);
+  const work = nights.slice(from).filter((x) => x.sleepMin != null && isNum(x.wake) && weekday(x.date) >= 1 && weekday(x.date) <= 5);
+  if (work.length < 5) return none;
+  const workWake = median(work.map((x) => x.wake));
+  const { alcohol, sick } = nightLabels(illness);
+  const cand = [];
+  for (let k = from; k < nights.length; k++) {
+    const x = nights[k];
+    const eve = addDays(x.date, -1);
+    if (x.sleepMin == null || !isNum(x.wake) || x.wake < workWake + 60) continue;
+    if (alcohol.has(eve) || sick.has(x.date) || sick.has(eve)) continue;
+    cand.push(k);
+  }
+  const shrink = (ks) => {
+    if (!ks.length) return { m: null, b: prior };
+    const m = median(ks.map((k) => nights[k].sleepMin));
+    return { m, b: clamp((ks.length * m + PRIOR_WEIGHT * prior) / (ks.length + PRIOR_WEIGHT), 420, 540) };
+  };
+  const ref = shrink(cand).b;
+  const debt = [];
+  let D = 0;
+  nights.forEach((x, k) => {
+    D = debtStep(D, ref, x.sleepMin, k > 0 ? nights[k - 1].nap : 0);
+    debt.push(D);
   });
-  debt = Math.min(60, debt);
-  const recovery = yesterday?.recovery != null && yesterday.recovery < ZONE_LIMITS.yellow ? 15 : 0;
-  return { base, strain, debt, recovery, total: base + strain + debt + recovery };
+  const free = cand.filter((k) => (k > 0 ? debt[k - 1] : 0) < DEBT_FREE);
+  const { m, b: base } = shrink(free);
+  return {
+    base: Math.round(base),
+    n: free.length,
+    median: m == null ? null : Math.round(m),
+    workWake: Math.round(workWake),
+    free: free.map((k) => nights[k].date),
+  };
+}
+
+/**
+ * Bedarf für die Nacht, die am Tag ``j`` endet (j darf = days.length sein: heute Nacht).
+ * Basis + 2 Min. je Strain-Punkt über 10 am Vortag + ein Drittel der Schlafschuld (max. 60 Min.)
+ * + 15 Min. nach roter Recovery − Nickerchen am Vortag (max. 60 Min.). ``strain`` ersetzt den Strain des Vortags.
+ */
+export function needForNight(j, days, S, { strain: strainNow = null } = {}) {
+  const y = days[j - 1];
+  const base = S.sleepNeed;
+  const st = isNum(strainNow) ? strainNow : y?.strain;
+  const strain = isNum(st) ? Math.round(Math.max(0, st - 10) * 2) : 0;
+  const debt = debtExtra(y?.debtRaw);
+  const recovery = y?.recovery != null && y.recovery < ZONE_LIMITS.yellow ? 15 : 0;
+  const nap = Math.round(Math.min(60, napMin(y?.raw?.sleep)));
+  return { base, strain, debt, recovery, nap, total: base + strain + debt + recovery - nap };
 }
 
 // ---------------------------------------------------------------- Tagesberechnung
@@ -425,16 +506,12 @@ function computeDay(i, date, raw, days, S) {
     d.consistency = null;
   }
 
-  let debt = 0;
+  // Schlafschuld als Speicher (Basis − Schlaf − Nickerchen, verblasst jede Nacht): dieselbe Größe wie der Zuschlag im Bedarf
+  const prev = days[i - 1];
+  d.debtRaw = debtStep(prev?.debtRaw ?? 0, S.sleepNeed, d.sleepMin, napMin(prev?.raw?.sleep));
   let counted = 0;
-  for (let k = Math.max(0, i - 6); k <= i; k++) {
-    const x = k === i ? d : days[k];
-    if (x.sleepMin != null) {
-      debt += x.need.total - x.need.debt - x.sleepMin;
-      counted++;
-    }
-  }
-  d.debt7 = counted >= 3 ? Math.max(0, debt) : null;
+  for (let k = Math.max(0, i - 6); k <= i; k++) if ((k === i ? d : days[k]).sleepMin != null) counted++;
+  d.sleepDebt = counted >= 3 ? Math.max(0, Math.round(d.debtRaw)) : null;
 
   return d;
 }
@@ -519,10 +596,10 @@ const isPair = (p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]);
 const isLevel = (l) => isPair(l) && [0, 1, 2, 3].includes(l[2]); // [Start, Ende, 0 Tief/1 Leicht/2 REM/3 Wach]
 
 /**
- * Garmins eigene Bewertungen, die ältere Abrufe gespeichert haben (Schlaf-Score, Body Battery, HRV-Status und
+ * Garmins eigene Bewertungen, die ältere Abrufe gespeichert haben (Schlaf-Score, Schlafbedarf, Body Battery, HRV-Status und
  * -Normalband, Trainingslast/-effekt, VO₂max, Laktatschwelle). Puls rechnet jede Bewertung selbst – sie fallen weg.
  */
-const GARMIN_SCORES = { sleep: ['score', 'bb'], hrv: ['status', 'low', 'high'], stressDay: ['bb'], acts: ['load', 'te', 'ate'], profile: ['vo2max', 'lthr'] };
+const GARMIN_SCORES = { sleep: ['score', 'bb', 'need', 'needActual'], hrv: ['status', 'low', 'high'], stressDay: ['bb'], acts: ['load', 'te', 'ate'], profile: ['vo2max', 'lthr'] };
 const without = (obj, keys) => Object.fromEntries(Object.entries(obj).filter(([k]) => !keys.includes(k)));
 
 function dropGarminScores(day) {
@@ -593,6 +670,15 @@ export function analyze(store, userSettings = {}) {
   for (let d = keys[0] < oldest ? oldest : keys[0]; d <= lastKey && dates.length < MAX_DAYS; d = addDays(d, 1)) dates.push(d);
   const raws = dates.map((date) => store.days[date] || {});
   const S = resolveSettings(userSettings, store.profile || {}, raws, Number(dates[dates.length - 1].slice(0, 4)));
+  // Schlafbedarf aus deinen freien Nächten lernen (Garmins Schlafbedarf zählt nicht – Puls rechnet selbst)
+  const nights = raws.map((raw, i) => {
+    const sl = isObj(raw.sleep) ? raw.sleep : null;
+    return { date: dates[i], sleepMin: sl && isNum(sl.dur) ? sl.dur / 60 : null, wake: isNum(sl?.wake) ? sl.wake : null, nap: napMin(sl) };
+  });
+  const learned = learnSleepBase(nights, { illness: store.illness });
+  S.sleepNeedAuto = learned.base;
+  S.sleepNeed = S.sleepBase.manual ? S.sleepNeed : learned.base;
+  S.sleepBase = { ...learned, base: S.sleepNeed, learned: learned.base, manual: S.sleepBase.manual };
   const days = [];
   dates.forEach((date, i) => days.push(computeDay(i, date, raws[i], days, S)));
   const illness = applyIllness(days, store.illness);
@@ -613,8 +699,19 @@ export function analyze(store, userSettings = {}) {
 
 export function bedtimePlan(model, i) {
   const { days, settings: S } = model;
-  const need = needForNight(i + 1, days, S);
-  const tomorrow = addDays(days[i].date, 1);
+  const d = days[i];
+  // Heute ist noch nicht vorbei: Puls rechnet mit mindestens der Mitte deines Ziel-Strains
+  let strain = d.strain;
+  let strainFrom = 'actual';
+  if (i === days.length - 1 && d.target) {
+    const mid = (d.target.low + d.target.high) / 2;
+    if (!isNum(strain) || strain < mid) {
+      strain = mid;
+      strainFrom = 'target';
+    }
+  }
+  const need = { ...needForNight(i + 1, days, S, { strain }), strainFrom };
+  const tomorrow = addDays(d.date, 1);
   const weekend = isWeekend(tomorrow);
   const recent = days.slice(Math.max(0, i - 27), i + 1).filter((x) => isNum(x.sleep?.wake));
   let wake;
@@ -629,6 +726,7 @@ export function bedtimePlan(model, i) {
     else wake = 420;
     wakeSource = 'auto';
   }
+  wake = Math.round(wake);
   const effs = days.slice(Math.max(0, i - 13), i + 1).map((x) => x.eff).filter(isNum);
   const eff = clamp(effs.length ? median(effs) : 0.9, 0.8, 0.97);
   const options = [
@@ -640,7 +738,48 @@ export function bedtimePlan(model, i) {
     // ganze Minuten, damit nirgends „22:60“ entsteht
     return { ...o, sleepMin, bed: Math.round(wake - sleepMin / eff - 10) };
   });
-  return { need, wake, wakeSource, eff, weekend, options };
+  // bed/late/wake: Minuten relativ zu Mitternacht nach ``date`` (−60 = 23:00 am Abend davor)
+  return { date: d.date, need, wake, wakeSource, eff, weekend, options, bed: options[0].bed, late: options[1].bed };
+}
+
+/**
+ * Wo du heute Abend stehst: vor der geplanten Zeit („plan“), danach bis „spätestens“ („now“: jetzt ins Bett),
+ * danach („late“) wie viel Schlaf bis zum Aufstehen noch möglich ist (``left`` Min.).
+ * ``p`` = { date, bed, late, wake, eff } wie aus bedtimePlan · ``now`` = { date: 'JJJJ-MM-TT', minutes } Ortszeit.
+ * Ohne eigene Abhängigkeiten – das iPhone-Widget nutzt genau diese Funktion.
+ */
+export function bedtimeStatus(p, now) {
+  if (!p || !now || typeof p.date !== 'string' || typeof now.date !== 'string') return null;
+  const next = new Date(p.date + 'T12:00:00Z');
+  next.setUTCDate(next.getUTCDate() + 1);
+  const rel = now.date === p.date ? now.minutes - 1440 : now.date === next.toISOString().slice(0, 10) ? now.minutes : null;
+  if (rel == null || rel >= p.wake - 30) return null;
+  if (rel < p.bed) return { key: 'plan', rel };
+  if (rel < p.late) return { key: 'now', rel };
+  return { key: 'late', rel, left: Math.max(0, Math.round(((p.wake - rel - 10) * p.eff) / 5) * 5) };
+}
+
+/** Schlafenszeit als Text – für App, Abendbericht, Push und Widget gleich. ``now`` wie bei bedtimeStatus (ohne: Plan). */
+export function bedtimeText(plan, now = null) {
+  const st = bedtimeStatus(plan, now);
+  const need = fmtDur(plan.need.total);
+  if (st?.key === 'now') {
+    return { key: 'now', title: `Jetzt ins Bett – spätestens ${fmtClock(plan.late)}`, sub: `Geplant war ${fmtClock(plan.bed)} für ${need} Std. Schlaf`, line: `Jetzt ins Bett – spätestens ${fmtClock(plan.late)}.` };
+  }
+  if (st?.key === 'late') {
+    return { key: 'late', title: `Noch ${fmtDur(st.left)} Std. Schlaf möglich`, sub: `Am besten gleich ins Bett · Aufstehen ${fmtClock(plan.wake)}`, line: `Noch ${fmtDur(st.left)} Std. Schlaf möglich – am besten gleich ins Bett.`, left: st.left };
+  }
+  return { key: 'plan', title: `Ins Bett um ${fmtClock(plan.bed)}`, sub: `${need} Std. Schlaf · spätestens ${fmtClock(plan.late)}`, line: `Ins Bett um ${fmtClock(plan.bed)} für ${need} Std. Schlaf.` };
+}
+
+/** Wie Puls deinen Schlafbedarf kennt – für App und Coach: „7:50 – gelernt aus 23 Nächten“. */
+export function sleepBaseText(S) {
+  const b = S?.sleepBase;
+  if (!b) return null;
+  if (b.manual) return { short: `${fmtDur(b.base)} Std. – von dir eingestellt`, prior: false };
+  if (b.n >= 10) return { short: `${fmtDur(b.base)} Std. – gelernt aus ${b.n} freien Nächten`, prior: false };
+  const n = b.n === 1 ? 'einer freien Nacht' : `${b.n} freien Nächten`;
+  return { short: b.n ? `${fmtDur(b.base)} Std. – noch nah am Startwert 8 Std. (erst aus ${n})` : `${fmtDur(b.base)} Std. – Startwert, noch keine freie Nacht`, prior: true };
 }
 
 // ---------------------------------------------------------------- Coach
@@ -783,9 +922,9 @@ export function buildInsights(model, i, journal = null) {
     if (d.stages.deep != null && d.stages.deep < 12) add('info', 'Wenig Tiefschlaf', `Nur ${pct(d.stages.deep)}. Hilft: kühles Zimmer, kein Alkohol oder Sport spät abends.`, 6);
     if (d.stages.rem != null && d.stages.rem < 15) add('info', 'Wenig REM-Schlaf', `Nur ${pct(d.stages.rem)}. Kommt vor allem morgens – länger schlafen hilft.`, 7);
   }
-  if (d.debt7 != null) {
-    if (d.debt7 >= 180) add('warn', 'Schlafschuld', `${fmtDurLong(d.debt7)} fehlen aus den letzten 7 Nächten. Ein paar Abende früher ins Bett.`, 3);
-    else if (d.debt7 < 30) add('good', 'Kaum Schlafschuld', 'Du hast diese Woche so viel geschlafen, wie du brauchst.', 8);
+  if (d.sleepDebt != null) {
+    if (d.sleepDebt >= 180) add('warn', 'Schlafschuld', `Dir fehlen ${fmtDurLong(d.sleepDebt)} Schlaf – dein Bedarf steigt deshalb um ${debtExtra(d.debtRaw)} Min. Ein paar Abende früher ins Bett.`, 3);
+    else if (d.sleepDebt < 30) add('good', 'Kaum Schlafschuld', 'Du hast zuletzt so viel geschlafen, wie du brauchst.', 8);
   }
   if (d.consistency != null) {
     if (d.consistency < 60) add('warn', 'Unregelmäßiger Schlaf', `Schlafzeiten schwanken um ±${Math.round((d.sdBed + d.sdWake) / 2)} Min. Feste Zeiten verbessern HRV und Tiefschlaf.`, 4);
@@ -1221,8 +1360,8 @@ export function monthlyAssessment(model, i = model.days.length - 1) {
   return { current: c, previous: p, verdict, best: best ? { date: best.date, recovery: best.recovery } : null, hardest: hard ? { date: hard.date, strain: hard.strain } : null };
 }
 
-/** Tagesrückblick (abends): Belastung gegen Ziel, Bewegung, Stress und was heute Nacht wichtig ist. */
-export function dayReview(model, i = model.days.length - 1) {
+/** Tagesrückblick (abends): Belastung gegen Ziel, Bewegung, Stress und was heute Nacht wichtig ist. ``now`` wie bei bedtimeStatus. */
+export function dayReview(model, i = model.days.length - 1, { now = null } = {}) {
   const d = model.days[i];
   if (d.strain == null) return null;
   const st = d.stats || {};
@@ -1242,7 +1381,10 @@ export function dayReview(model, i = model.days.length - 1) {
   let tonight = null;
   if (i === model.days.length - 1) {
     const plan = bedtimePlan(model, i);
-    tonight = `Heute Nacht brauchst du ${fmtDur(plan.need.total)} Std. Schlaf – ins Bett um ${fmtClock(plan.options[0].bed)}.`;
+    const t = bedtimeText(plan, now);
+    if (t.key === 'now') tonight = `Heute Nacht brauchst du ${fmtDur(plan.need.total)} Std. Schlaf – jetzt ins Bett, spätestens ${fmtClock(plan.late)}.`;
+    else if (t.key === 'late') tonight = t.line;
+    else tonight = `Heute Nacht brauchst du ${fmtDur(plan.need.total)} Std. Schlaf – ins Bett um ${fmtClock(plan.bed)}.`;
   }
   return { title, items, tonight };
 }
@@ -1491,7 +1633,7 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
   const wd = (iso) => ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][weekday(iso)];
 
   L(`Datenstand: ${model.generated || 'unbekannt'} · Heute ist ${wd(d.date)}, ${d.date}.`);
-  L(`Profil: ${S.sex === 'female' ? 'weiblich' : 'männlich'}, ${S.age} Jahre, Max-Puls ${S.maxHr}, Ruhepuls-Basis ${d.rhrRef} bpm, Hauptsport ${SPORTS[S.sport]}, Schlafbedarf-Basis ${fmtDur(S.sleepNeed)} h.`);
+  L(`Profil: ${S.sex === 'female' ? 'weiblich' : 'männlich'}, ${S.age} Jahre, Max-Puls ${S.maxHr}, Ruhepuls-Basis ${d.rhrRef} bpm, Hauptsport ${SPORTS[S.sport]}, Schlafbedarf-Basis ${sleepBaseText(S)?.short || `${fmtDur(S.sleepNeed)} Std.`}.`);
   L(`Pulszonen (Herzfrequenzreserve): ${zones.map((z) => `Z${z.zone} ${z.lo}–${z.hi}`).join(', ')} bpm.`);
   const kg = Number(profile?.weight) || model.profile?.weight;
   const cm = Number(profile?.height) || model.profile?.height;
@@ -1532,7 +1674,7 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
   L(`Tageswerte: Schritte ${fmtN(st.steps)}${st.padSteps ? ` (davon ${fmtN(st.padSteps)} vom Walking-Pad, das die Uhr nicht gezählt hat)` : ''}, Kalorien ${fmtN(st.kcal)}, Stress Ø ${fmtN(st.stress)} (Uhr-Messung aus der HRV am Tag).`);
   if (i === model.days.length - 1) {
     const plan = bedtimePlan(model, i);
-    L(`Schlaf heute Nacht: Bedarf ${fmtDur(plan.need.total)} Std. (Basis ${fmtDur(plan.need.base)}, +${Math.round(plan.need.strain)} Belastung, +${Math.round(plan.need.debt)} Schlafschuld, +${plan.need.recovery} Erholung). Aufstehen ${fmtClock(plan.wake)} → ins Bett ${plan.options.map((o) => `${o.label} ${fmtClock(o.bed)}`).join(', ')}.`);
+    L(`Schlaf heute Nacht: Bedarf ${fmtDur(plan.need.total)} Std. (Basis ${fmtDur(plan.need.base)}, +${plan.need.strain} Belastung${plan.need.strainFrom === 'target' ? ' (Mitte Ziel-Strain angenommen)' : ''}, +${plan.need.debt} Schlafschuld, +${plan.need.recovery} Erholung${plan.need.nap ? `, −${plan.need.nap} Nickerchen` : ''}). Aufstehen ${fmtClock(plan.wake)} → ins Bett ${plan.options.map((o) => `${o.label} ${fmtClock(o.bed)}`).join(', ')}.`);
   }
   if (d.sleep) {
     const s = d.sleep;
@@ -1544,7 +1686,7 @@ export function coachContext(model, journal = {}, i = model.days.length - 1, pro
       isNum(s.awakeCount) ? `Wachphasen ${fmtN(s.awakeCount)}` : null,
       isNum(d.eff) ? `Effizienz ${fmtN(d.eff * 100)} %` : null,
       isNum(d.consistency) ? `Konstanz ${fmtN(d.consistency)} %` : null,
-      `Schlafschuld 7 Tage ${fmtDur(d.debt7 || 0)} Std.`,
+      `Schlafschuld ${fmtDur(d.sleepDebt || 0)} Std.`,
     ].filter(Boolean);
     L(`Letzte Nacht: ${night.join(', ')}.`);
   }

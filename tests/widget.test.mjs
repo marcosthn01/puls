@@ -141,3 +141,32 @@ test('Guard: Widget-Inhalt ohne Garmin-Bewertungen, keine Body-Battery-Kachel', 
   assert.doesNotMatch(code, /BATTERY|d\.bb\b/);
   assert.match(code, /'BEDARF'/);
 });
+
+test('Widget: nach der geplanten Zeit „Jetzt ins Bett“, danach „Noch … Schlaf“ – wie in der App', async () => {
+  const { installScriptable } = await import('./scriptable-mock.mjs');
+  const store = makeDemoStore({ now: new Date('2026-11-10T08:30:00') });
+  const payload = widgetPayload(E.analyze(store, {}));
+  assert.ok(payload.bp && payload.bed);
+  const code = widgetScript({ url: 'https://example.org/puls/w-x.json', keyHex: crypto.createHmac('sha256', PASS).update('puls-widget-key-v1').digest('hex'), app: 'https://example.org/puls/' });
+  assert.match(code, /function bedtimeStatus/);
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  // Widget rechnet mit der echten Uhrzeit: Plan so legen, dass „jetzt“ nach der geplanten Zeit liegt
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const rel = d.getHours() * 60 + d.getMinutes() - 1440;
+  const show = async (bp) => {
+    const box = sealWidget({ ...payload, date: today, bp: { ...bp, date: today } }, PASS);
+    const log = installScriptable({ fetchJSON: async () => JSON.parse(JSON.stringify(box)), family: 'medium' });
+    await new AsyncFunction(code)();
+    return log.texts;
+  };
+  const now = await show({ bed: rel - 10, late: rel + 60, wake: 420, eff: 0.9 });
+  assert.ok(now.includes('JETZT INS BETT') && now.some((t) => /^bis \d\d:\d\d$/.test(t)), now.join(' | '));
+  // „spätestens“ nach Mitternacht: Uhrzeit wie in der App (00:30, nicht 0:30)
+  const midnight = await show({ bed: rel - 10, late: 30, wake: 420, eff: 0.9 });
+  assert.ok(midnight.includes('bis 00:30'), midnight.join(' | '));
+  const late = await show({ bed: rel - 120, late: rel - 30, wake: 420, eff: 0.9 });
+  assert.ok(late.includes('NOCH SCHLAF') && late.some((t) => /^\d+:\d\d h$/.test(t)), late.join(' | '));
+  const plan = await show({ bed: rel + 60, late: rel + 140, wake: 420, eff: 0.9 });
+  assert.ok(plan.includes('INS BETT') && plan.includes(payload.bed), plan.join(' | '));
+});

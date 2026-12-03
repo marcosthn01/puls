@@ -47,6 +47,7 @@ const LS = {
   mfa: 'puls.mfa',
   ics: 'puls.ics',
   backupAt: 'puls.backupAt',
+  needHint: 'puls.needHint',
 };
 
 const PUSH_KINDS = [
@@ -177,6 +178,11 @@ const todayIso = () => {
   const d = new Date();
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
+/** Jetzt in Ortszeit – für den Schlafplaner („Jetzt ins Bett“). */
+const nowLocal = () => {
+  const d = new Date();
+  return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, minutes: d.getHours() * 60 + d.getMinutes() };
+};
 const asDate = (iso) => new Date(iso + 'T12:00:00');
 function dayTitle(iso) {
   const t = todayIso();
@@ -229,7 +235,7 @@ const INFO = {
   illness: ['Infekt-Frühwarnung', 'Ein lernendes Modell: Jede Nacht vergleicht Puls Ruhepuls, HRV, Atemfrequenz, Hauttemperatur und Sauerstoff mit deinem eigenen Normalwert und rechnet aus, wie wahrscheinlich in den nächsten 3 Tagen ein Infekt beginnt. Startwerte kommen aus Studien (Ruhepuls und Atmung steigen oft 1–3 Tage vor den Symptomen); mit jedem Infekt, den du erlebst, lernt Puls dein persönliches Muster. Alkohol, Reisen und harte Trainingstage rechnet es heraus. Ab „erhöht“ zeigt Puls nie volle Recovery an. Eine Schätzung, keine Diagnose.'],
   recovery: ['Recovery', 'Wie erholt dein Körper heute ist (0–100 %). Grün = bereit für harte Belastung, Gelb = moderat, Rot = Erholung. Berechnet aus HRV, Ruhepuls und Schlaf – verglichen mit deinen letzten 30 Tagen.'],
   strain: ['Strain', 'Wie stark du Herz und Kreislauf heute belastest (0–21). Der äußere Bogen ist dein Tagesziel – passend zu deiner Recovery. Ab 14 ist ein harter Tag, ab 18 sehr hart.'],
-  sleep: ['Schlaf', 'Wie viel deines Schlafbedarfs du geschafft hast. Dein Bedarf steigt nach harten Tagen und wenn dir Schlaf fehlt. Der Schlafplaner sagt dir, wann du ins Bett solltest.'],
+  sleep: ['Schlaf', 'Wie viel deines Schlafbedarfs du geschafft hast. Deine Basis lernt Puls aus Nächten, in denen du ausschlafen konntest. Der Bedarf steigt nach harten Tagen und wenn dir Schlaf fehlt, ein Nickerchen senkt ihn. Der Schlafplaner sagt dir, wann du ins Bett solltest.'],
   hrv: ['HRV', 'Herzfrequenzvariabilität: wie flexibel dein Herzschlag ist, gemessen im Schlaf. Höher als normal = gut erholt. Niedriger = Stress, Infekt, Alkohol oder Ermüdung.'],
   body: ['Körper-Check', 'Prüft jede Nacht HRV, Ruhepuls, Atemfrequenz und Blutsauerstoff gegen deinen persönlichen Normalbereich. Mehrere auffällige Werte zugleich deuten oft auf einen Infekt hin.'],
   stress: ['Stress', 'Die Uhr misst über den Tag deine HRV und leitet daraus einen Stresswert ab (0–100) – das ist ein Messwert. Garmins eigene Bewertungen wie Body Battery nutzt Puls bewusst nicht; Erholung und Belastung rechnet Puls selbst aus.'],
@@ -1640,10 +1646,16 @@ function trainingCard(m, i, bed) {
     ${p.alt ? `<p class="tr-alt">${esc(p.alt)}</p>` : ''}
     ${ask}
     ${isToday ? `<div class="tr-foot">
-      ${bed ? rowLink(I.bed, 'var(--sleep)', `Ins Bett um ${clockDE(bed.options[0].bed)}`, `${E.fmtDur(bed.need.total)} Std. Schlaf · spätestens ${clockDE(bed.options[1].bed)}`, 'data-tab="schlaf"') : ''}
+      ${bed ? bedRow(bed) : ''}
       <button class="feelbtn ${sick ? 'on' : ''}" data-act="feel">${I.alert}<span>${sick ? 'Du fühlst dich angeschlagen – tippe, wenn es dir wieder gut geht' : 'Fühlst du dich angeschlagen?'}</span></button>
     </div>` : ''}
   </section>`;
+}
+
+/** Schlafenszeit als Zeile: vorher „Ins Bett um …“, danach „Jetzt ins Bett“, später „Noch … Schlaf möglich“. */
+function bedRow(plan) {
+  const t = E.bedtimeText(plan, nowLocal());
+  return rowLink(I.bed, t.key === 'plan' ? 'var(--sleep)' : 'var(--yellow)', esc(t.title), esc(t.sub), 'data-tab="schlaf"');
 }
 
 /** Trainingswoche Mo–So: was an welchem Tag (wie im eigenen Kalender), Anzahl und Vorwoche. */
@@ -1984,7 +1996,7 @@ function reviewCard(m, i) {
   const d = m.days[i];
   const isToday = d.date === todayIso();
   if (isToday && new Date().getHours() < 18) return '';
-  const r = E.dayReview(m, i);
+  const r = E.dayReview(m, i, { now: nowLocal() });
   if (!r) return '';
   return card(isToday ? 'Dein Tag im Rückblick' : 'Rückblick', `<h3 class="rv-title">${esc(r.title)}</h3><ul class="ntips">${r.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${r.tonight ? `<p class="small" style="margin-top:10px">${esc(r.tonight)}</p>` : ''}`);
 }
@@ -3397,12 +3409,12 @@ function viewSleep(anim) {
         <div><span>${E.fmtDur(d.need.total)}</span><small>Bedarf</small></div>
         <div><span>${isNum(s.bed) ? clockDE(s.bed) : '–'}</span><small>Beginn</small></div>
         <div><span>${isNum(s.wake) ? clockDE(s.wake) : '–'}</span><small>Ende</small></div>
-      </div></section>`));
+      </div>${napMinOf(s) ? `<p class="muted small nap-line">+${napMinOf(s)} Min. Nickerchen</p>` : ''}</section>`));
   } else {
     parts.push(safe(() => card('', '<h3>Keine Schlafdaten für diese Nacht</h3><p class="muted small">Öffne kurz Garmin Connect, damit die Uhr synchronisiert.</p>')));
   }
 
-  parts.push(safe(() => isLatest ? tonightCard(E.bedtimePlan(m, i)) : card('Bedarf in dieser Nacht', needRows(d.need))));
+  parts.push(safe(() => isLatest ? tonightCard(E.bedtimePlan(m, i), m.settings) : card('Bedarf in dieser Nacht', needRows(d.need))));
   if (s?.levels?.length) parts.push(safe(() => card('Schlafphasen', hypnogram(s.levels, s.bed, clockDE))));
   if (s) parts.push(safe(() => stagesCard(d)));
   if (s) {
@@ -3410,7 +3422,10 @@ function viewSleep(anim) {
     if (d.restorative != null) t.push(tile('Erholsam', E.fmtDur(d.restorative), 'Std.', 'Tief + REM'));
     if (d.eff != null) t.push(tile('Effizienz', Math.round(d.eff * 100), '%'));
     if (d.consistency != null) t.push(tile('Konstanz', d.consistency, '%'));
-    if (d.debt7 != null) t.push(tile('Schlafschuld', E.fmtDur(d.debt7), 'Std.', '7 Nächte'));
+    if (d.sleepDebt != null) {
+      const extra = E.debtExtra(d.debtRaw); // derselbe Zuschlag wie im Bedarf der nächsten Nacht
+      t.push(tile('Schlafschuld', E.fmtDur(d.sleepDebt), 'Std.', extra ? `+${extra} Min. Bedarf` : 'kein Zuschlag'));
+    }
     if (isNum(s.awakeCount)) t.push(tile('Wachphasen', s.awakeCount, '', isNum(s.awake) ? `${Math.round(s.awake / 60)} Min. wach` : 'nach dem Einschlafen'));
     else if (isNum(s.awake)) t.push(tile('Wachphasen', Math.round(s.awake / 60), 'Min.', 'wach nach dem Einschlafen'));
     if (s.resp != null) t.push(tile('Atmung', de1(s.resp), '/Min.'));
@@ -3449,22 +3464,32 @@ function sleepNote(span) {
   return note(`Ø ${E.fmtDur(avg)} Std. Schlaf bei Ø ${E.fmtDur(need)} Std. Bedarf · ${ok} von ${nights.length} Nächten über 85 %.`);
 }
 
+/** Nickerchen eines Tages in ganzen Minuten (Garmin: sleep.nap in Sekunden). */
+const napMinOf = (s) => (isNum(s?.nap) && s.nap >= 60 ? Math.round(s.nap / 60) : 0);
+
 function needRows(need) {
   const row = (k, v) => `<div class="need-row"><span>${k}</span><span class="num">${v}</span></div>`;
   return [
     row('Basis', `${E.fmtDur(need.base)} Std.`),
-    need.strain >= 1 ? row('+ harter Vortag', `${Math.round(need.strain)} Min.`) : '',
+    need.strain >= 1 ? row(need.strainFrom === 'target' ? '+ Belastung heute (Ziel)' : need.strainFrom ? '+ Belastung heute' : '+ harter Vortag', `${Math.round(need.strain)} Min.`) : '',
     need.debt >= 1 ? row('+ Schlafschuld', `${Math.round(need.debt)} Min.`) : '',
     need.recovery ? row('+ Erholung', `${need.recovery} Min.`) : '',
+    need.nap >= 1 ? row('− Nickerchen', `${Math.round(need.nap)} Min.`) : '',
     `<div class="need-row total"><span>Bedarf</span><span class="num">${E.fmtDur(need.total)} Std.</span></div>`,
   ].join('');
 }
 
-function tonightCard(plan) {
+function tonightCard(plan, S) {
+  const t = E.bedtimeText(plan, nowLocal());
+  const base = E.sleepBaseText(S);
+  const hint = !ls.get(LS.needHint, false) && !S?.sleepBase?.manual;
   return `<section class="card"><h2>Schlafplaner · heute Nacht${infoBtn('sleep')}</h2>
+    ${t.key !== 'plan' ? `<p class="bed-now"><b>${esc(t.title)}</b><span>${esc(t.sub)}</span></p>` : ''}
     <div class="bedtimes">${plan.options.map((o, k) => `<div class="bedtime ${k === 0 ? 'main' : ''}"><div class="l">${o.label}</div><div class="t">${clockDE(o.bed)}</div><div class="l">${E.fmtDur(o.sleepMin)} Std.</div></div>`).join('')}</div>
     <p class="muted small" style="margin:10px 0">Ins Bett gehen, um ${clockDE(plan.wake)} aufzustehen.</p>
     ${needRows(plan.need)}
+    ${base ? `<p class="small need-base ${base.prior ? 'prior' : ''}">Dein Bedarf ${esc(base.short)}</p>` : ''}
+    ${hint ? `<div class="need-hint"><span>Neu: Puls lernt deinen Bedarf jetzt selbst – aus Nächten, in denen du ausschlafen konntest (ohne Alkohol, nicht krank). Deine Zahl kann sich deshalb ändern.</span><button class="infobtn" data-act="need-hint" aria-label="Ausblenden">×</button></div>` : ''}
   </section>`;
 }
 
@@ -4737,7 +4762,7 @@ function viewSettings() {
     <details><summary>Training heute</summary><p>Puls schaut sich deine Garmin-Aktivitäten der letzten 6 Wochen an: was du trainierst (Gym, Rad …), wie oft, wie lange deine Fahrten sind und mit welchem Puls. Gym oder Rad hängt davon ab, was länger her ist als üblich und ob die Muskeln vom Vortag noch Ruhe brauchen (rund 48 Std.); bei Push/Pull kommt der jeweils andere Split. Die Dosis: Recovery unter 34 % locker, unter 50 % moderat, ab 80 % hart – eine Stufe weniger bei kurzer Nacht, HRV-Wochenschnitt unter normal oder stark gestiegener Last. Rad: Dauer aus deiner typischen Fahrt, passend zum Ziel-Strain, Puls aus deinen eigenen lockeren, normalen und zügigen Fahrten. Gym: −40 %, −20 %, volles Volumen oder +1 Satz, mit Wiederholungen in Reserve (HRV-gesteuertes Training, Autoregulation über RIR).</p></details>
     <details><summary>Infekt-Frühwarnung</summary><p>Ein lernendes Modell (Bayes). <b>Basis:</b> Für Ruhepuls, HRV, Atemfrequenz, Hauttemperatur und Sauerstoff rechnet Puls deinen Normalwert aus den Tagen −60 bis −3 – Median und MAD (robust gegen Ausreißer), ohne Krankheitstage, ab 10 Nächten. Jede Nacht zählt die Abweichung davon, zwei Nächte geglättet. <b>Störfaktoren:</b> Alkohol, unterwegs schlafen und harte Trainingstage verschieben die Werte auch ohne Infekt – wie stark bei dir, misst Puls an deinen Tagen und zieht es ab. <b>Gelernte Verschiebungen:</b> Startwerte aus Studien (wie weit ein Signal vor einem Infekt abweicht) zählen wie 2 Infekte; jeder echte Infekt rückt sie zu deinem Muster. Daraus, aus der Grundrate (Studien: 2,5 Infekte im Jahr, plus deine eigene Häufigkeit) und Risikofaktoren (wenig Schlaf, Lastspitze) entsteht die Wahrscheinlichkeit, dass in den nächsten 3 Tagen ein Infekt beginnt. „Angeschlagen“ oder „krank“ im Morgen-Check zählt stark (Chance × 6). <b>Persönliche Schwelle:</b> Standard 15 %; ab 2 Infekten stellt der Rückblick sie so ein, dass möglichst viele Infekte vorher erkannt werden und Fehlalarme selten sind. Ab der halben Schwelle „beobachten“, ab der Schwelle „erhöht“ (Recovery höchstens 55 %, nur lockeres Training), ab dem 2,5-Fachen (mind. 40 %) „hoch“ (Recovery höchstens 33 %, Pause).</p></details>
     <details><summary>Ziel-Strain</summary><p>Mitte = 5,5 + 0,125 × Recovery, Bereich ±1,5. Gesenkt, wenn deine Last stark steigt oder Warnsignale da sind.</p></details>
-    <details><summary>Schlafbedarf</summary><p>Basis + 4 Min. je Strain-Punkt über 10 am Vortag + Teil der Schlafschuld (max. 60 Min.) + 15 Min. nach roter Recovery. Schlafenszeit = Weckzeit − Bedarf ÷ Schlafeffizienz − 10 Min.</p></details>
+    <details><summary>Schlafbedarf</summary><p><b>Basis:</b> Puls lernt sie selbst (Garmins Schlafbedarf zählt nicht) – aus deinen freien Nächten der letzten 90 Tage: mindestens 1 Std. später aufgewacht als an Werktagen üblich, vorher weniger als 1 Std. Schlafschuld, kein Alkohol am Vorabend, nicht krank. Basis = (Anzahl × Median + 5 × 8 Std.) ÷ (Anzahl + 5), zwischen 7 und 9 Std. – bei wenigen freien Nächten bleibt sie nah am Startwert 8 Std. <b>Bedarf:</b> Basis + 2 Min. je Strain-Punkt über 10 am Vortag + ein Drittel deiner Schlafschuld (max. 60 Min.) + 15 Min. nach roter Recovery − Nickerchen am Vortag (max. 60 Min.). Für heute Nacht rechnet Puls mit mindestens der Mitte deines Ziel-Strains. <b>Schlafschuld:</b> jede Nacht Basis − Schlaf − Nickerchen dazu, die alte Schuld verblasst um knapp ein Fünftel (× e<sup>−1/5</sup>); bis zu 1 Std. Vorrat zählt mit. <b>Schlafenszeit</b> = Weckzeit − Bedarf ÷ Schlafeffizienz − 10 Min.; „spätestens“ gilt für 85 % des Bedarfs.</p></details>
     <details><summary>Tagesbericht</summary><p>Jeden Morgen bekommt der KI-Coach (Claude) alle deine Werte: Recovery mit Bestandteilen, Schlaf, die letzten 14 Tage, den Gesundheits-Check, deinen Morgen-Check, die berechneten Ernährungsziele und deine Angaben (Ziel, Training, Essen, Gesundheit). Er schreibt daraus eine persönliche Einschätzung wie ein Sportarzt, Trainer und Ernährungscoach. Die Zahlen rechnet Puls selbst – der Coach erklärt und verknüpft sie.</p></details>
     <details><summary>Gesundheits-Check</summary><p>Schnitt der letzten 7 Tage (Schlaf: 14 Tage) gegen deine eigenen Werte der bis zu 60 Tage davor: Ruhepuls (auffällig ab +4 bpm, Arzt ab +8 bpm über eine Woche oder dauerhaft über 90), HRV (auffällig ab −12 %), Atemfrequenz (Infekt-Frühzeichen), Schlaf (Hinweis unter 6 Std.). Dazu feste Richtwerte: Schlafrhythmus (Schwankung über 60 Min.), Blutsauerstoff (mehrere Nächte unter 92 % → Schlafapnoe abklären), Hauttemperatur (mehrere Nächte über +0,5 °C), Bewegung (WHO: 150 Min./Woche) und Schritte (ab 8.000 am Tag gut).</p></details>
     <details><summary>Ernährung</summary><p>Verbrauch = dein Garmin-Gesamtverbrauch (Median der letzten 14 Tage), angepasst an den Ziel-Strain von heute (±3 % pro Strain-Punkt). Ziel: Abnehmen −18 % (an roten Tagen −10 %), Muskelaufbau +8 %. Eiweiß 1,4–2,0 g/kg (ISSN), Kohlenhydrate 3–7 g/kg je nach Belastung (ACSM), Fett mindestens 0,8 g/kg, Ballaststoffe 30 g, Wasser 35 ml/kg + 0,6 L pro Trainingsstunde, Koffein bis 8 Std. vor dem Schlafen. Bei BMI über 27 wird mit dem Normalgewicht gerechnet.</p></details>
@@ -4981,6 +5006,10 @@ app.addEventListener('click', async (e) => {
       break;
     case 'food-today':
       showFoodToday();
+      break;
+    case 'need-hint':
+      ls.set(LS.needHint, true);
+      render();
       break;
     case 'setup-hide':
       ls.set(LS.setupHidden, true);

@@ -49,6 +49,7 @@ def sleep_payload(day: dt.date):
             "lightSleepSeconds": 14000,
             "remSleepSeconds": 7100,
             "awakeSleepSeconds": 1860,
+            "napTimeSeconds": 1500,
             "awakeCount": 2,
             "avgSleepStress": 14.3,
             "averageRespirationValue": 14.25,
@@ -105,7 +106,8 @@ def test_normalize_sleep():
     assert "score" not in s and "bb" not in s  # Garmins Schlaf-Score und Body Battery nicht
     assert s["hrv"] == 48.0 and s["rhr"] == 51
     assert s["resp"] in (14.2, 14.3)
-    assert s["need"] == 480
+    assert "need" not in s and "needActual" not in s  # Garmins Schlafbedarf nicht – Puls lernt ihn selbst
+    assert s["nap"] == 1500  # Nickerchen (Messwert) bleibt
     assert s["levels"][0] == [0, 28, 1] and s["levels"][1][2] == 0 and s["levels"][2][2] == 2
 
 
@@ -1231,7 +1233,7 @@ GARMIN_SCORE_KEYS = {"te", "ate", "load", "vo2max", "lthr"}
 
 def garmin_scores_in(obj, path=""):
     """Alle Schlüssel, die nach einer Garmin-Bewertung aussehen (Score, Body Battery, Readiness,
-    Trainingseffekt/-last, VO₂max, Laktatschwelle, HRV-Status/-Band)."""
+    Trainingseffekt/-last, VO₂max, Laktatschwelle, HRV-Status/-Band, Schlafbedarf)."""
     found = []
     if isinstance(obj, dict):
         for k, v in obj.items():
@@ -1243,6 +1245,7 @@ def garmin_scores_in(obj, path=""):
                 or key.startswith("bb")
                 or any(w in low for w in ("score", "readiness", "battery", "vo2"))
                 or (path.endswith("hrv") and key in ("status", "low", "high"))
+                or (path.split(".")[-1] == "sleep" and key in ("need", "needActual"))  # Garmins Schlafbedarf
             ):
                 found.append(here)
             found += garmin_scores_in(v, here)
@@ -1284,6 +1287,7 @@ def test_guard_normalize_keeps_no_garmin_scores():
     assert parts["profile"] == {"sex": "male", "birthYear": 1992, "weight": 82.4, "height": 183}
     # Die Prüfung selbst greift
     assert garmin_scores_in({"hrv": {"status": "BALANCED"}, "sleep": {"score": 1, "garminScore": 2}, "stats": {"bbHigh": 1}})
+    assert garmin_scores_in({"need": 480}, "sleep") == ["sleep.need"]  # auch Garmins Schlafbedarf
 
 
 def test_drop_garmin_scores_cleans_old_data():
@@ -1291,7 +1295,7 @@ def test_drop_garmin_scores_cleans_old_data():
         "profile": {"sex": "male", "vo2max": 52, "lthr": 168, "weight": 80.0},
         "days": {
             "2026-11-01": {
-                "sleep": {"dur": 26000, "score": 80, "bb": 50, "awakeCount": 2},
+                "sleep": {"dur": 26000, "score": 80, "bb": 50, "need": 480, "needActual": 500, "awakeCount": 2},
                 "hrv": {"avg": 47.0, "status": "BALANCED", "low": 44.0, "high": 58.0},
                 "stats": {"steps": 9000, "bbHigh": 90, "bbLow": 20},
                 "stressDay": {"stress": [[600, 25]], "bb": [[600, 80]]},
@@ -1327,7 +1331,7 @@ def test_sync_removes_old_garmin_scores_once(tmp_path, capsys):
     store["profile"].update({"vo2max": 52, "lthr": 168})
     for key in ("2026-11-05", "2026-11-09"):
         day = store["days"][key]
-        day["sleep"].update({"score": 82, "bb": 55})
+        day["sleep"].update({"score": 82, "bb": 55, "need": 480, "needActual": 505})
         day["hrv"].update({"status": "BALANCED", "low": 44.0, "high": 58.0})
         day["stats"].update({"bbHigh": 90, "bbLow": 20})
         day.setdefault("stressDay", {})["bb"] = [[600, 80]]
@@ -1341,6 +1345,7 @@ def test_sync_removes_old_garmin_scores_once(tmp_path, capsys):
     st = read_store(tmp_path)
     assert garmin_scores_in(st) == [] and st["cleanV"] == puls_sync.CLEAN_VERSION
     old = st["days"]["2026-11-05"]  # nicht neu geholt: nur die Bewertungen sind weg
+    assert "need" not in old["sleep"] and "needActual" not in old["sleep"]
     assert old["sleep"]["dur"] == before["sleep"]["dur"] and old["hrv"]["avg"] == before["hrv"]["avg"]
     assert old["stats"]["steps"] == before["stats"]["steps"] and old["stressDay"]["stress"] == before["stressDay"]["stress"]
     assert st["profile"] == {"sex": "male", "birthYear": 1992, "weight": 82.4, "height": 183}

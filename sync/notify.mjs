@@ -107,7 +107,7 @@ function bedtimeWindow(model, now) {
   if (!model || model.empty) return false;
   const i = model.days.length - 1;
   if (model.days[i].date !== now.date) return false;
-  const bed = E.bedtimePlan(model, i).options[0].bed; // relativ zu Mitternacht nach heute
+  const bed = E.bedtimePlan(model, i).bed; // relativ zu Mitternacht nach heute
   const rel = now.minutes - 1440;
   return rel >= bed - 75 && rel <= bed + 15;
 }
@@ -321,7 +321,7 @@ export function morningReport(model, i = model.days.length - 1) {
     if (line) lines.push(`${line}${d.target && plan.kind !== 'rest' && plan.kind !== 'done' ? ` · Ziel-Strain ${round(d.target.low)}–${round(d.target.high)}` : ''}`);
     if (ill === 1) lines.push(`Infekt-Risiko ${E.ILL_LEVELS[1]} – heute nicht ans Limit.`);
   }
-  const bed = E.bedtimePlan(model, i)?.options?.[0]?.bed;
+  const bed = E.bedtimePlan(model, i)?.bed;
   if (bed != null) lines.push(`Heute ins Bett um ${E.fmtClock(bed)}.`);
   return { title, body: lines.join('\n') };
 }
@@ -340,13 +340,13 @@ export function morningShort(model, i = model.days.length - 1) {
     const line = plan.kind === 'done' ? 'Training erledigt' : T.planLine(plan);
     if (line) parts.push(plan.kind === 'done' ? line : `Training: ${line}`);
   }
-  const bed = E.bedtimePlan(model, i)?.options?.[0]?.bed;
+  const bed = E.bedtimePlan(model, i)?.bed;
   if (bed != null) parts.push(`ins Bett um ${E.fmtClock(bed)}`);
   return { title, body: parts.join(' · ') };
 }
 
-/** Abendbericht als Push: Training mit Sportart laut Garmin, Strain gegenüber Ziel, Schritte, Schlafenszeit. */
-export function eveningReport(model, i = model.days.length - 1) {
+/** Abendbericht als Push: Training mit Sportart laut Garmin, Strain gegenüber Ziel, Schritte, Schlafenszeit (wie in der App). */
+export function eveningReport(model, i = model.days.length - 1, now = null) {
   const d = model.days[i];
   const st = d.stats || {};
   const strain = d.strain ?? 0;
@@ -373,7 +373,8 @@ export function eveningReport(model, i = model.days.length - 1) {
   const ill = d.ill?.level ?? 0;
   if (ill >= 1) lines.push(`Infekt-Risiko ${E.ILL_LEVELS[ill]} – heute besonders früh schlafen, kein Alkohol.`);
   const plan = E.bedtimePlan(model, i);
-  if (plan?.options?.[0]) lines.push(`Heute Nacht: ins Bett um ${E.fmtClock(plan.options[0].bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf.`);
+  const bt = E.bedtimeText(plan, now);
+  lines.push(bt.key === 'plan' ? `Heute Nacht: ins Bett um ${E.fmtClock(plan.bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf.` : bt.line);
   return { title, body: lines.join('\n') };
 }
 
@@ -449,7 +450,7 @@ export function evaluate(model, now, sent = {}, prefs = {}, { hints = [] } = {})
 
   // Abendbericht: Bilanz des Tages und die Nacht (ohne Nacht heute gibt es nichts zu berichten)
   const evening = due('evening') && d.recovery != null;
-  if (evening) out.push({ kind: 'evening', ...eveningReport(model, i), tag: 'evening', url: `${site}?tab=heute` });
+  if (evening) out.push({ kind: 'evening', ...eveningReport(model, i, now), tag: 'evening', url: `${site}?tab=heute` });
   else if (due('evening')) checked.push('evening');
 
   // Früher Abend: Schritte (im Abendbericht stehen sie ohnehin – dann erledigt)
@@ -466,9 +467,11 @@ export function evaluate(model, now, sent = {}, prefs = {}, { hints = [] } = {})
   // Schlafenszeit (kommt im selben Lauf der Abendbericht, steht sie dort schon – dann erledigt)
   if (want('bedtime') && sent?.bedtime !== now.date && bedtimeWindow(model, now)) {
     const plan = E.bedtimePlan(model, i);
+    const t = E.bedtimeText(plan, now);
     if (evening) checked.push('bedtime');
     // until: nach der Schlafenszeit ist die Erinnerung veraltet (Lebensdauer beim Push-Dienst)
-    else out.push({ kind: 'bedtime', title: 'Zeit runterzufahren 🌙', body: `Ins Bett um ${E.fmtClock(plan.options[0].bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf (spätestens ${E.fmtClock(plan.options[1].bed)}).`, tag: 'bedtime', until: 1440 + plan.options[0].bed + 15 });
+    else if (t.key === 'now') out.push({ kind: 'bedtime', title: 'Jetzt ins Bett 🌙', body: `Spätestens ${E.fmtClock(plan.late)} – geplant war ${E.fmtClock(plan.bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf.`, tag: 'bedtime', until: 1440 + plan.late });
+    else out.push({ kind: 'bedtime', title: 'Zeit runterzufahren 🌙', body: `Ins Bett um ${E.fmtClock(plan.bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf (spätestens ${E.fmtClock(plan.late)}).`, tag: 'bedtime', until: 1440 + plan.bed + 15 });
   }
   return { messages: out, checked };
 }
@@ -696,7 +699,9 @@ export function widgetPayload(model) {
   const labels = model.labels || {};
   const plan = T.trainingPlan(model, i, { labels });
   const wk = T.trainingWeek(model, i, labels);
-  const bed = d.recovery != null ? E.bedtimePlan(model, i)?.options?.[0]?.bed : null;
+  // Schlafenszeit und Bedarf für heute Nacht: dieselbe Rechnung wie in der App (bedtimePlan)
+  const sp = E.bedtimePlan(model, i);
+  const bed = d.recovery != null ? sp.bed : null;
   const short = plan.kind === 'rest' ? 'Pause' : plan.kind === 'bike' ? `Rad ${plan.min} Min.` : plan.kind === 'gym' ? plan.title.replace(' · ', ' ') : plan.kind === 'done' ? 'Training erledigt' : '';
   const sub = plan.kind === 'bike' ? plan.sub.replace(', längere Anstiege gern kräftig', '') : plan.kind === 'gym' ? plan.volume : (plan.sub || '').split(' – ')[0];
   const lvl = d.ill?.level ?? 0;
@@ -714,7 +719,7 @@ export function widgetPayload(model) {
     recY: prev?.recovery ?? null,
     sleep: d.perf == null ? null : Math.round(d.perf),
     sleepMin: r0(d.sleepMin),
-    needMin: r0(d.need?.total),
+    needMin: r0(sp.need.total),
     strain: r1(d.strain),
     target: d.target ? [d.target.low, d.target.high] : null,
     hrv: r0(d.hrv),
@@ -727,6 +732,8 @@ export function widgetPayload(model) {
     plan: plan.kind === 'none' || plan.kind === 'free' ? null : { title: plan.title, sub, short, kind: plan.kind },
     ill: { level: lvl, label: E.ILL_LEVELS[lvl] },
     bed: bed != null ? E.fmtClock(bed) : null,
+    // fürs Widget: „Jetzt ins Bett“ und „Noch … Schlaf möglich“ mit derselben Funktion wie die App (bedtimeStatus)
+    bp: bed != null ? { date: sp.date, bed: sp.bed, late: sp.late, wake: sp.wake, eff: Math.round(sp.eff * 1000) / 1000 } : null,
     week: `${wk.count} ${wk.count === 1 ? 'Training' : 'Trainings'}${Object.keys(wk.byLabel).length ? ` (${Object.entries(wk.byLabel).map(([k, n]) => `${n}× ${k}`).join(', ')})` : ''}`,
     wkPrev: wk.prevCount,
     wk: wk.days.map((x, k) => {

@@ -109,7 +109,8 @@ export function makeDemoStore({ now = new Date(), days = 90, seed = 11 } = {}) {
       spo2: 95,
       rhr,
       hrv,
-      need: 480,
+      // Sonntags ein Nickerchen am Nachmittag (Garmin: napTimeSeconds) – senkt den Bedarf der Nacht danach
+      ...(wd === 0 && (!isToday || nowMin > 15 * 60) ? { nap: 25 * 60 } : {}),
       ...(n < 14 ? { levels } : {}),
     };
 

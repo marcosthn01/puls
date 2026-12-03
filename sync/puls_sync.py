@@ -413,12 +413,12 @@ ACT_REFRESH_DAYS = 14
 ACTS_VERSION = 2  # 2: Sportart + alle Messwerte (Leistung, Trittfrequenz, Sätze …) je Einheit
 
 # Garmins eigene Bewertungen, die frühere Versionen gespeichert haben – Puls rechnet jede Bewertung selbst.
-# Schlaf-Score und Body-Battery-Änderung, HRV-Status und -Normalband, Body-Battery-Verlauf,
+# Schlaf-Score, Body-Battery-Änderung und Schlafbedarf, HRV-Status und -Normalband, Body-Battery-Verlauf,
 # Trainingslast und Trainingseffekt je Einheit, VO₂max und Laktatschwelle im Profil.
-GARMIN_SCORES = {"sleep": ("score", "bb"), "hrv": ("status", "low", "high"), "stressDay": ("bb",)}
+GARMIN_SCORES = {"sleep": ("score", "bb", "need", "needActual"), "hrv": ("status", "low", "high"), "stressDay": ("bb",)}
 GARMIN_ACT_SCORES = ("load", "te", "ate")
 GARMIN_PROFILE_SCORES = ("vo2max", "lthr")
-CLEAN_VERSION = 1  # 1: Garmin-Bewertungen entfernt
+CLEAN_VERSION = 2  # 1: Garmin-Bewertungen entfernt · 2: auch Garmins Schlafbedarf
 
 
 def drop_garmin_scores(store: dict) -> int:

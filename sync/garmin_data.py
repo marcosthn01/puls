@@ -119,10 +119,7 @@ def normalize_sleep(
     out["hrv"] = rnd(raw.get("avgOvernightHrv") or dto.get("avgSleepHRV"))
     out["skinTemp"] = _find_skin_temp(dto, raw)
 
-    need = dto.get("sleepNeed")  # bleibt vorerst (eigener Schlafbedarf folgt)
-    if isinstance(need, dict):
-        out["need"] = rnd(need.get("baseline"), 0)
-        out["needActual"] = rnd(need.get("actual"), 0)
+    # Garmins Schlafbedarf (sleepNeed) bleibt draußen: Puls lernt den Bedarf selbst aus deinen freien Nächten
 
     if keep_levels and start_ms:
         levels = []

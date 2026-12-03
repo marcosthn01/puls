@@ -147,6 +147,13 @@ button.card { display: flex; width: 100%; text-align: left; color: inherit; font
 .bedtime .l { font-size: 12px; color: var(--muted); }
 .need-row { display: flex; justify-content: space-between; font-size: 14px; padding: 3px 0; }
 .need-row.total { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 7px; font-weight: 700; }
+.need-base { margin-top: 10px; color: var(--muted); }
+.need-base.prior { color: var(--yellow); }
+.need-hint { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; padding: 9px 10px; border-radius: 12px; background: var(--card2); font-size: 13px; line-height: 1.4; }
+.need-hint .infobtn { flex: none; }
+.bed-now { display: flex; flex-direction: column; gap: 2px; margin: 0 0 10px; padding: 9px 12px; border-radius: 12px; background: var(--card2); border-left: 3px solid var(--yellow); }
+.bed-now span { font-size: 12px; color: var(--muted); }
+.nap-line { margin-top: 8px; text-align: center; }
 
 /* ---------- Phasen */
 .stage { display: grid; grid-template-columns: 62px 1fr 92px; align-items: center; gap: 10px; font-size: 14px; padding: 4px 0; }

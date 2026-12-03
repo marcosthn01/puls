@@ -9,7 +9,8 @@ export function garminScoresIn(obj, path = '') {
   else if (obj && typeof obj === 'object') {
     for (const [k, v] of Object.entries(obj)) {
       const here = `${path}.${k}`;
-      if (KEYS.has(k) || k.startsWith('bb') || /garminscore|readiness|battery|vo2/i.test(k) || (/(^|\.)hrv$/.test(path) && ['status', 'low', 'high'].includes(k))) found.push(here);
+      const garminNeed = /\.days\.[^.]+\.sleep$/.test(path) && ['need', 'needActual'].includes(k); // Garmins Schlafbedarf im Speicher
+      if (KEYS.has(k) || k.startsWith('bb') || /garminscore|readiness|battery|vo2/i.test(k) || (/(^|\.)hrv$/.test(path) && ['status', 'low', 'high'].includes(k)) || garminNeed) found.push(here);
       found.push(...garminScoresIn(v, here));
     }
   }
@@ -21,7 +22,7 @@ export function withLegacyScores(store) {
   const s = structuredClone(store);
   s.profile = { ...(s.profile || {}), vo2max: 52, lthr: 168 };
   for (const d of Object.values(s.days)) {
-    if (d.sleep) Object.assign(d.sleep, { score: 82, bb: 55 });
+    if (d.sleep) Object.assign(d.sleep, { score: 82, bb: 55, need: 600, needActual: 620 });
     if (d.hrv) Object.assign(d.hrv, { status: 'BALANCED', low: 20, high: 90 });
     if (d.stats) Object.assign(d.stats, { bbHigh: 90, bbLow: 20, bbNow: 60, bbWake: 85, bbCharged: 55, bbDrained: 40 });
     if (d.stressDay) d.stressDay.bb = [[600, 80]];

@@ -11,7 +11,10 @@
 //   Schlüsselstrom Block k = HMAC-SHA256(key, iv ‖ k als 4 Byte), Klartext XOR Schlüsselstrom
 //   mac  = HMAC-SHA256(key, iv ‖ ct) – wird vor dem Entschlüsseln geprüft
 
-/* Die folgenden Funktionen werden 1:1 in den Widget-Code kopiert – daher ohne Abhängigkeiten. */
+import { bedtimeStatus } from './engine.js';
+
+/* Die folgenden Funktionen werden 1:1 in den Widget-Code kopiert – daher ohne Abhängigkeiten
+   (auch bedtimeStatus aus engine.js: „Jetzt ins Bett“ wie in der App). */
 function sha256(bytes) {
   const K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
@@ -344,10 +347,15 @@ function render(d, env) {
     }
     box.addSpacer();
     if (o.bed && d.bed) {
+      // nach der geplanten Zeit: „Jetzt ins Bett“, später: wie viel Schlaf noch geht (wie in der App)
+      const st = d.bp ? bedtimeStatus(d.bp, { date: today, minutes: now.getHours() * 60 + now.getMinutes() }) : null;
+      const late = d.bp ? hm(((d.bp.late % 1440) + 1440) % 1440).padStart(5, '0') : ''; // Uhrzeit wie in der App: 00:30
+      const [label, value, color] =
+        st && st.key === 'now' ? ['JETZT INS BETT', `bis ${late}`, C.yellow] : st && st.key === 'late' ? ['NOCH SCHLAF', `${hm(st.left)} h`, C.yellow] : ['INS BETT', d.bed, C.sleep];
       const b = box.addStack();
       b.layoutVertically();
-      txt(b, 'INS BETT', DEMI(9.5), C.muted, { right: true });
-      txt(b, d.bed, NUM(17), C.sleep, { right: true });
+      txt(b, label, DEMI(9.5), C.muted, { right: true });
+      txt(b, value, NUM(17), color, { right: true });
     }
     return box;
   }
@@ -538,7 +546,7 @@ function render(d, env) {
 
 /** Fertiger Code für Scriptable, mit Adresse und Schlüssel (aus deinem Passwort abgeleitet). */
 export function widgetScript({ url, keyHex, app }) {
-  const fns = [sha256, hmacSha256, b64decode, hexBytes, utf8, openWidgetBox, render].map((f) => f.toString()).join('\n\n');
+  const fns = [sha256, hmacSha256, b64decode, hexBytes, utf8, openWidgetBox, bedtimeStatus, render].map((f) => f.toString()).join('\n\n');
   return `// Puls-Widget für Scriptable – Recovery, Schlaf, Strain, Körperwerte, Training und Woche.
 // Einrichten: Scriptable öffnen → + → diesen Code einfügen → Namen „Puls“ geben.
 // Homebildschirm: Scriptable-Widget (klein, mittel oder groß) → Script „Puls“.

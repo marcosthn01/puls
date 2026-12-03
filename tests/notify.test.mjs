@@ -55,7 +55,7 @@ test('Zeitplan: morgens bis die Nacht da ist, sonst nur mit Anlass', () => {
   assert.equal(planRun({ now: at(16), state: { ...sub, sent: { afternoon: today, weekly: today } }, model }).sync, false);
   const bed = E.bedtimePlan(model, model.days.length - 1).options[0].bed;
   assert.equal(planRun({ now: { ...at(0), minutes: 1440 + bed - 30 }, state: { ...sub, sent: {} }, model }).sync, true);
-  assert.equal(planRun({ now: { ...at(0), minutes: 1440 + bed - 100 }, state: { ...sub, sent: { steps: today } }, model }).sync, false);
+  assert.equal(planRun({ now: { ...at(0), minutes: 1440 + bed - 100 }, state: { ...sub, sent: { steps: today, evening: today } }, model }).sync, false);
   assert.equal(planRun({ now: at(3, 50), state: { ...sub, sent: {} }, model }).sync, false); // vor 4 Uhr
   // Mittag und früher Abend (Morgen schon erledigt)
   const done = { ...sub, morningDone: today };
@@ -474,7 +474,10 @@ test('Server und App rechnen mit denselben Einstellungen: gleicher Strain, gleic
     const w = openWidget(readJson(cacheFile(dir, file)), PASS);
     assert.equal(w.strain, Math.round(app.days[i].strain * 10) / 10);
     assert.equal(w.bed, bed(app));
-    assert.equal(w.needMin, Math.round(app.days[i].need.total));
+    // Bedarf und Schlafenszeit für heute Nacht: dieselbe Engine-Funktion wie in der App
+    const plan = E.bedtimePlan(app, i);
+    assert.equal(w.needMin, plan.need.total);
+    assert.deepEqual(w.bp, { date: plan.date, bed: plan.bed, late: plan.late, wake: plan.wake, eff: Math.round(plan.eff * 1000) / 1000 });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -848,4 +851,43 @@ test('Abendbericht und Schlafenszeit im selben Lauf: eine Nachricht ohne doppelt
   assert.deepEqual(only.map((x) => x.kind), ['bedtime']);
   assert.equal(ttlFor(only[0], now), 45 * 60);
   assert.equal(ttlFor(bundle([only[0], { kind: 'steps', title: 'x', body: 'y' }]), now), Math.max(45 * 60, (20 * 60 + 30 - now.minutes) * 60));
+});
+
+// --- Schlafenszeit: Push, Abendbericht und Widget rechnen wie die App (P10) ---
+
+import { eveningReport, widgetPayload } from '../sync/notify.mjs';
+
+test('Push-Bettzeit = App-Bettzeit, auch mit gelerntem Bedarf (Alkohol, krank) und nach der geplanten Zeit', () => {
+  // Der Abruf speichert die Angaben der App (Infekte, Störfaktoren wie Alkohol) – beide lernen denselben Bedarf
+  const conf = {};
+  for (const [date, j] of Object.entries(store.journal)) if (j.alkohol) conf[date] = { a: 1 };
+  const illness = { pos: [], neg: [], conf };
+  const data = { ...structuredClone(store), illness, settings: {} };
+  const server = modelFrom(data, settingsFor(data, {}));
+  const app = E.analyze({ ...store, illness }, {}); // so rechnet app.js (illnessForModel)
+  const i = app.days.length - 1;
+  assert.equal(server.settings.sleepNeed, app.settings.sleepNeed);
+  assert.equal(server.settings.sleepBase.n, app.settings.sleepBase.n);
+  const plan = E.bedtimePlan(app, i);
+  assert.deepEqual(E.bedtimePlan(server, i), plan);
+  // vor der geplanten Zeit: Erinnerung mit derselben Uhrzeit wie in der App
+  const before = { ...at(0), minutes: 1440 + plan.bed - 30 };
+  const msg = dueMessages(server, before, { morning: today, afternoon: today, evening: today }).find((x) => x.kind === 'bedtime');
+  assert.ok(msg.body.startsWith(`Ins Bett um ${E.fmtClock(plan.bed)} für ${E.fmtDur(plan.need.total)} Std. Schlaf`), msg.body);
+  assert.equal(E.bedtimeText(plan, before).title, `Ins Bett um ${E.fmtClock(plan.bed)}`);
+  // nach der geplanten Zeit (Lauf verspätet): „Jetzt ins Bett“ wie in der App
+  const after = { ...at(0), minutes: 1440 + plan.bed + 10 };
+  const late = dueMessages(server, after, { morning: today, afternoon: today, evening: today }).find((x) => x.kind === 'bedtime');
+  assert.equal(late.title, 'Jetzt ins Bett 🌙');
+  assert.match(late.body, new RegExp(`^Spätestens ${E.fmtClock(plan.late)}`));
+  assert.equal(late.until, 1440 + plan.late); // gilt bis „spätestens“
+  assert.equal(E.bedtimeText(plan, after).key, 'now');
+  // Abendbericht: dieselbe Zeile wie die App
+  assert.match(eveningReport(server, i, before).body, new RegExp(`Heute Nacht: ins Bett um ${E.fmtClock(plan.bed)} für ${E.fmtDur(plan.need.total)} Std\\. Schlaf\\.`));
+  assert.ok(eveningReport(server, i, after).body.endsWith(E.bedtimeText(plan, after).line));
+  // Widget: Bedarf heute Nacht und Bettzeit aus demselben Plan
+  const w = widgetPayload(server);
+  assert.equal(w.bed, E.fmtClock(plan.bed));
+  assert.equal(w.needMin, plan.need.total);
+  assert.equal(E.bedtimeStatus(w.bp, after).key, 'now');
 });

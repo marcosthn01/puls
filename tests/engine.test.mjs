@@ -62,7 +62,8 @@ test('Harte Tage haben mehr Strain als Ruhetage', () => {
 
 test('Schlafbedarf schaukelt sich nicht auf', () => {
   for (const d of model.days) {
-    assert.ok(d.need.total >= d.need.base && d.need.total <= d.need.base + 60 + 44 + 15, d.date);
+    // höchstens 60 Min. Nickerchen weniger, höchstens 60 (Schuld) + 22 (Strain 21) + 15 (rote Recovery) mehr
+    assert.ok(d.need.total >= d.need.base - 60 && d.need.total <= d.need.base + 60 + 22 + 15, d.date);
   }
 });
 
@@ -514,4 +515,175 @@ test('Guard: Coach-Kontext, Tagesdetails und Tabelle ohne Garmin-Bewertungen –
   const raw = E.analyze(legacy, {});
   assert.deepEqual(raw.days.map((d) => d.recovery), model.days.map((d) => d.recovery));
   assert.doesNotMatch(E.coachContext(raw, store.journal), GARMIN_SCORE_TEXT);
+});
+
+
+// ---------------------------------------------------------------- Schlafbedarf und Schlafschuld (selbst gerechnet)
+
+const HIST0 = Array(39).fill(0);
+/** Nächte ab Montag, 2.3.2026: f(k, Datum, Wochentag) → { dur, wake, nap? } in Minuten (null = keine Nacht). */
+function sleepStore(n, f, extra = {}) {
+  const days = {};
+  for (let k = 0; k < n; k++) {
+    const date = E.addDays('2026-03-02', k);
+    const x = f(k, date, E.weekday(date));
+    days[date] = x
+      ? { sleep: { dur: x.dur * 60, bed: x.wake - Math.round(x.dur / 0.93), wake: x.wake, ...(x.nap ? { nap: x.nap * 60 } : {}), ...(x.garminNeed ? { need: x.garminNeed } : {}) }, hrv: { avg: 55 }, hr: { hist: HIST0 } }
+      : { hr: { hist: HIST0 } };
+  }
+  return { days, ...extra };
+}
+const weekendFree = (k, date, wd) => (wd === 0 || wd === 6 ? { dur: 500, wake: 480 } : { dur: 495, wake: 390 });
+
+test('Schlafschuld: Anzeige und Zuschlag kommen aus derselben Größe (5 × 6:30, dann 2 × 9:00 bei 8 Std.)', () => {
+  // Szenario aus dem Audit (audit/science/debt.mjs): früher 5:30 Std. Schuld angezeigt, aber nur 5–18 Min. Zuschlag
+  const plan = [480, 480, 480, 480, 480, 480, 480, 480, 390, 390, 390, 390, 390, 540, 540, 480];
+  const days = {};
+  plan.forEach((min, k) => {
+    days[E.addDays('2026-03-01', k)] = { sleep: { dur: min * 60, bed: -60, wake: -60 + Math.round(min / 0.93) }, hrv: { avg: 55 }, hr: { hist: HIST0 } };
+  });
+  const m = E.analyze({ days }, { birthYear: 1990, sleepNeed: 480 });
+  const ds = m.days;
+  for (let k = 1; k < ds.length; k++) {
+    assert.equal(ds[k].need.debt, E.debtExtra(ds[k - 1].debtRaw), ds[k].date);
+    if (ds[k - 1].sleepDebt != null) assert.ok(Math.abs(ds[k].need.debt - Math.min(60, ds[k - 1].sleepDebt / 3)) <= 1, ds[k].date);
+  }
+  // nach 5 kurzen Nächten: 5:14 Std. Schuld → voller Zuschlag von 60 Min. (statt 18)
+  assert.equal(ds[12].sleepDebt, 314);
+  assert.equal(ds[13].need.debt, 60);
+  // zwei lange Nächte bauen ab: 3:17, dann 1:41 Std. → Zuschlag 34 Min.
+  assert.deepEqual([ds[13].sleepDebt, ds[14].sleepDebt], [197, 101]);
+  assert.equal(ds[15].need.debt, 34);
+  assert.equal(ds[15].need.total, 480 + 34);
+  // Schlaf in Höhe der Basis: Schuld verblasst nur langsam (e^−1/5 je Nacht), nie unter −60
+  assert.equal(ds[15].sleepDebt, Math.round(ds[14].debtRaw * Math.exp(-1 / 5)));
+  const plenty = E.analyze({ days: Object.fromEntries(Object.keys(days).map((k) => [k, { ...days[k], sleep: { ...days[k].sleep, dur: 600 * 60 } }])) }, { sleepNeed: 480 });
+  assert.ok(plenty.days.every((d) => d.debtRaw >= -60));
+  assert.equal(plenty.days.at(-1).sleepDebt, 0);
+});
+
+test('Basis aus freien Nächten: 10 Nächte zu 8:20 ergeben etwa 8:10', () => {
+  const m = E.analyze(sleepStore(35, weekendFree), {});
+  const b = m.settings.sleepBase;
+  assert.equal(b.n, 10);
+  assert.equal(b.median, 500);
+  assert.equal(b.workWake, 390);
+  assert.equal(b.base, Math.round((10 * 500 + 5 * 480) / 15)); // 493 = 8:13
+  assert.ok(Math.abs(b.base - 490) <= 5);
+  assert.equal(m.settings.sleepNeed, b.base);
+  assert.equal(m.settings.sleepNeedAuto, b.base);
+  assert.equal(m.days[3].need.base, b.base);
+  assert.equal(E.bedtimePlan(m, m.days.length - 1).need.base, b.base);
+  assert.deepEqual(E.sleepBaseText(m.settings), { short: '8:13 Std. – gelernt aus 10 freien Nächten', prior: false });
+  assert.match(E.coachContext(m, {}), /Schlafbedarf-Basis 8:13 Std\. – gelernt aus 10 freien Nächten/);
+  // Garmins Schlafbedarf in älteren Daten zählt nicht
+  const garmin = E.analyze(sleepStore(35, (k, d, wd) => ({ ...weekendFree(k, d, wd), garminNeed: 600 })), {});
+  assert.equal(garmin.settings.sleepBase.base, b.base);
+});
+
+test('Basis: Alkohol, krank und Schlafschuld davor zählen nicht als freie Nacht', () => {
+  // Alkohol an zwei Freitagabenden → die Samstagsnächte fallen weg
+  const conf = { '2026-03-06': { a: 2 }, '2026-03-13': { a: 1 }, '2026-03-14': { u: 1 } };
+  const a = E.analyze(sleepStore(35, weekendFree, { illness: { conf } }), {});
+  assert.equal(a.settings.sleepBase.n, 8);
+  assert.ok(!a.settings.sleepBase.free.includes('2026-03-07') && !a.settings.sleepBase.free.includes('2026-03-14'));
+  assert.ok(a.settings.sleepBase.free.includes('2026-03-15')); // „unterwegs“ allein schließt nicht aus
+  // krank (Morgen-Check oder Kalender): Tag selbst und die 3 Tage danach
+  const sick = E.analyze(sleepStore(35, weekendFree, { illness: { pos: [{ s: '2026-03-21', src: 'journal' }], cal: [{ s: '2026-03-28', e: '2026-03-28' }] } }), {});
+  assert.deepEqual(sick.settings.sleepBase.free.filter((d) => d >= '2026-03-21' && d <= '2026-03-29'), []);
+  assert.equal(sick.settings.sleepBase.n, 6);
+  // eine Woche mit 6-Std.-Nächten: das Wochenende danach ist Nachholschlaf, keine freie Nacht
+  const short = E.analyze(sleepStore(35, (k, d, wd) => (k >= 14 && k < 19 ? { dur: 360, wake: 390 } : weekendFree(k, d, wd))), {});
+  assert.ok(!short.settings.sleepBase.free.includes('2026-03-21'));
+  assert.ok(short.settings.sleepBase.free.includes('2026-03-14'));
+});
+
+test('Basis: bei wenigen freien Nächten nah am Startwert 8 Std. – deutlich gekennzeichnet', () => {
+  // nur zwei Wochenendnächte (9 Std.) später aufgewacht
+  const two = E.analyze(sleepStore(35, (k, d, wd) => (k === 5 || k === 6 ? { dur: 540, wake: 480 } : { dur: 480, wake: 390 })), {});
+  assert.equal(two.settings.sleepBase.n, 2);
+  assert.equal(two.settings.sleepBase.base, Math.round((2 * 540 + 5 * 480) / 7)); // 497
+  const t = E.sleepBaseText(two.settings);
+  assert.ok(t.prior);
+  assert.match(t.short, /^8:17 Std\. – noch nah am Startwert 8 Std\. \(erst aus 2 freien Nächten\)$/);
+  // keine freie Nacht (immer gleich früh auf) oder zu wenige Daten: Startwert
+  const none = E.analyze(sleepStore(35, () => ({ dur: 430, wake: 390 })), {});
+  assert.deepEqual([none.settings.sleepBase.n, none.settings.sleepBase.base], [0, 480]);
+  assert.match(E.sleepBaseText(none.settings).short, /Startwert, noch keine freie Nacht/);
+  assert.equal(E.analyze(sleepStore(3, weekendFree), {}).settings.sleepBase.base, 480);
+  // begrenzt auf 7–9 Std.
+  const long = E.analyze(sleepStore(70, (k, d, wd) => (wd === 0 || wd === 6 ? { dur: 660, wake: 600 } : { dur: 600, wake: 390 })), {});
+  assert.equal(long.settings.sleepBase.base, 540);
+  // selbst eingestellt: gilt, gelernt bleibt als „auto“ sichtbar
+  const own = E.analyze(sleepStore(35, weekendFree), { sleepNeed: 450 });
+  assert.deepEqual([own.settings.sleepNeed, own.settings.sleepNeedAuto, own.settings.sleepBase.manual], [450, 493, true]);
+  assert.equal(own.days[10].need.base, 450);
+  assert.equal(E.sleepBaseText(own.settings).short, '7:30 Std. – von dir eingestellt');
+});
+
+test('Nickerchen senken den Bedarf der Folgenacht (höchstens 60 Min.) und zählen in der Schuld', () => {
+  const plain = E.analyze(sleepStore(35, weekendFree), {});
+  const withNap = (min) => E.analyze(sleepStore(35, (k, d, wd) => ({ ...weekendFree(k, d, wd), ...(k === 20 || k === 34 ? { nap: min } : {}) })), {});
+  const nap30 = withNap(30);
+  // Nickerchen am Tag 20 → Nacht, die am Tag 21 endet
+  assert.equal(nap30.days[21].need.nap, 30);
+  assert.equal(nap30.days[21].need.total, plain.days[21].need.total - 30);
+  assert.ok(nap30.days[21].perf >= plain.days[21].perf);
+  assert.ok(nap30.days[21].debtRaw < plain.days[21].debtRaw - 29);
+  // heute Mittag geschlafen → heute Nacht 30 Min. weniger
+  const last = nap30.days.length - 1;
+  const p = E.bedtimePlan(nap30, last);
+  assert.equal(p.need.nap, 30);
+  assert.equal(p.need.total, E.bedtimePlan(plain, last).need.total - 30);
+  assert.match(E.coachContext(nap30, {}), /−30 Nickerchen/);
+  // langes Nickerchen: höchstens 60 Min. weniger
+  assert.equal(E.bedtimePlan(withNap(95), last).need.nap, 60);
+});
+
+test('Strain-Zuschlag: 2 Min. je Punkt über 10 – heute mindestens die Mitte des Ziel-Strains', () => {
+  const S = { sleepNeed: 480 };
+  const need = (strain, recovery = 50) => E.needForNight(1, [{ strain, recovery, debtRaw: 0, raw: {} }], S);
+  assert.equal(need(8).strain, 0);
+  assert.equal(need(16).strain, 12);
+  assert.equal(need(21).strain, 22); // früher bis +44 Min.
+  assert.equal(need(16, 20).total, 480 + 12 + 15);
+  // heute morgens (Strain 3): Puls rechnet mit der Mitte des Ziels, nicht mit dem bisherigen Strain
+  const d = model.days[last];
+  const mid = (d.target.low + d.target.high) / 2;
+  const morning = { ...model, days: model.days.map((x, k) => (k === last ? { ...x, strain: 3 } : x)) };
+  const p = E.bedtimePlan(morning, last);
+  assert.equal(p.need.strainFrom, 'target');
+  assert.equal(p.need.strain, Math.round(Math.max(0, mid - 10) * 2));
+  // abends über dem Ziel: der echte Strain zählt
+  const hard = { ...model, days: model.days.map((x, k) => (k === last ? { ...x, strain: 18 } : x)) };
+  assert.deepEqual([E.bedtimePlan(hard, last).need.strain, E.bedtimePlan(hard, last).need.strainFrom], [16, 'actual']);
+  // vergangene Tage: ihr echter Strain
+  assert.equal(E.bedtimePlan(model, last - 1).need.strainFrom, 'actual');
+});
+
+test('Um 22:30 nach geplanter Zeit 21:14 heißt es „Jetzt ins Bett“, danach „Noch … Schlaf möglich“', () => {
+  const plan = { date: '2026-03-10', bed: -166, late: -81, wake: 390, eff: 0.9, need: { total: 510 } };
+  const at = (h, m, date = '2026-03-10') => ({ date, minutes: h * 60 + m });
+  assert.equal(E.fmtClock(plan.bed), '21:14');
+  assert.deepEqual(E.bedtimeText(plan, at(21, 0)).title, 'Ins Bett um 21:14');
+  assert.deepEqual(E.bedtimeText(plan, null).title, 'Ins Bett um 21:14');
+  const now = E.bedtimeText(plan, at(22, 30));
+  assert.equal(now.key, 'now');
+  assert.equal(now.title, 'Jetzt ins Bett – spätestens 22:39');
+  assert.equal(now.sub, 'Geplant war 21:14 für 8:30 Std. Schlaf');
+  const late = E.bedtimeText(plan, at(23, 30));
+  assert.equal(late.key, 'late');
+  assert.equal(late.title, 'Noch 6:10 Std. Schlaf möglich'); // (06:30 − 23:30 − 10 Min.) × 90 % Effizienz
+  assert.equal(E.bedtimeText(plan, at(0, 30, '2026-03-11')).title, 'Noch 5:15 Std. Schlaf möglich');
+  // morgens oder an einem anderen Tag: kein Status, der Plan bleibt
+  assert.equal(E.bedtimeStatus(plan, at(6, 10, '2026-03-11')), null);
+  assert.equal(E.bedtimeStatus(plan, at(22, 30, '2026-03-09')), null);
+  // mit dem echten Plan und im Tagesrückblick
+  const p = E.bedtimePlan(model, last);
+  assert.equal(p.bed, p.options[0].bed);
+  assert.equal(p.late, p.options[1].bed);
+  const after = { date: p.date, minutes: 1440 + p.bed + 1 };
+  assert.equal(E.bedtimeStatus(p, after).key, 'now');
+  assert.match(E.dayReview(model, last, { now: after }).tonight, /jetzt ins Bett, spätestens \d\d:\d\d\./);
+  assert.match(E.dayReview(model, last, { now: { date: p.date, minutes: 1440 + p.bed - 60 } }).tonight, /ins Bett um \d\d:\d\d\./);
 });

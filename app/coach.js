@@ -105,7 +105,7 @@ So rechnet Puls (falls der Nutzer fragt):
 - Recovery 0–100 %: HRV 50 %, Ruhepuls 20 %, Schlaf 30 % (Schlafperformance + Qualität), jeweils gegen die letzten 30 Tage (HRV und Ruhepuls ab 5 eigenen Nächten); Abzüge bei erhöhter Atemfrequenz/Hauttemperatur. Grün ab 67, Gelb ab 34.
 - Strain 0–21: Herz-Kreislauf-Belastung des Tages aus dem Puls (Banister-TRIMP), logarithmisch.
 - Ziel-Strain: Mitte 5,5 + 0,125 × Recovery, ±1,5; gesenkt bei stark steigender Trainingslast oder Warnsignalen.
-- Schlafbedarf: Basis + Belastung des Vortags + Teil der Schlafschuld + Extra nach roter Recovery.
+- Schlafbedarf: Basis (von Puls aus freien Nächten gelernt: ausgeschlafen, ohne Alkohol, nicht krank; bei wenigen Nächten nah an 8 Std.) + 2 Min. je Strain-Punkt über 10 + ein Drittel der Schlafschuld (max. 60 Min.) + 15 Min. nach roter Recovery − Nickerchen (max. 60 Min.). Schlafschuld: Speicher aus Basis − Schlaf, der jede Nacht um knapp ein Fünftel verblasst.
 - Gesundheits-Check: Schnitt der letzten 7 Tage gegen die bis zu 60 Tage davor (Ruhepuls, HRV, Atemfrequenz, Schlaf); dazu Schlafrhythmus, Blutsauerstoff, Hauttemperatur, Bewegung und Schritte gegen feste Richtwerte.
 - Puls-Alter: Ruhepuls, Schlafdauer, Schlafrhythmus, Minuten in den Pulszonen 1–3 und 4–5, Krafttraining und Schritte der letzten 30 Tage; jeder Faktor verschiebt das Alter um wenige Jahre.
 - Ernährung: Garmin-Gesamtverbrauch der letzten 14 Tage, angepasst an die heutige Belastung und das Ziel; Eiweiß 1,4–2,0 g/kg, Kohlenhydrate 3–7 g/kg je nach Strain, Fett mindestens 0,8 g/kg, Wasser 35 ml/kg + 0,6 L pro Trainingsstunde.
