@@ -211,3 +211,26 @@ test('P24: Jahresfazit – Prompt aus den Karten, Schlüssel ändert sich mit de
   assert.equal(Coach.cachedYearFazit({ ...rv, days: 211 }), null);
   localStorage.removeItem('puls.yearFazit');
 });
+
+test('KI-Schalter: aus = keine Anfrage an Claude, Schlüssel bleibt gespeichert', async () => {
+  const before = localStorage.getItem('puls.coach');
+  localStorage.removeItem('puls.coach');
+  // Standard: eingeschaltet, aber ohne Schlüssel nicht bereit
+  assert.equal(Coach.aiEnabled(), true);
+  assert.equal(Coach.aiReady(), false);
+  Coach.saveCoachConfig({ apiKey: 'sk-ant-test' });
+  assert.equal(Coach.aiReady(), true);
+  // Ausschalten: Schlüssel bleibt, aber nichts geht mehr raus
+  Coach.saveCoachConfig({ enabled: false });
+  assert.equal(Coach.coachConfig().apiKey, 'sk-ant-test');
+  assert.equal(Coach.aiEnabled(), false);
+  assert.equal(Coach.aiReady(), false);
+  await assert.rejects(() => Coach.dailyReport(app), (e) => e.message === Coach.AI_OFF_MSG);
+  await assert.rejects(() => Coach.analyzeMeal({ text: 'Apfel' }), (e) => e.message === Coach.AI_OFF_MSG);
+  await assert.rejects(() => Coach.suggestRecipes({ wish: 'schnell' }), (e) => e.message === Coach.AI_OFF_MSG);
+  // Wieder einschalten: sofort bereit, ohne den Schlüssel neu einzugeben
+  Coach.saveCoachConfig({ enabled: true });
+  assert.equal(Coach.aiReady(), true);
+  if (before == null) localStorage.removeItem('puls.coach');
+  else localStorage.setItem('puls.coach', before);
+});

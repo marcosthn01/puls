@@ -250,7 +250,11 @@ Auf der Startseite steht eine Karte mit drei Punkten. Jeder Punkt führt dich Sc
 2. **KI-Coach** (3 Min.): Schlüssel in der [Claude-Konsole](https://console.anthropic.com/settings/keys)
    erstellen, etwas Guthaben aufladen (eine Frage kostet ca. 2–4 Cent), in Puls einfügen.
    Der Coach nutzt standardmäßig Claude Opus 5.5; in den Einstellungen kannst du ein günstigeres
-   Modell wählen.
+   Modell wählen. Das Guthaben der Konsole ist unabhängig von einem Claude-Abo (Pro oder Max).
+   Kein Guthaben oder gerade keine Lust auf KI: Einstellungen → **KI-Funktionen (Claude)** ausschalten.
+   Dann verschwinden Coach, Tagesbericht, Foto-Analyse, Nachtragen per Text, Rezepte und das
+   Jahres-Fazit, und Puls schickt nichts an Claude. Alle anderen Auswertungen laufen weiter, und der
+   Schlüssel bleibt gespeichert, bis du die KI-Funktionen wieder einschaltest.
 3. **Benachrichtigungen**: „Erlauben“ tippen. Klappt nur, wenn Puls vom Home-Bildschirm geöffnet ist.
    Welche du bekommst, wählst du danach unter Einstellungen → Benachrichtigungen. Damit sie pünktlich
    kommen, dort auch **Pünktlicher mit Kurzbefehl** einrichten (siehe „Gut zu wissen“).

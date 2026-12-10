@@ -15,7 +15,7 @@ import { cachedStorage } from './lscache.js';
 import * as H from './heute.js';
 import * as U from './ui.js';
 
-const VERSION = '5.34.0';
+const VERSION = '5.35.0';
 const DATA_URL = 'data.enc.json';
 const WORKFLOW = 'sync.yml';
 const LS = {
@@ -1453,7 +1453,7 @@ function syncChip() {
   return `<button class="chip sync${down ? ' down' : ''}" id="syncchip" data-act="refresh" aria-label="${esc(aria)}"><span class="wchip">${I.watch}<span class="dot ${cls}"></span></span><span class="cs-t">${label}</span></button>`;
 }
 /** Coach als Chat-Knopf rechts oben (statt eigenem Tab). */
-const coachBtn = () => (state.view === 'main' ? `<button class="hdbtn coachbtn" data-tab="coach" aria-label="Coach fragen">${I.coach}</button>` : '');
+const coachBtn = () => (state.view === 'main' && Coach.aiEnabled() ? `<button class="hdbtn coachbtn" data-tab="coach" aria-label="Coach fragen">${I.coach}</button>` : '');
 const trendsBtn = () => `<button class="hdbtn" data-tab="trends" aria-label="Trends und Wochenbericht">${I.trends}</button>`;
 /** Nur den Sync-Status neu zeichnen (ohne die Seite neu aufzubauen, z. B. während des Chats). */
 function renderChrome() {
@@ -1760,7 +1760,7 @@ function render() {
   const views = { heute: viewToday, schlaf: viewSleep, recovery: viewRecovery, belastung: viewStrain, essen: viewFood, coach: viewCoach, trends: viewTrends, settings: viewSettings };
   let head;
   if (DAY_TABS.includes(state.tab)) head = safe(dayHeader, '') || simpleHeader('Puls');
-  else if (state.tab === 'coach') head = simpleHeader('Coach', true, Coach.coachConfig().apiKey ? `<button class="chip" data-act="chat-new" aria-label="Neuer Chat">${I.plus}Neu</button>` : syncChip());
+  else if (state.tab === 'coach') head = simpleHeader('Coach', true, Coach.aiReady() ? `<button class="chip" data-act="chat-new" aria-label="Neuer Chat">${I.plus}Neu</button>` : syncChip());
   else head = simpleHeader(state.tab === 'trends' ? 'Trends' : 'Einstellungen', true);
   // Bricht ein ganzer Bereich ab, bleibt der Rest der App bedienbar
   const body = safe(() => views[state.tab](!!anim), null) ?? card('', `<h3>Dieser Bereich lässt sich gerade nicht anzeigen.</h3><p class="muted small">Die anderen Bereiche funktionieren weiter.</p><button class="btn ghost" data-act="diag" style="margin-top:12px">Diagnose senden</button>`);
@@ -1946,6 +1946,8 @@ function setupState() {
   return {
     sync: !!ghConfig().token,
     coach: !!Coach.coachConfig().apiKey,
+    // KI-Funktionen ausgeschaltet: der Coach zählt nicht als offener Einrichtungs-Schritt
+    ai: Coach.aiEnabled(),
     push: pushReady(),
     pad: !!state.model?.days?.slice(-14).some((d) => d.pad),
   };
@@ -1956,13 +1958,13 @@ function setupLine() {
   if (state.demo) return '';
   const s = setupState();
   if (ls.get(LS.setupHidden) && s.sync) return '';
-  const steps = [s.sync, s.coach, s.push];
+  const steps = s.ai ? [s.sync, s.coach, s.push] : [s.sync, s.push];
   const done = steps.filter(Boolean).length;
-  if (done === 3) return '';
+  if (done === steps.length) return '';
   const dots = steps.map((ok) => `<i class="${ok ? 'on' : ''}"></i>`).join('');
   // Ausblenden erst, wenn der automatische Abruf läuft (vorher bliebe die Zeile trotz „×“ stehen)
   const hide = s.sync ? `<button class="infobtn" data-act="setup-hide" aria-label="Ausblenden">×</button>` : '';
-  return `<div class="setupline"><button class="sl-main" data-act="setup-list"><span class="sl-dots">${dots}</span><span class="sl-t"><b>Puls einrichten · ${done} von 3</b><span>${!s.sync ? 'Automatisch aktualisieren' : !s.coach ? 'KI-Coach aktivieren' : 'Benachrichtigungen'} als Nächstes</span></span><span class="chev">${I.chevron}</span></button>${hide}</div>`;
+  return `<div class="setupline"><button class="sl-main" data-act="setup-list"><span class="sl-dots">${dots}</span><span class="sl-t"><b>Puls einrichten · ${done} von ${steps.length}</b><span>${!s.sync ? 'Automatisch aktualisieren' : s.ai && !s.coach ? 'KI-Coach aktivieren' : 'Benachrichtigungen'} als Nächstes</span></span><span class="chev">${I.chevron}</span></button>${hide}</div>`;
 }
 /** Blatt mit den drei Einrichtungs-Schritten (früher die große Karte auf „Heute“). */
 function setupListBody() {
@@ -1972,7 +1974,7 @@ function setupListBody() {
   return `<h3>Puls fertig einrichten</h3>
     <div class="card setup" style="margin-top:12px">
     ${item(s.sync, I.sync, 'Automatisch aktualisieren', 'Frische Daten bei jedem Öffnen · 2 Min.', 'data-act="setup-sync"')}
-    ${item(s.coach, I.coach, 'KI-Coach aktivieren', 'Frag alles zu Training & Schlaf · 3 Min.', 'data-act="setup-coach"')}
+    ${s.ai ? item(s.coach, I.coach, 'KI-Coach aktivieren', 'Frag alles zu Training & Schlaf · 3 Min.', 'data-act="setup-coach"') : ''}
     ${item(s.push, I.bell, 'Benachrichtigungen', 'Morgen- und Abendbericht, tagsüber Schritte & Training', 'data-act="setup-push"')}
     </div>
     <button class="btn ghost" data-act="sheet-close">Später</button>`;
@@ -1992,7 +1994,7 @@ function markReportSeen() {
 }
 /** Bericht von heute (oder null) und ob er neu ist bzw. gerade entsteht. */
 function reportState(m, i) {
-  if (state.demo || i !== m.days.length - 1 || !Coach.coachConfig().apiKey) return { today: null, fresh: false };
+  if (state.demo || i !== m.days.length - 1 || !Coach.aiReady()) return { today: null, fresh: false };
   const cached = Coach.cachedReport();
   const today = cached && cached.date === m.days[i].date ? cached : null;
   const outdated = today && (today.phase || 'morgen') !== Coach.reportPhase().key;
@@ -2082,7 +2084,7 @@ function viewToday(anim) {
   const cards = {
     journal: () => journalRow(m, i, slot),
     rpe: () => (isLatest ? rpeCard(m) : ''),
-    report: () => (!isLatest || rep.fresh || (setupShown && !Coach.coachConfig().apiKey) ? '' : reportCard(m, i)),
+    report: () => (!isLatest || rep.fresh || !Coach.aiEnabled() || (setupShown && !Coach.coachConfig().apiKey) ? '' : reportCard(m, i)),
     training: () => trainingCard(m, i, slot),
     life: () => (isLatest ? lifestyleCard() : ''),
     // Schlafenszeit steht in eigener Karte: im Rückblick nicht noch einmal
@@ -3008,7 +3010,7 @@ const reportRun = { busy: false, error: null, tried: new Set() };
 
 function reportCard(m, i) {
   const d = m.days[i];
-  if (state.demo) return '';
+  if (state.demo || !Coach.aiEnabled()) return '';
   const cfg = Coach.coachConfig();
   if (!cfg.apiKey) {
     return `<section class="card slim">${rowLink(I.journal, 'var(--green)', 'Dein persönlicher Bericht', 'Wie beim Arzt: morgens, mittags, nachmittags und abends passend zur Uhrzeit · KI-Coach einrichten', 'data-act="setup-coach"')}</section>`;
@@ -3063,7 +3065,7 @@ function maybeReport() {
   const m = state.model;
   if (!m || m.empty || state.sel !== m.days.length - 1) return;
   const d = m.days[m.days.length - 1];
-  if (d.recovery == null || d.date !== todayIso() || !Coach.coachConfig().apiKey || ls.get(LS.reportAuto, true) === false) return;
+  if (d.recovery == null || d.date !== todayIso() || !Coach.aiReady() || ls.get(LS.reportAuto, true) === false) return;
   // Bericht auf „Heute“ ausgeblendet: nicht im Hintergrund erstellen (kostet API-Guthaben)
   if (layout().hidden.includes('report')) return;
   const key = Coach.reportKey(m, profile(), reportExtra());
@@ -3074,7 +3076,7 @@ function maybeReport() {
 }
 
 async function makeReport() {
-  if (reportRun.busy) return;
+  if (reportRun.busy || !Coach.aiReady()) return;
   reportRun.busy = true;
   reportRun.error = null;
   if (state.tab === 'heute') render();
@@ -3387,6 +3389,7 @@ function pickFromLibrary(mode, { camera = false } = {}) {
 /** Essen fotografieren – mit der Kamera in der App (nichts landet in deiner Galerie). */
 function pickFoodPhoto(date) {
   if (state.foodJob?.busy) return toast('Moment – die letzte Mahlzeit wird noch ausgewertet.');
+  if (!Coach.aiEnabled()) return toast(Coach.AI_OFF_MSG);
   if (!state.demo && !Coach.coachConfig().apiKey) return openSheet({ type: 'setup-coach' });
   state.foodDate = date || todayIso();
   Cam.open({
@@ -3738,6 +3741,8 @@ function mealRow(m) {
 }
 
 function foodAddButtons(date) {
+  // Ohne KI-Funktionen: kein Foto und kein Nachtragen per Text (beides wertet Claude aus) – „Häufig“ und Wasser gehen weiter
+  if (!Coach.aiEnabled()) return '<p class="muted small fd-aioff">Foto und Nachtragen brauchen die KI-Funktionen (in den Einstellungen ausgeschaltet). Ohne sie: „Häufig“, „Wie gestern“ und Wasser.</p>';
   return `<div class="fd-add"><button class="btn" data-act="food-photo" data-date="${date}">${I.camera}Foto</button><button class="btn ghost" data-act="food-text" data-date="${date}">${I.pen}Nachtragen</button></div>`;
 }
 
@@ -3817,7 +3822,7 @@ function viewFood() {
   const t = review?.totals || Food.dayTotals([]);
   const parts = [];
 
-  if (!state.demo && !Coach.coachConfig().apiKey) {
+  if (!state.demo && Coach.aiEnabled() && !Coach.coachConfig().apiKey) {
     parts.push(safe(() => `<section class="card slim">${rowLink(I.camera, 'var(--green)', 'Foto-Analyse aktivieren', 'Essen fotografieren – Claude erkennt Lebensmittel, Portionen und Nährwerte. Braucht deinen KI-Coach.', 'data-act="setup-coach"')}</section>`));
   }
 
@@ -3951,7 +3956,8 @@ function viewFood() {
     }
   }
 
-  // Was koche ich? Rezepte passend zu Zielen – auch aus dem, was im Kühlschrank ist
+  // Was koche ich? Rezepte passend zu Zielen – auch aus dem, was im Kühlschrank ist (nur mit KI-Funktionen)
+  if (!Coach.aiEnabled()) return parts.join('');
   const last = ls.get(LS.recipes, null);
   parts.push(
     safe(() => card(
@@ -5469,6 +5475,7 @@ function storyFazitHtml(rv = story?.review, busy = !!story?.busy) {
   const f = Coach.cachedYearFazit(rv);
   if (f) return `<div class="st-fazit"><span class="st-fk">Fazit vom Coach</span><p>${esc(f.fazit)}</p><p class="st-vs"><b>Fürs neue Jahr:</b> ${esc(f.vorsatz)}</p></div>`;
   if (busy) return '<div class="st-fazit busy"><span class="st-fk">Fazit vom Coach</span><p>Der Coach schreibt …</p></div>';
+  if (!Coach.aiEnabled()) return '';
   return `<button class="st-btn ghost" data-st="fazit">${I.coach}<span>Fazit vom Coach<small>kostet ein paar Cent über deinen Claude-Schlüssel</small></span></button>`;
 }
 
@@ -5580,6 +5587,7 @@ async function onStoryClick(e) {
 async function storyFazit() {
   const rv = story?.review;
   if (!rv || story.busy) return;
+  if (!Coach.aiEnabled()) return toast(Coach.AI_OFF_MSG);
   if (!Coach.coachConfig().apiKey) {
     closeStory();
     return openSheet({ type: 'setup-coach' });
@@ -5804,7 +5812,34 @@ function coachExample() {
     </section>`;
 }
 
+// Aktionen, die Claude fragen – mit ausgeschalteten KI-Funktionen kommt nur ein Hinweis, keine Anfrage und kein Fehler
+const AI_ACTS = new Set(['report-refresh', 'food-text', 'food-text-go', 'food-retry', 'food-fix', 'food-answer', 'recipe-fridge', 'recipe-ideas', 'recipe-go', 'recipe-retry', 'chat-new']);
+function aiBlocked(act) {
+  if (!AI_ACTS.has(act) || Coach.aiEnabled()) return false;
+  toast(Coach.AI_OFF_MSG);
+  return true;
+}
+/** KI-Funktionen ein- oder ausschalten. Der Schlüssel bleibt gespeichert, nur die Anfragen an Claude hören auf. */
+function setAi(on) {
+  Coach.saveCoachConfig({ enabled: !!on });
+  if (!on && state.chat?.error) state.chat = { ...state.chat, error: '' };
+  const key = !!Coach.coachConfig().apiKey;
+  toast(!on ? 'KI-Funktionen aus – Puls fragt Claude nicht mehr.' : key || state.demo ? 'KI-Funktionen wieder an.' : 'KI-Funktionen an – jetzt noch den Coach mit deinem Schlüssel einrichten.');
+  render();
+}
+
+/** KI-Funktionen ausgeschaltet: kein Chat, kein Beispiel – nur der Weg zurück zum Schalter. */
+function coachOff() {
+  return `<section class="card coach-empty">
+      <div class="bigic">${I.coach}</div>
+      <h3>KI-Funktionen ausgeschaltet</h3>
+      <p class="muted">Coach, Tagesbericht, Foto-Analyse und Rezepte sind aus. Puls fragt Claude nicht und zeigt dazu keine Fehler. Alle anderen Auswertungen laufen wie gewohnt.</p>
+      <button class="btn" data-act="ai-on" style="margin-top:16px">Wieder einschalten</button>
+    </section>`;
+}
+
 function viewCoach() {
+  if (!Coach.aiEnabled()) return coachOff();
   const cfg = Coach.coachConfig();
   if (!cfg.apiKey) return coachExample();
   const chat = Coach.loadChat();
@@ -5834,7 +5869,7 @@ function viewCoach() {
 }
 
 /** „Frag den Coach“ in den Karten: öffnet den Chat mit vorbelegter Frage (abschicken entscheidest du). */
-const askLink = (q) => `<button class="asklink" data-coach-q="${esc(q)}">${I.coach}<span>Frag den Coach: ${esc(q)}</span></button>`;
+const askLink = (q) => (!Coach.aiEnabled() ? '' : `<button class="asklink" data-coach-q="${esc(q)}">${I.coach}<span>Frag den Coach: ${esc(q)}</span></button>`);
 
 function scrollChat() {
   requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight }));
@@ -6373,6 +6408,7 @@ sheetEl.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-act]');
   if (!t) return;
   const act = t.dataset.act;
+  if (aiBlocked(act)) return;
   if (act === 'sheet-close') closeSheet();
   if (act === 'feel' || act === 'feel-where') {
     const date = t.dataset.date;
@@ -6968,10 +7004,11 @@ function viewSettings() {
 
   <section class="card"><h2>Einrichtung</h2>
     <button class="setrow" data-act="setup-sync"><span>Automatisch aktualisieren</span>${status(setup.sync)}</button>
-    <button class="setrow" data-act="setup-coach"><span>KI-Coach</span>${status(setup.coach)}</button>
+    <label class="toggle"><span><b>KI-Funktionen (Claude)</b><small>${setup.ai ? 'Coach, Tagesbericht, Foto-Analyse, Rezepte und Jahres-Fazit – kosten Guthaben auf deinem Claude-Schlüssel.' : 'Aus: Puls fragt Claude nicht und zeigt dazu keine Fehler. Dein Schlüssel bleibt gespeichert.'}</small></span><input type="checkbox" data-ai-on ${setup.ai ? 'checked' : ''}><i></i></label>
+    ${setup.ai ? `<button class="setrow" data-act="setup-coach"><span>KI-Coach</span>${status(setup.coach)}</button>` : ''}
     <button class="setrow" data-act="setup-push"><span>Benachrichtigungen</span>${status(setup.push)}</button>
     <button class="setrow" data-act="setup-pad"><span>Walking-Pad (PitPat)</span>${status(setup.pad)}</button>
-    ${setup.coach ? `<label class="field" style="margin-top:12px"><span>Coach-Modell</span><select data-coach-model>${Object.entries(Coach.MODELS).map(([id, mm]) => opt(id, `${mm.label} – ${mm.note}`, cfg.model)).join('')}</select></label>
+    ${setup.ai && setup.coach ? `<label class="field" style="margin-top:12px"><span>Coach-Modell</span><select data-coach-model>${Object.entries(Coach.MODELS).map(([id, mm]) => opt(id, `${mm.label} – ${mm.note}`, cfg.model)).join('')}</select></label>
     <label class="toggle"><span><b>Tagesbericht automatisch</b><small>jeden Morgen, sobald die Nacht da ist · ca. 5–15 Cent</small></span><input type="checkbox" data-report-auto ${ls.get(LS.reportAuto, true) === false ? '' : 'checked'}><i></i></label>` : ''}
   </section>
 
@@ -7192,6 +7229,7 @@ app.addEventListener('click', async (e) => {
   if (t.dataset.info) return openSheet({ type: 'info', key: t.dataset.info });
   if (t.dataset.tab) return setTab(t.dataset.tab);
   if (t.dataset.day) return selectDay(Number(t.dataset.day));
+  if ((t.dataset.ask || t.dataset.coachQ) && !Coach.aiEnabled()) return toast(Coach.AI_OFF_MSG);
   if (t.dataset.ask) return askCoach(t.dataset.ask);
   if (t.dataset.coachQ) {
     state.chatDraft = t.dataset.coachQ;
@@ -7219,7 +7257,11 @@ app.addEventListener('click', async (e) => {
     return;
   }
   if (/^(sick|pause)-/.test(t.dataset.act || '')) return sickAction(t.dataset.act, t);
+  if (aiBlocked(t.dataset.act)) return;
   switch (t.dataset.act) {
+    case 'ai-on':
+      setAi(true);
+      break;
     case 'refresh':
       refresh();
       break;
@@ -7606,6 +7648,7 @@ app.addEventListener('change', (e) => {
     toast(e.target.checked ? 'Tagesbericht kommt jeden Morgen automatisch.' : 'Tagesbericht nur noch auf Knopfdruck.');
   }
   if (e.target.matches('[data-setting]')) saveSetting(e.target);
+  if (e.target.matches('[data-ai-on]')) setAi(e.target.checked);
   if (e.target.matches('[data-coach-model]')) {
     Coach.saveCoachConfig({ model: e.target.value });
     toast('Coach-Modell gespeichert.');

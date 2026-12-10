@@ -116,9 +116,16 @@ const store = {
 
 export const coachConfig = () => ({ apiKey: '', model: DEFAULT_MODEL, ...store.get(LS_KEY, {}) });
 export const saveCoachConfig = (patch) => store.set(LS_KEY, { ...coachConfig(), ...patch });
+/** KI-Funktionen (Claude) eingeschaltet? Ausgeschaltet bleibt der Schlüssel gespeichert, Puls fragt Claude nur nicht. */
+export const aiEnabled = () => coachConfig().enabled !== false;
+/** Darf Puls Claude jetzt fragen: eingeschaltet und ein Schlüssel ist da. */
+export const aiReady = () => aiEnabled() && !!coachConfig().apiKey;
+export const AI_OFF_MSG = 'Die KI-Funktionen sind ausgeschaltet (Einstellungen → KI-Funktionen).';
 
 let sdkPromise = null;
 async function client() {
+  // Letzte Sicherung: ausgeschaltet geht keine einzige Anfrage an Claude
+  if (!aiEnabled()) throw new Error(AI_OFF_MSG);
   const { apiKey } = coachConfig();
   sdkPromise ||= import(SDK_URL);
   const { default: Anthropic } = await sdkPromise;
