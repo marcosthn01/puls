@@ -250,11 +250,17 @@ Auf der Startseite steht eine Karte mit drei Punkten. Jeder Punkt führt dich Sc
 2. **KI-Coach** (3 Min.): Schlüssel in der [Claude-Konsole](https://console.anthropic.com/settings/keys)
    erstellen, etwas Guthaben aufladen (eine Frage kostet ca. 2–4 Cent), in Puls einfügen.
    Der Coach nutzt standardmäßig Claude Opus 5.5; in den Einstellungen kannst du ein günstigeres
-   Modell wählen. Das Guthaben der Konsole ist unabhängig von einem Claude-Abo (Pro oder Max).
-   Kein Guthaben oder gerade keine Lust auf KI: Einstellungen → **KI-Funktionen (Claude)** ausschalten.
-   Dann verschwinden Coach, Tagesbericht, Foto-Analyse, Nachtragen per Text, Rezepte und das
-   Jahres-Fazit, und Puls schickt nichts an Claude. Alle anderen Auswertungen laufen weiter, und der
-   Schlüssel bleibt gespeichert, bis du die KI-Funktionen wieder einschaltest.
+   Modell wählen. Das API-Guthaben ist getrennt vom Claude-Abo: Max und Ultra enthalten jeden Monat
+   Guthaben, Pro nicht.
+   **KI-Funktionen** (Einstellungen → Einrichtung) haben drei Modi, jederzeit umschaltbar; der Schlüssel
+   bleibt immer gespeichert:
+   - **Direkt**: mit dem Schlüssel, alles automatisch (auch der Tagesbericht). Für Max/Ultra oder mit
+     aufgeladenem Guthaben.
+   - **Claude-App**: mit dem Abo, auch Pro. Puls kopiert die Anfrage mit deinen Daten, du fügst sie in
+     der Claude-App ein (beim Essen mit Foto) und Claudes Antwort wieder in Puls. Mahlzeit, Bericht,
+     Rezepte und Jahres-Fazit landen dann genau wie im Modus „Direkt“ in der App; Coach-Fragen
+     beantwortet Claude direkt in der Claude-App. Der Tagesbericht kommt hier auf Knopfdruck.
+   - **Aus**: Puls fragt Claude nicht und zeigt dazu keine Fehler.
 3. **Benachrichtigungen**: „Erlauben“ tippen. Klappt nur, wenn Puls vom Home-Bildschirm geöffnet ist.
    Welche du bekommst, wählst du danach unter Einstellungen → Benachrichtigungen. Damit sie pünktlich
    kommen, dort auch **Pünktlicher mit Kurzbefehl** einrichten (siehe „Gut zu wissen“).

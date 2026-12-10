@@ -116,16 +116,34 @@ const store = {
 
 export const coachConfig = () => ({ apiKey: '', model: DEFAULT_MODEL, ...store.get(LS_KEY, {}) });
 export const saveCoachConfig = (patch) => store.set(LS_KEY, { ...coachConfig(), ...patch });
-/** KI-Funktionen (Claude) eingeschaltet? Ausgeschaltet bleibt der Schlüssel gespeichert, Puls fragt Claude nur nicht. */
-export const aiEnabled = () => coachConfig().enabled !== false;
-/** Darf Puls Claude jetzt fragen: eingeschaltet und ein Schlüssel ist da. */
-export const aiReady = () => aiEnabled() && !!coachConfig().apiKey;
+/**
+ * Wie Puls Claude fragt:
+ * - 'api': direkt mit deinem Schlüssel aus der Claude-Konsole (Guthaben; bei Max/Ultra monatlich inklusive)
+ * - 'app': über die Claude-App mit deinem Abo (auch Pro) – Puls kopiert die Anfrage, du fügst Claudes Antwort ein
+ * - 'off': gar nicht
+ * Der Schlüssel bleibt in jedem Modus gespeichert.
+ */
+export const AI_MODES = ['api', 'app', 'off'];
+export function aiMode() {
+  const c = coachConfig();
+  if (AI_MODES.includes(c.mode)) return c.mode;
+  return c.enabled === false ? 'off' : 'api'; // 5.35: nur Ein/Aus
+}
+export const setAiMode = (mode) => saveCoachConfig({ mode: AI_MODES.includes(mode) ? mode : 'api', enabled: mode !== 'off' });
+/** KI-Funktionen sichtbar (direkt oder über die Claude-App). */
+export const aiEnabled = () => aiMode() !== 'off';
+/** Puls darf Claude selbst fragen, auch im Hintergrund: Modus „direkt“ und ein Schlüssel ist da. */
+export const aiReady = () => aiMode() === 'api' && !!coachConfig().apiKey;
+/** Über die Claude-App: jede Anfrage braucht einmal Kopieren und Einfügen. */
+export const viaApp = () => aiMode() === 'app';
+/** Eine Funktion auf Knopfdruck kann laufen (direkt mit Schlüssel oder über die App). */
+export const canAsk = () => aiReady() || viaApp();
 export const AI_OFF_MSG = 'Die KI-Funktionen sind ausgeschaltet (Einstellungen → KI-Funktionen).';
 
 let sdkPromise = null;
 async function client() {
-  // Letzte Sicherung: ausgeschaltet geht keine einzige Anfrage an Claude
-  if (!aiEnabled()) throw new Error(AI_OFF_MSG);
+  // Letzte Sicherung: nur im Modus „direkt“ geht eine Anfrage mit dem Schlüssel raus
+  if (aiMode() !== 'api') throw new Error(aiMode() === 'off' ? AI_OFF_MSG : 'Im Modus „Claude-App“ fragt Puls Claude nicht direkt.');
   const { apiKey } = coachConfig();
   sdkPromise ||= import(SDK_URL);
   const { default: Anthropic } = await sdkPromise;
@@ -501,10 +519,109 @@ function dropTrailingUser(messages) {
   return out;
 }
 
+export const NO_CREDIT_MSG = 'Auf deinem Claude-Schlüssel ist kein Guthaben mehr. Lade in der Claude-Konsole auf – oder stell unter Einstellungen → KI-Funktionen auf „Claude-App“ um, das geht mit deinem Abo (auch Pro).';
+export const isNoCredit = (msg) => msg === NO_CREDIT_MSG;
+
+// ------------------------------------------------------------------ Eine Anfrage: direkt (Schlüssel) oder über die Claude-App
+
+let handoff = null;
+/**
+ * Die App meldet hier, wie sie im Modus „Claude-App“ fragt: ``fn({ kind, title, prompt, photo, check })``
+ * zeigt die Anfrage zum Kopieren, lässt Claudes Antwort einfügen und gibt den Text zurück, sobald ``check`` ihn annimmt.
+ */
+export const setHandoff = (fn) => {
+  handoff = fn;
+};
+
+/** JSON aus einer eingefügten Antwort: Codeblock oder erstes „{“ bis letztes „}“. */
+export function extractJson(text) {
+  const s = String(text || '');
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(s);
+  const body = fence ? fence[1] : s;
+  const a = body.indexOf('{');
+  const b = body.lastIndexOf('}');
+  if (a < 0 || b <= a) throw new Error('In der eingefügten Antwort steht kein Ergebnis.');
+  return JSON.parse(body.slice(a, b + 1));
+}
+
+/** Eine Anfrage als ein einziger Text für die Claude-App: Rolle, Daten, Auftrag und das Antwortformat. */
+export function handoffPrompt(params, { photo = '' } = {}) {
+  const sys = (params.system || []).map((b) => b.text).join('\n\n');
+  const user = (params.messages || [])
+    .flatMap((m) => (typeof m.content === 'string' ? [m.content] : m.content.filter((b) => b.type === 'text').map((b) => b.text)))
+    .join('\n\n');
+  const schema = params.output_config?.format?.schema;
+  return [
+    sys,
+    '---',
+    photo ? `${photo}\n` : '',
+    user,
+    schema ? `\n---\nAntworte NUR mit einem JSON-Objekt in einem \`\`\`json-Codeblock, genau nach diesem JSON-Schema (alle Pflichtfelder, keine weiteren Sätze davor oder danach). Die App liest es automatisch ein:\n${JSON.stringify(schema)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Eine Anfrage mit strukturierter Antwort. Direkt: über den Schlüssel; Claude-App: über ``handoff``.
+ * ``valid`` prüft das gelesene Objekt; ``msg`` hat die Fehlertexte (refusal, tooLong, broken).
+ */
+async function complete(params, { kind, title, photo = '', valid, msg }) {
+  if (viaApp()) {
+    if (!handoff) throw new Error('Die Claude-App-Übergabe ist nicht bereit.');
+    let result = null;
+    const check = (text) => {
+      let out;
+      try {
+        out = extractJson(text);
+      } catch {
+        throw new Error('Das sieht nicht nach Claudes Antwort aus. Tippe in Claude unter der Antwort aufs Kopier-Symbol und füge sie hier ganz ein.');
+      }
+      if (!valid(out)) throw new Error('Claudes Antwort ist unvollständig. Bitte Claude, „die Antwort nochmal vollständig als JSON“ zu geben, und füge sie dann ein.');
+      result = out;
+    };
+    await handoff({ kind, title, photo: !!photo, prompt: handoffPrompt(params, { photo }), check });
+    return { result, model: 'claude-app' };
+  }
+  const { Anthropic, api } = await client();
+  let message;
+  try {
+    message = await api.beta.messages.stream(params).finalMessage();
+  } catch (err) {
+    throw friendlyError(err, Anthropic);
+  }
+  if (message.stop_reason === 'refusal') throw new Error(msg.refusal);
+  if (message.stop_reason === 'max_tokens') throw new Error(msg.tooLong);
+  let result;
+  try {
+    result = JSON.parse(message.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
+  } catch {
+    throw new Error(msg.broken);
+  }
+  if (!valid(result)) throw new Error(msg.broken);
+  return { result, model: message.model || params.model };
+}
+
+/** Modell und Rückfall-Server für eine Anfrage (wie bisher je Funktion). */
+function withFallback(params) {
+  if (params.model !== 'claude-haiku-5-5') {
+    params.betas = ['server-side-fallback-2026-07-01'];
+    params.fallbacks = 'default';
+  }
+  return params;
+}
+
+/** Chat-Frage über die Claude-App: Rolle, alle Daten und die Frage in einem Text (die Unterhaltung läuft dann in Claude weiter). */
+export function chatHandoff(question, app) {
+  const model = app.model();
+  return `${PERSONA}\n\nHinweis: Du antwortest hier in der Claude-App. Werkzeuge der Puls-App gibt es hier nicht – nutze die Daten unten; fehlt etwas, sag es.\n\n<daten>\n${context(app, model)}\n</daten>\n\n---\nMeine Frage: ${question}`;
+}
+
 function friendlyError(err, Anthropic) {
   if (err instanceof Anthropic.AuthenticationError) return new Error('Dein Claude-Schlüssel ist ungültig. Prüfe ihn in den Einstellungen.');
   if (err instanceof Anthropic.PermissionDeniedError) return new Error('Der Schlüssel darf das nicht. Prüfe ihn in der Claude-Konsole.');
   if (err instanceof Anthropic.RateLimitError) return new Error('Gerade zu viele Anfragen. Versuch es in einer Minute nochmal.');
+  if (err instanceof Anthropic.BadRequestError && /credit balance|billing/i.test(err.message || '')) return new Error(NO_CREDIT_MSG);
   if (err instanceof Anthropic.BadRequestError) return new Error(`Claude lehnt die Anfrage ab: ${err.message}`);
   if (err instanceof Anthropic.APIConnectionError) return new Error('Keine Verbindung. Bist du online?');
   if (err instanceof Anthropic.APIError) return new Error(`Claude ist gerade nicht erreichbar (Fehler ${err.status}).`);
@@ -637,36 +754,21 @@ export async function dailyReport(app) {
   const now = new Date();
   const phase = reportPhase(now);
   const clock = now.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-  const { Anthropic, api } = await client();
   const cfg = coachConfig();
-  const params = {
+  const params = withFallback({
     model: cfg.model,
     max_tokens: 32000,
     system: [{ type: 'text', text: REPORT_PERSONA, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content: `<daten>\n${ctx}\n</daten>\n\nJetzt ist ${WD[now.getDay()]}, ${d.date}, ${clock} Uhr.\nAuftrag – ${phase.task}\nSchreibe den ${phase.label}.` }],
     output_config: { effort: 'high', format: { type: 'json_schema', schema: REPORT_SCHEMA } },
-  };
-  if (cfg.model !== 'claude-haiku-5-5') {
-    params.betas = ['server-side-fallback-2026-07-01'];
-    params.fallbacks = 'default';
-  }
-  let message;
-  try {
-    message = await api.beta.messages.stream(params).finalMessage();
-  } catch (err) {
-    throw friendlyError(err, Anthropic);
-  }
-  if (message.stop_reason === 'refusal') throw new Error('Der Bericht konnte heute nicht erstellt werden. Bitte später nochmal versuchen.');
-  if (message.stop_reason === 'max_tokens') throw new Error('Der Bericht wurde zu lang. Bitte nochmal versuchen.');
-  const text = message.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  let report;
-  try {
-    report = JSON.parse(text);
-  } catch {
-    throw new Error('Der Bericht kam unvollständig an. Bitte nochmal versuchen.');
-  }
-  if (!validReport(report)) throw new Error('Der Bericht kam unvollständig an. Bitte nochmal versuchen.');
-  const entry = { key: reportKey(model, profile, app.reportExtra?.() || '', now), date: d.date, phase: phase.key, at: Date.now(), model: message.model || cfg.model, report };
+  });
+  const { result: report, model: used } = await complete(params, {
+    kind: 'report',
+    title: `Dein ${phase.label}`,
+    valid: validReport,
+    msg: { refusal: 'Der Bericht konnte heute nicht erstellt werden. Bitte später nochmal versuchen.', tooLong: 'Der Bericht wurde zu lang. Bitte nochmal versuchen.', broken: 'Der Bericht kam unvollständig an. Bitte nochmal versuchen.' },
+  });
+  const entry = { key: reportKey(model, profile, app.reportExtra?.() || '', now), date: d.date, phase: phase.key, at: Date.now(), model: used, report };
   store.set(LS_REPORT, entry);
   return entry;
 }
@@ -713,33 +815,21 @@ export function cachedYearFazit(review) {
 export async function yearFazit(review) {
   const text = yearPrompt(review);
   if (!text) throw new Error('Für ein Fazit fehlen noch Daten.');
-  const { Anthropic, api } = await client();
   const cfg = coachConfig();
-  const params = {
+  const params = withFallback({
     model: cfg.model,
     max_tokens: 16000,
     system: [{ type: 'text', text: YEAR_PERSONA }],
     messages: [{ role: 'user', content: `<rueckblick>\n${text}\n</rueckblick>\n\nSchreibe das Jahresfazit.` }],
     output_config: { effort: 'medium', format: { type: 'json_schema', schema: YEAR_SCHEMA } },
-  };
-  if (cfg.model !== 'claude-haiku-5-5') {
-    params.betas = ['server-side-fallback-2026-07-01'];
-    params.fallbacks = 'default';
-  }
-  let message;
-  try {
-    message = await api.beta.messages.stream(params).finalMessage();
-  } catch (err) {
-    throw friendlyError(err, Anthropic);
-  }
-  if (message.stop_reason === 'refusal' || message.stop_reason === 'max_tokens') throw new Error('Das Fazit konnte nicht erstellt werden. Bitte später nochmal versuchen.');
-  let out;
-  try {
-    out = JSON.parse(message.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
-  } catch {
-    throw new Error('Das Fazit kam unvollständig an. Bitte nochmal versuchen.');
-  }
-  if (typeof out?.fazit !== 'string' || typeof out?.vorsatz !== 'string') throw new Error('Das Fazit kam unvollständig an. Bitte nochmal versuchen.');
+  });
+  const failed = 'Das Fazit konnte nicht erstellt werden. Bitte später nochmal versuchen.';
+  const { result: out } = await complete(params, {
+    kind: 'year',
+    title: 'Fazit vom Coach',
+    valid: (o) => typeof o?.fazit === 'string' && typeof o?.vorsatz === 'string',
+    msg: { refusal: failed, tooLong: failed, broken: 'Das Fazit kam unvollständig an. Bitte nochmal versuchen.' },
+  });
   const entry = { key: yearFazitKey(review), year: review.year, at: Date.now(), fazit: out.fazit, vorsatz: out.vorsatz };
   store.set(LS_YEAR, entry);
   return entry;
@@ -832,44 +922,29 @@ export const FOOD_SCHEMA = {
  * ``text`` als Korrektur („war nur die Hälfte“, „Vollkornnudeln“) wird die Analyse angepasst.
  * ``about`` beschreibt Person, Ziele und was heute schon gegessen wurde – für den persönlichen Tipp.
  */
-export async function analyzeMeal({ images = [], text = '', time = '', about = '', previous = null, meals = null } = {}) {
-  const { Anthropic, api } = await client();
+export async function analyzeMeal({ images = [], text = '', time = '', about = '', previous = null, meals = null, photoInApp = false } = {}) {
   const cfg = coachConfig();
   const content = images.slice(0, 4).map((data) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }));
   const ask = previous
     ? `Bisherige Analyse dieser Mahlzeit:\n${JSON.stringify(previous)}\n\nKorrektur vom Nutzer: <angaben>${text}</angaben>\nPasse die Analyse entsprechend an und gib sie vollständig neu zurück.`
     : meals
       ? `Nachtrag vom Nutzer (gegessen ${time ? `um ${time} Uhr` : 'heute'}): <angaben>${text}</angaben>\n\nBisherige Mahlzeiten an diesem Tag:\n${meals.map((m) => `- id ${m.id}: ${m.time} ${m.title} (${m.items.map((x) => x.name).join(', ')})`).join('\n') || '- keine'}\n\nAnalysiere nur das Nachgeholte und ordne es über „zu_mahlzeit“ zu.`
-      : `${images.length ? `${images.length === 1 ? 'Foto' : `${images.length} Fotos`} einer Mahlzeit` : 'Mahlzeit ohne Foto'}${time ? `, gegessen um ${time} Uhr` : ''}.${text ? `\nAngaben dazu: <angaben>${text}</angaben>` : ''}\nAnalysiere sie. „zu_mahlzeit“ ist „neu“.`;
+      : `${images.length ? `${images.length === 1 ? 'Foto' : `${images.length} Fotos`} einer Mahlzeit` : photoInApp ? 'Foto(s) einer Mahlzeit (hängen an)' : 'Mahlzeit ohne Foto'}${time ? `, gegessen um ${time} Uhr` : ''}.${text ? `\nAngaben dazu: <angaben>${text}</angaben>` : ''}\nAnalysiere sie. „zu_mahlzeit“ ist „neu“.`;
   content.push({ type: 'text', text: `<person>\n${about}\n</person>\n\n${ask}` });
-  const params = {
+  const params = withFallback({
     model: cfg.model,
     max_tokens: 16000,
     system: [{ type: 'text', text: FOOD_PERSONA, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content }],
     output_config: { effort: 'medium', format: { type: 'json_schema', schema: FOOD_SCHEMA } },
-  };
-  if (cfg.model !== 'claude-haiku-5-5') {
-    params.betas = ['server-side-fallback-2026-07-01'];
-    params.fallbacks = 'default';
-  }
-  let message;
-  try {
-    message = await api.beta.messages.stream(params).finalMessage();
-  } catch (err) {
-    throw friendlyError(err, Anthropic);
-  }
-  if (message.stop_reason === 'refusal') throw new Error('Dieses Foto konnte nicht ausgewertet werden.');
-  if (message.stop_reason === 'max_tokens') throw new Error('Die Analyse wurde zu lang. Bitte nochmal versuchen.');
-  const out = message.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  let result;
-  try {
-    result = JSON.parse(out);
-  } catch {
-    throw new Error('Die Analyse kam unvollständig an. Bitte nochmal versuchen.');
-  }
-  if (!result || !Array.isArray(result.lebensmittel)) throw new Error('Die Analyse kam unvollständig an. Bitte nochmal versuchen.');
-  return { result, model: message.model || cfg.model };
+  });
+  return complete(params, {
+    kind: 'meal',
+    title: previous ? 'Mahlzeit neu berechnen' : photoInApp ? 'Mahlzeit vom Foto' : 'Mahlzeit nachtragen',
+    photo: photoInApp && !previous ? 'Ich hänge in dieser Nachricht ein oder mehrere Fotos der Mahlzeit an (auch Etikett oder Barcode, wenn verpackt).' : '',
+    valid: (r) => !!r && Array.isArray(r.lebensmittel),
+    msg: { refusal: 'Dieses Foto konnte nicht ausgewertet werden.', tooLong: 'Die Analyse wurde zu lang. Bitte nochmal versuchen.', broken: 'Die Analyse kam unvollständig an. Bitte nochmal versuchen.' },
+  });
 }
 
 // ------------------------------------------------------------------ Rezepte: was koche ich? (optional mit Kühlschrank-Foto)
@@ -926,37 +1001,24 @@ export const RECIPE_SCHEMA = {
 };
 
 /** Rezeptvorschläge passend zu Zielen und dem, was heute noch fehlt – mit Kühlschrank-Foto oder ohne. */
-export async function suggestRecipes({ images = [], wish = '', about = '' } = {}) {
-  const { Anthropic, api } = await client();
+export async function suggestRecipes({ images = [], wish = '', about = '', photoInApp = false } = {}) {
   const cfg = coachConfig();
   const content = images.slice(0, 4).map((data) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }));
-  content.push({ type: 'text', text: `<person>\n${about}\n</person>\n\n${images.length ? 'Foto(s) von meinem Kühlschrank/Vorrat. ' : ''}${wish ? `Wunsch: <angaben>${wish}</angaben>\n` : ''}Schlag mir 3 Rezepte vor.` });
-  const params = {
+  content.push({ type: 'text', text: `<person>\n${about}\n</person>\n\n${images.length || photoInApp ? 'Foto(s) von meinem Kühlschrank/Vorrat. ' : ''}${wish ? `Wunsch: <angaben>${wish}</angaben>\n` : ''}Schlag mir 3 Rezepte vor.` });
+  const params = withFallback({
     model: cfg.model,
     max_tokens: 24000,
     system: [{ type: 'text', text: RECIPE_PERSONA, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content }],
     output_config: { effort: 'medium', format: { type: 'json_schema', schema: RECIPE_SCHEMA } },
-  };
-  if (cfg.model !== 'claude-haiku-5-5') {
-    params.betas = ['server-side-fallback-2026-07-01'];
-    params.fallbacks = 'default';
-  }
-  let message;
-  try {
-    message = await api.beta.messages.stream(params).finalMessage();
-  } catch (err) {
-    throw friendlyError(err, Anthropic);
-  }
-  if (message.stop_reason === 'refusal') throw new Error('Dazu konnte ich keine Rezepte vorschlagen.');
-  if (message.stop_reason === 'max_tokens') throw new Error('Die Vorschläge wurden zu lang. Bitte nochmal versuchen.');
-  let result;
-  try {
-    result = JSON.parse(message.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
-  } catch {
-    throw new Error('Die Vorschläge kamen unvollständig an. Bitte nochmal versuchen.');
-  }
-  if (!Array.isArray(result?.rezepte)) throw new Error('Die Vorschläge kamen unvollständig an. Bitte nochmal versuchen.');
+  });
+  const { result } = await complete(params, {
+    kind: 'recipe',
+    title: photoInApp ? 'Rezepte aus deinem Kühlschrank' : 'Rezept-Ideen',
+    photo: photoInApp ? 'Ich hänge in dieser Nachricht Fotos von meinem Kühlschrank oder Vorrat an.' : '',
+    valid: (r) => Array.isArray(r?.rezepte),
+    msg: { refusal: 'Dazu konnte ich keine Rezepte vorschlagen.', tooLong: 'Die Vorschläge wurden zu lang. Bitte nochmal versuchen.', broken: 'Die Vorschläge kamen unvollständig an. Bitte nochmal versuchen.' },
+  });
   return result;
 }
 

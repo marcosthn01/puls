@@ -2362,3 +2362,14 @@ html.story-open, html.story-open body { overflow: hidden; }
 [data-theme="hud"] .yrcard { padding: 0; }
 [data-theme="hud"] .yr-open { border-radius: 0; }
 [data-theme="hud"] :is(.st-btn, .st-x, .st-fazit) { border-radius: 2px; }
+
+/* KI-Modus (Direkt / Claude-App / Aus) und Übergabe an die Claude-App */
+.ai-mode { padding: 10px 0; border-top: 1px solid var(--line); }
+.ai-mode > b { display: block; }
+.ai-mode > small { display: block; color: var(--muted); margin: 2px 0 10px; }
+.ai-mode .seg { display: flex; margin-bottom: 8px; }
+.ai-mode .seg button { flex: 1; min-height: 40px; }
+[data-theme="hud"] .ai-mode .seg button { padding: 10px 0; }
+.ho-steps { margin: 12px 0 14px; padding-left: 22px; display: grid; gap: 8px; }
+.ho-steps li { line-height: 1.4; }
+.fd-aioff { margin: 6px 0 0; }

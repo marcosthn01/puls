@@ -234,3 +234,82 @@ test('KI-Schalter: aus = keine Anfrage an Claude, Schlüssel bleibt gespeichert'
   if (before == null) localStorage.removeItem('puls.coach');
   else localStorage.setItem('puls.coach', before);
 });
+
+test('KI-Modus: alter Ein/Aus-Schalter wird übernommen, Wechsel behält den Schlüssel', () => {
+  const before = localStorage.getItem('puls.coach');
+  localStorage.setItem('puls.coach', JSON.stringify({ apiKey: 'sk-ant-test', enabled: false }));
+  assert.equal(Coach.aiMode(), 'off');
+  Coach.setAiMode('app');
+  assert.equal(Coach.aiMode(), 'app');
+  assert.equal(Coach.viaApp(), true);
+  assert.equal(Coach.aiEnabled(), true);
+  assert.equal(Coach.aiReady(), false); // im Hintergrund fragt Puls über die App nie
+  assert.equal(Coach.canAsk(), true);
+  Coach.setAiMode('api');
+  assert.equal(Coach.aiReady(), true);
+  assert.equal(Coach.coachConfig().apiKey, 'sk-ant-test');
+  Coach.setAiMode('quatsch');
+  assert.equal(Coach.aiMode(), 'api');
+  if (before == null) localStorage.removeItem('puls.coach');
+  else localStorage.setItem('puls.coach', before);
+});
+
+test('extractJson: Codeblock, Text drumherum, kaputt', () => {
+  assert.deepEqual(Coach.extractJson('Hier:\n```json\n{"a":1}\n```\nViel Spaß'), { a: 1 });
+  assert.deepEqual(Coach.extractJson('Klar! {"a":{"b":[1,2]}} – fertig'), { a: { b: [1, 2] } });
+  assert.throws(() => Coach.extractJson('Keine Ahnung'));
+  assert.throws(() => Coach.extractJson('{"a":'));
+});
+
+test('Claude-App: Mahlzeit, Bericht und Rezepte laufen über die Übergabe statt über den Schlüssel', async () => {
+  const before = localStorage.getItem('puls.coach');
+  localStorage.setItem('puls.coach', JSON.stringify({ apiKey: '', mode: 'app' }));
+  const meal = {
+    titel: 'Müsli', mahlzeit: 'fruehstueck',
+    lebensmittel: [{ name: 'Haferflocken', menge: '60 g', gramm: 60, kcal: 220, eiweiss: 8, kohlenhydrate: 35, zucker: 1, ballaststoffe: 6, fett: 4, gesaettigte_fette: 1, salz: 0, alkohol: 0, koffein_mg: 0, obst_gemuese_gramm: 0, getraenk_ml: 0, verarbeitung: 'frisch', quelle: 'tabelle', barcode: '' }],
+    mikro: {}, sicherheit: 'hoch', rueckfrage: '', antworten: [], fazit: 'Gut.', tipp: 'Mehr Obst.', zu_mahlzeit: 'neu',
+  };
+  const seen = [];
+  Coach.setHandoff(async ({ kind, prompt, photo, check }) => {
+    seen.push({ kind, photo, prompt });
+    // erst Unsinn: muss abgelehnt werden, das Blatt bliebe offen
+    assert.throws(() => check('Sorry, kann ich nicht.'));
+    if (kind === 'meal') check(`Gern!\n\`\`\`json\n${JSON.stringify(meal)}\n\`\`\``);
+    if (kind === 'recipe') {
+      assert.throws(() => check('{"erkannt":""}')); // ohne Rezepte unvollständig
+      check(JSON.stringify({ erkannt: 'Eier', rezepte: [] }));
+    }
+    if (kind === 'report') {
+      const sec = { text: 'ok', punkte: [] };
+      check(JSON.stringify({ schlagzeile: 'Gut erholt', einschaetzung: 'Passt.', fokus: 'Locker trainieren.', koerper: sec, training: sec, ernaehrung: sec, schlaf: sec, hinweise: [] }));
+    }
+  });
+  const m = await Coach.analyzeMeal({ time: '08:00', about: 'Ziel: fit', photoInApp: true });
+  assert.equal(m.model, 'claude-app');
+  assert.equal(m.result.titel, 'Müsli');
+  assert.equal(seen[0].photo, true);
+  assert.match(seen[0].prompt, /Foto/);
+  assert.match(seen[0].prompt, /JSON-Schema/);
+  assert.match(seen[0].prompt, /lebensmittel/);
+  const r = await Coach.suggestRecipes({ wish: 'schnell', photoInApp: true });
+  assert.equal(r.erkannt, 'Eier');
+  const entry = await Coach.dailyReport(app);
+  assert.equal(entry.model, 'claude-app');
+  assert.equal(Coach.cachedReport().report.schlagzeile, 'Gut erholt');
+  assert.match(seen[2].prompt, /<daten>/);
+  // Abbrechen: die wartende Funktion bekommt den Fehler der Übergabe
+  Coach.setHandoff(async () => {
+    const err = new Error('Abgebrochen.');
+    err.cancelled = true;
+    throw err;
+  });
+  await assert.rejects(() => Coach.analyzeMeal({ text: 'Apfel' }), (e) => e.cancelled === true);
+  // Chat: ein Text mit Rolle, Daten und Frage
+  const chat = Coach.chatHandoff('Soll ich heute trainieren?', app);
+  assert.match(chat, /<daten>/);
+  assert.match(chat, /Soll ich heute trainieren\?$/);
+  Coach.setHandoff(null);
+  localStorage.removeItem('puls.report');
+  if (before == null) localStorage.removeItem('puls.coach');
+  else localStorage.setItem('puls.coach', before);
+});

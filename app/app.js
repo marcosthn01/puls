@@ -15,7 +15,7 @@ import { cachedStorage } from './lscache.js';
 import * as H from './heute.js';
 import * as U from './ui.js';
 
-const VERSION = '5.35.0';
+const VERSION = '5.36.0';
 const DATA_URL = 'data.enc.json';
 const WORKFLOW = 'sync.yml';
 const LS = {
@@ -1945,7 +1945,7 @@ function telemetry(d) {
 function setupState() {
   return {
     sync: !!ghConfig().token,
-    coach: !!Coach.coachConfig().apiKey,
+    coach: Coach.viaApp() || !!Coach.coachConfig().apiKey,
     // KI-Funktionen ausgeschaltet: der Coach zählt nicht als offener Einrichtungs-Schritt
     ai: Coach.aiEnabled(),
     push: pushReady(),
@@ -1994,7 +1994,7 @@ function markReportSeen() {
 }
 /** Bericht von heute (oder null) und ob er neu ist bzw. gerade entsteht. */
 function reportState(m, i) {
-  if (state.demo || i !== m.days.length - 1 || !Coach.aiReady()) return { today: null, fresh: false };
+  if (state.demo || i !== m.days.length - 1 || !Coach.canAsk()) return { today: null, fresh: false };
   const cached = Coach.cachedReport();
   const today = cached && cached.date === m.days[i].date ? cached : null;
   const outdated = today && (today.phase || 'morgen') !== Coach.reportPhase().key;
@@ -2084,7 +2084,7 @@ function viewToday(anim) {
   const cards = {
     journal: () => journalRow(m, i, slot),
     rpe: () => (isLatest ? rpeCard(m) : ''),
-    report: () => (!isLatest || rep.fresh || !Coach.aiEnabled() || (setupShown && !Coach.coachConfig().apiKey) ? '' : reportCard(m, i)),
+    report: () => (!isLatest || rep.fresh || !Coach.aiEnabled() || (setupShown && !Coach.canAsk()) ? '' : reportCard(m, i)),
     training: () => trainingCard(m, i, slot),
     life: () => (isLatest ? lifestyleCard() : ''),
     // Schlafenszeit steht in eigener Karte: im Rückblick nicht noch einmal
@@ -3012,7 +3012,7 @@ function reportCard(m, i) {
   const d = m.days[i];
   if (state.demo || !Coach.aiEnabled()) return '';
   const cfg = Coach.coachConfig();
-  if (!cfg.apiKey) {
+  if (!Coach.viaApp() && !cfg.apiKey) {
     return `<section class="card slim">${rowLink(I.journal, 'var(--green)', 'Dein persönlicher Bericht', 'Wie beim Arzt: morgens, mittags, nachmittags und abends passend zur Uhrzeit · KI-Coach einrichten', 'data-act="setup-coach"')}</section>`;
   }
   const now = Coach.reportPhase();
@@ -3076,14 +3076,14 @@ function maybeReport() {
 }
 
 async function makeReport() {
-  if (reportRun.busy || !Coach.aiReady()) return;
+  if (reportRun.busy || !Coach.canAsk()) return;
   reportRun.busy = true;
   reportRun.error = null;
   if (state.tab === 'heute') render();
   try {
     await Coach.dailyReport(coachApp);
   } catch (err) {
-    reportRun.error = err.message || 'Bericht konnte nicht erstellt werden.';
+    reportRun.error = err?.cancelled ? null : err?.message || 'Bericht konnte nicht erstellt werden.';
   } finally {
     reportRun.busy = false;
     if (state.tab === 'heute' && !state.sheet) render();
@@ -3390,6 +3390,11 @@ function pickFromLibrary(mode, { camera = false } = {}) {
 function pickFoodPhoto(date) {
   if (state.foodJob?.busy) return toast('Moment – die letzte Mahlzeit wird noch ausgewertet.');
   if (!Coach.aiEnabled()) return toast(Coach.AI_OFF_MSG);
+  if (Coach.viaApp() && !state.demo) {
+    // Über die Claude-App: das Foto hängst du dort an – Puls braucht dafür keine Kamera
+    const d = date || todayIso();
+    return startMealJob({ images: [], thumb: null, date: d, time: d === todayIso() ? nowHHMM() : '12:00', photoInApp: true });
+  }
   if (!state.demo && !Coach.coachConfig().apiKey) return openSheet({ type: 'setup-coach' });
   state.foodDate = date || todayIso();
   Cam.open({
@@ -3618,8 +3623,8 @@ async function addFoodPhotos(files) {
     if (state.sheet?.type === 'food-wait') renderSheet(true);
   }
 }
-function startMealJob({ images, thumb, date, time }) {
-  const job = { id: Food.newId(), date, time, images, thumb, busy: true };
+function startMealJob({ images, thumb, date, time, photoInApp = false }) {
+  const job = { id: Food.newId(), date, time, images, thumb, busy: true, photoInApp };
   state.foodJob = job;
   openSheet({ type: 'food-wait' });
   return runFoodJob(job);
@@ -3659,10 +3664,10 @@ async function runFoodJob(job) {
   if (state.sheet?.type === 'food-wait') renderSheet(true);
   try {
     if (state.demo) throw new Error('In der Demo gibt es keine Foto-Analyse – richte dafür den KI-Coach ein.');
-    const { result, model } = await Coach.analyzeMeal({ images: job.images || [], text: job.text || '', time: job.time, about: foodAbout(job.date), meals: job.addTo || null });
+    const { result, model } = await Coach.analyzeMeal({ images: job.images || [], text: job.text || '', time: job.time, about: foodAbout(job.date), meals: job.addTo || null, photoInApp: !!job.photoInApp });
     job.step = 'Gleiche mit der Datenbank ab …';
     if (state.sheet?.type === 'food-wait') renderSheet(true);
-    let meal = await enrichMeal(Food.mealFromAnalysis(result, { id: job.id, date: job.date, time: job.time, src: job.images?.length ? 'foto' : 'text', note: job.text || '', model }));
+    let meal = await enrichMeal(Food.mealFromAnalysis(result, { id: job.id, date: job.date, time: job.time, src: job.images?.length || job.photoInApp ? 'foto' : 'text', note: job.text || '', model }));
     // Nachschlag zu einer bestehenden Mahlzeit?
     const target = job.addTo && result.zu_mahlzeit && result.zu_mahlzeit !== 'neu' ? findMeal(result.zu_mahlzeit) : null;
     if (target && target.date === job.date) {
@@ -3682,6 +3687,10 @@ async function runFoodJob(job) {
     if (sheetBusyElsewhere()) toastWhenFree('Analyse fertig – ansehen', show);
     else show();
   } catch (err) {
+    if (err?.cancelled) {
+      if (state.foodJob === job) state.foodJob = null;
+      return;
+    }
     job.busy = false;
     job.error = err?.message || 'Die Analyse hat nicht geklappt.';
     if (state.sheet?.type === 'food-wait') renderSheet(true);
@@ -3708,8 +3717,10 @@ async function correctMeal(id, text) {
     const fx = here() && document.getElementById('food-fix');
     if (fx) fx.value = '';
     toast('Neu berechnet.');
+    if (Coach.viaApp() && !state.sheet) openSheet({ type: 'meal', id });
   } catch (err) {
-    state.foodFix = { id, error: err?.message || 'Hat nicht geklappt.' };
+    state.foodFix = err?.cancelled ? null : { id, error: err?.message || 'Hat nicht geklappt.' };
+    if (err?.cancelled && !state.sheet) openSheet({ type: 'meal', id });
   }
   if (here()) renderSheet(true);
   if (state.tab === 'essen' || state.tab === 'heute') render();
@@ -3822,7 +3833,7 @@ function viewFood() {
   const t = review?.totals || Food.dayTotals([]);
   const parts = [];
 
-  if (!state.demo && Coach.aiEnabled() && !Coach.coachConfig().apiKey) {
+  if (!state.demo && Coach.aiMode() === 'api' && !Coach.coachConfig().apiKey) {
     parts.push(safe(() => `<section class="card slim">${rowLink(I.camera, 'var(--green)', 'Foto-Analyse aktivieren', 'Essen fotografieren – Claude erkennt Lebensmittel, Portionen und Nährwerte. Braucht deinen KI-Coach.', 'data-act="setup-coach"')}</section>`));
   }
 
@@ -4005,19 +4016,27 @@ function recipeAbout() {
   return lines.join('\n');
 }
 
-async function startRecipeJob({ images = [], wish = '' } = {}) {
+async function startRecipeJob({ images = [], wish = '', photoInApp = false } = {}) {
   if (state.recipeJob?.busy) return toast('Moment – die Vorschläge kommen gleich.');
-  state.recipeJob = { busy: true, images, wish, fridge: images.length > 0 };
+  const fridge = images.length > 0 || photoInApp;
+  state.recipeJob = { busy: true, images, wish, fridge, photoInApp };
   openSheet({ type: 'recipes' });
   try {
     if (state.demo) throw new Error('In der Demo gibt es keine Rezept-Vorschläge – richte dafür den KI-Coach ein.');
-    const out = await Coach.suggestRecipes({ images, wish, about: recipeAbout() });
-    ls.set(LS.recipes, { at: Date.now(), fridge: images.length > 0, erkannt: out.erkannt || '', rezepte: out.rezepte.slice(0, 5) });
+    const out = await Coach.suggestRecipes({ images, wish, about: recipeAbout(), photoInApp });
+    ls.set(LS.recipes, { at: Date.now(), fridge, erkannt: out.erkannt || '', rezepte: out.rezepte.slice(0, 5) });
     state.recipeJob = null;
   } catch (err) {
+    if (err?.cancelled) {
+      state.recipeJob = null;
+      if (state.tab === 'essen') render();
+      return;
+    }
     state.recipeJob = { ...state.recipeJob, busy: false, error: err?.message || 'Hat nicht geklappt.' };
   }
-  if (state.sheet?.type === 'recipes') renderSheet(true);
+  // Über die Claude-App war das Übergabe-Blatt offen: Ergebnis (oder Fehler) wieder zeigen
+  if (Coach.viaApp() && !state.sheet) openSheet({ type: 'recipes' });
+  else if (state.sheet?.type === 'recipes') renderSheet(true);
   if (state.tab === 'essen') render();
 }
 
@@ -5588,6 +5607,17 @@ async function storyFazit() {
   const rv = story?.review;
   if (!rv || story.busy) return;
   if (!Coach.aiEnabled()) return toast(Coach.AI_OFF_MSG);
+  if (Coach.viaApp()) {
+    // Das Übergabe-Blatt liegt unter der Story: erst schließen, das Fazit steht danach im Rückblick
+    closeStory();
+    try {
+      await Coach.yearFazit(rv);
+      toast('Fazit gespeichert – du siehst es im Rückblick.');
+    } catch (err) {
+      if (!err?.cancelled) toast(err?.message || 'Das Fazit ging gerade nicht.');
+    }
+    return;
+  }
   if (!Coach.coachConfig().apiKey) {
     closeStory();
     return openSheet({ type: 'setup-coach' });
@@ -5819,13 +5849,166 @@ function aiBlocked(act) {
   toast(Coach.AI_OFF_MSG);
   return true;
 }
-/** KI-Funktionen ein- oder ausschalten. Der Schlüssel bleibt gespeichert, nur die Anfragen an Claude hören auf. */
+/** KI-Modus wechseln: direkt (Schlüssel), über die Claude-App (Abo, auch Pro) oder aus. Der Schlüssel bleibt immer gespeichert. */
+const AI_MODE_TEXT = {
+  api: ['Direkt', 'Mit deinem Schlüssel aus der Claude-Konsole – alles automatisch, auch der Tagesbericht. Kostet API-Guthaben (bei Max und Ultra monatlich inklusive).'],
+  app: ['Claude-App', 'Mit deinem Claude-Abo, auch Pro: Puls kopiert die Anfrage mit deinen Daten, du fügst sie in der Claude-App ein und Claudes Antwort wieder hier. Kein API-Guthaben nötig.'],
+  off: ['Aus', 'Puls fragt Claude nicht und zeigt dazu keine Fehler. Alle anderen Auswertungen laufen weiter.'],
+};
 function setAi(on) {
-  Coach.saveCoachConfig({ enabled: !!on });
-  if (!on && state.chat?.error) state.chat = { ...state.chat, error: '' };
+  setAiMode(on ? (Coach.coachConfig().lastMode || 'api') : 'off');
+}
+function setAiMode(mode) {
+  const prev = Coach.aiMode();
+  if (mode === prev) return;
+  Coach.setAiMode(mode);
+  if (mode !== 'off') Coach.saveCoachConfig({ lastMode: mode });
+  if (state.chat?.error) state.chat = { ...state.chat, error: '' };
+  reportRun.error = null;
   const key = !!Coach.coachConfig().apiKey;
-  toast(!on ? 'KI-Funktionen aus – Puls fragt Claude nicht mehr.' : key || state.demo ? 'KI-Funktionen wieder an.' : 'KI-Funktionen an – jetzt noch den Coach mit deinem Schlüssel einrichten.');
+  toast(
+    mode === 'off'
+      ? 'KI-Funktionen aus – Puls fragt Claude nicht mehr.'
+      : mode === 'app'
+        ? 'Über die Claude-App – läuft mit deinem Abo.'
+        : key || state.demo
+          ? 'Direkt mit deinem Schlüssel.'
+          : 'Direkt – jetzt noch deinen Schlüssel eintragen.',
+  );
   render();
+}
+
+// ---------------------------------------------------------------- Über die Claude-App (Modus für Pro)
+// Puls stellt die Anfrage mit allen Daten zusammen, du fügst sie in der Claude-App ein und Claudes Antwort hier.
+// Danach läuft alles wie mit Schlüssel: Mahlzeit, Bericht, Rezepte und Fazit landen an derselben Stelle.
+
+const CLAUDE_NEW = 'https://claude.ai/new';
+
+/** Wird von coach.js aufgerufen: Blatt zeigen und warten, bis eine gültige Antwort eingefügt ist. */
+function handoffAsk({ kind, title, prompt, photo, check }) {
+  cancelHandoff();
+  return new Promise((resolve, reject) => {
+    state.handoff = { kind, title, prompt, photo, check, resolve, reject, error: '', copied: false };
+    openSheet({ type: 'handoff', key: kind });
+  });
+}
+Coach.setHandoff(handoffAsk);
+
+/** Coach-Frage über die Claude-App: nur kopieren und öffnen, die Unterhaltung läuft in Claude weiter. */
+function chatViaApp(question) {
+  const q = String(question || '').trim();
+  if (!state.model || state.model.empty) return toast('Noch keine Daten für den Coach.');
+  const prompt = safe(() => Coach.chatHandoff(q || 'Wie bin ich heute drauf, und was ist heute am wichtigsten?', coachApp), '');
+  if (!prompt) return toast('Die Frage ließ sich gerade nicht vorbereiten.');
+  cancelHandoff();
+  state.handoff = { kind: 'chat', title: 'Coach', prompt, photo: false, check: null, resolve: null, reject: null, error: '', copied: false, question: q };
+  openSheet({ type: 'handoff', key: 'chat' });
+}
+
+/** Offene Übergabe abbrechen (Blatt zu, anderes Blatt, neue Übergabe) – die wartende Funktion bekommt „abgebrochen“. */
+function cancelHandoff() {
+  const h = state.handoff;
+  if (!h) return;
+  state.handoff = null;
+  if (h.reject) {
+    const err = new Error('Abgebrochen.');
+    err.cancelled = true;
+    h.reject(err);
+  }
+}
+
+/** Text in die Zwischenablage – zuerst die moderne Schnittstelle, sonst der alte Weg über ein Textfeld. */
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function handoffCopy() {
+  const h = state.handoff;
+  if (!h) return;
+  // Kopieren startet noch im Tipp (iOS verlangt das), Claude öffnet gleich danach
+  copyText(h.prompt).then((ok) => {
+    if (state.handoff !== h) return;
+    h.copied = ok;
+    h.manual = !ok;
+    if (!ok) h.error = 'Kopieren hat nicht geklappt – markiere den Text unten und kopiere ihn von Hand.';
+    renderSheet(true);
+  });
+  window.open(CLAUDE_NEW, '_blank', 'noopener');
+}
+
+async function handoffPaste() {
+  const h = state.handoff;
+  if (!h) return;
+  try {
+    const text = await navigator.clipboard.readText();
+    const box = document.getElementById('ho-answer');
+    if (box) box.value = text;
+    handoffSubmit(text);
+  } catch {
+    h.error = 'Einfügen ging nicht automatisch – tippe lange ins Feld und wähle „Einsetzen“.';
+    renderSheet(true);
+  }
+}
+
+function handoffSubmit(text) {
+  const h = state.handoff;
+  if (!h?.check) return;
+  const t = String(text ?? document.getElementById('ho-answer')?.value ?? '');
+  if (!t.trim()) {
+    h.error = 'Füge zuerst Claudes Antwort ein.';
+    return renderSheet(true);
+  }
+  try {
+    h.check(t);
+  } catch (err) {
+    h.error = err?.message || 'Die Antwort ließ sich nicht lesen.';
+    return renderSheet(true);
+  }
+  state.handoff = null;
+  closeSheet();
+  h.resolve();
+}
+
+function handoffBody() {
+  const h = state.handoff;
+  if (!h) return '<p class="muted">Nichts mehr offen.</p><button class="btn ghost" data-act="sheet-close">Schließen</button>';
+  const chat = h.kind === 'chat';
+  const err = h.error ? `<p class="error">${esc(h.error)}</p>` : '';
+  const attach = h.photo ? ' Häng das Foto an (<b>+</b> → Kamera oder Fotos),' : '';
+  const steps = [
+    `<li><b>Kopieren und Claude öffnen.</b> Puls kopiert ${chat ? 'deine Frage mit allen Daten' : 'den Auftrag mit allen Daten'}.${h.copied ? ' <span class="up">Kopiert ✓</span>' : ''}</li>`,
+    `<li><b>In Claude:</b>${attach} tippe ins Textfeld → <b>Einsetzen</b> → senden.</li>`,
+    chat ? '<li>Lies die Antwort in Claude und frag dort einfach weiter.</li>' : '<li><b>Zurück in Puls:</b> unter Claudes Antwort aufs Kopier-Symbol tippen, dann hier einfügen.</li>',
+  ];
+  const manual = h.manual ? `<label class="field"><span>Auftrag (zum Kopieren)</span><textarea readonly rows="4">${esc(h.prompt)}</textarea></label>` : '';
+  const answer = chat
+    ? '<button class="btn ghost" data-act="sheet-close">Fertig</button>'
+    : `<label class="field"><span>Claudes Antwort</span><textarea id="ho-answer" rows="4" placeholder="Hier einfügen"></textarea></label>
+      <div class="illq-btns"><button class="btn" data-act="ho-go">Übernehmen</button><button class="btn ghost" data-act="ho-paste">Einfügen</button></div>
+      <button class="linkbtn" data-act="sheet-close">Abbrechen</button>`;
+  return `<h3>${esc(h.title)}</h3><p class="cardsub">über die Claude-App · mit deinem Claude-Abo</p>
+    ${h.question ? `<p class="small">„${esc(h.question)}“</p>` : ''}
+    <ol class="ho-steps">${steps.join('')}</ol>
+    <button class="btn" data-act="ho-copy">Kopieren & Claude öffnen</button>
+    ${manual}${err}${answer}`;
 }
 
 /** KI-Funktionen ausgeschaltet: kein Chat, kein Beispiel – nur der Weg zurück zum Schalter. */
@@ -5838,8 +6021,24 @@ function coachOff() {
     </section>`;
 }
 
+/** Coach über die Claude-App: Frage stellen, Puls packt deine Daten dazu, die Unterhaltung läuft in Claude. */
+function coachViaApp() {
+  const sugg = safe(() => Coach.suggestions(state.model, coachOpts()), Coach.SUGGESTIONS.slice(0, 3));
+  const draft = state.chatDraft || '';
+  state.chatDraft = '';
+  return `<div class="chat" id="chat">
+      <div class="msg bot"><p><b>Frag mich über die Claude-App.</b> Puls packt deine aktuellen Werte, Wochen und Angaben zu deiner Frage – du fügst alles in Claude ein und sprichst dort mit mir weiter. Läuft über dein Claude-Abo (auch Pro).</p></div>
+      <div class="suggest">${sugg.map((q) => askChip(q)).join('')}</div>
+    </div>
+    <form class="composer" data-form="ask">
+      <textarea id="askbox" rows="1" placeholder="Deine Frage an den Coach …" enterkeyhint="send">${esc(draft)}</textarea>
+      <button class="sendbtn" type="submit" aria-label="In Claude fragen">${I.send}</button>
+    </form>`;
+}
+
 function viewCoach() {
   if (!Coach.aiEnabled()) return coachOff();
+  if (Coach.viaApp()) return coachViaApp();
   const cfg = Coach.coachConfig();
   if (!cfg.apiKey) return coachExample();
   const chat = Coach.loadChat();
@@ -5899,6 +6098,7 @@ const chatUi = {
 
 async function askCoach(text) {
   const q = text.trim();
+  if (Coach.viaApp()) return q ? chatViaApp(q) : null;
   if (!q || state.chat.busy) return;
   if (!state.model || state.model.empty) return toast('Noch keine Daten für den Coach.');
   state.chat = { busy: true, stream: null, status: '', error: '' };
@@ -5921,10 +6121,12 @@ async function askCoach(text) {
 // ------------------------------------------------------------------ Sheets (Morgen-Check, Erklärungen, Einrichtung)
 
 function openSheet(sheet) {
+  if (sheet?.type !== 'handoff') cancelHandoff();
   state.sheet = sheet;
   renderSheet(true);
 }
 function closeSheet() {
+  cancelHandoff();
   if (state.sheet?.type === 'backup' && !state.backup?.busy) state.backup = null; // Datei nicht im Speicher halten
   state.sheet = null;
   renderSheet(true);
@@ -6016,6 +6218,8 @@ function renderSheet(force = false) {
       <a class="btn ghost" href="${url}" target="_blank" rel="noopener">Schlüssel erstellen ↗</a>
       <input id="gh-token" type="password" autocomplete="off" placeholder="github_pat_…" value="${esc(gh.token)}" style="margin-top:10px">
       <button class="btn" data-act="save-sync">Speichern & testen</button>`;
+  } else if (sh.type === 'handoff') {
+    body = handoffBody();
   } else if (sh.type === 'setup-coach') {
     const cfg = Coach.coachConfig();
     body = `<h3>KI-Coach aktivieren</h3>
@@ -6409,6 +6613,9 @@ sheetEl.addEventListener('click', async (e) => {
   if (!t) return;
   const act = t.dataset.act;
   if (aiBlocked(act)) return;
+  if (act === 'ho-copy') return handoffCopy();
+  if (act === 'ho-paste') return handoffPaste();
+  if (act === 'ho-go') return handoffSubmit();
   if (act === 'sheet-close') closeSheet();
   if (act === 'feel' || act === 'feel-where') {
     const date = t.dataset.date;
@@ -6443,11 +6650,12 @@ sheetEl.addEventListener('click', async (e) => {
   }
   if (act === 'recipe-fridge') {
     closeSheet();
+    if (Coach.viaApp()) return startRecipeJob({ photoInApp: true });
     return Cam.open({ mode: 'fridge', title: 'Kühlschrank', hint: 'Kühlschrank, Vorrat oder Zutaten fotografieren – gern mehrere Fotos.', onDone: ({ images }) => startRecipeJob({ images }) });
   }
   if (act === 'recipe-ideas') return openSheet({ type: 'recipe-ask' });
   if (act === 'recipe-go') return startRecipeJob({ wish: document.getElementById('recipe-wish')?.value.trim() || '' });
-  if (act === 'recipe-retry' && state.recipeJob) return startRecipeJob({ images: state.recipeJob.images || [], wish: state.recipeJob.wish || '' });
+  if (act === 'recipe-retry' && state.recipeJob) return startRecipeJob({ images: state.recipeJob.images || [], wish: state.recipeJob.wish || '', photoInApp: !!state.recipeJob.photoInApp });
   if (act === 'recipe-log') {
     const r = ls.get(LS.recipes, null)?.rezepte?.[Number(t.dataset.idx)];
     if (!r) return;
@@ -6991,6 +7199,7 @@ function viewSettings() {
   const st = state.store?.status || {};
   const setup = setupState();
   const cfg = Coach.coachConfig();
+  const aiMode = Coach.aiMode();
   const authText = { ok: 'verbunden', mfa: 'wartet auf Code', error: 'Anmeldung fehlgeschlagen' }[st.auth] || 'unbekannt';
   const opt = (v, label, cur) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${label}</option>`;
   const status = (ok) => `<span class="${ok ? 'up' : 'muted'}">${ok ? 'aktiv' : 'aus'}</span>`;
@@ -7004,16 +7213,18 @@ function viewSettings() {
 
   <section class="card"><h2>Einrichtung</h2>
     <button class="setrow" data-act="setup-sync"><span>Automatisch aktualisieren</span>${status(setup.sync)}</button>
-    <label class="toggle"><span><b>KI-Funktionen (Claude)</b><small>${setup.ai ? 'Coach, Tagesbericht, Foto-Analyse, Rezepte und Jahres-Fazit – kosten Guthaben auf deinem Claude-Schlüssel.' : 'Aus: Puls fragt Claude nicht und zeigt dazu keine Fehler. Dein Schlüssel bleibt gespeichert.'}</small></span><input type="checkbox" data-ai-on ${setup.ai ? 'checked' : ''}><i></i></label>
-    ${setup.ai ? `<button class="setrow" data-act="setup-coach"><span>KI-Coach</span>${status(setup.coach)}</button>` : ''}
+    <div class="ai-mode"><b>KI-Funktionen (Claude)</b><small>Coach, Tagesbericht, Foto-Analyse, Rezepte und Jahres-Fazit</small>
+      <div class="seg" role="group" aria-label="KI-Funktionen">${Coach.AI_MODES.map((k) => `<button data-ai-mode="${k}" class="${aiMode === k ? 'on' : ''}" aria-pressed="${aiMode === k}">${AI_MODE_TEXT[k][0]}</button>`).join('')}</div>
+      <p class="muted small">${AI_MODE_TEXT[aiMode][1]}${aiMode !== 'api' && cfg.apiKey ? ' Dein Schlüssel bleibt gespeichert.' : ''}</p></div>
+    ${aiMode === 'api' ? `<button class="setrow" data-act="setup-coach"><span>KI-Coach (Schlüssel)</span>${status(!!cfg.apiKey)}</button>` : ''}
     <button class="setrow" data-act="setup-push"><span>Benachrichtigungen</span>${status(setup.push)}</button>
     <button class="setrow" data-act="setup-pad"><span>Walking-Pad (PitPat)</span>${status(setup.pad)}</button>
-    ${setup.ai && setup.coach ? `<label class="field" style="margin-top:12px"><span>Coach-Modell</span><select data-coach-model>${Object.entries(Coach.MODELS).map(([id, mm]) => opt(id, `${mm.label} – ${mm.note}`, cfg.model)).join('')}</select></label>
+    ${aiMode === 'api' && cfg.apiKey ? `<label class="field" style="margin-top:12px"><span>Coach-Modell</span><select data-coach-model>${Object.entries(Coach.MODELS).map(([id, mm]) => opt(id, `${mm.label} – ${mm.note}`, cfg.model)).join('')}</select></label>
     <label class="toggle"><span><b>Tagesbericht automatisch</b><small>jeden Morgen, sobald die Nacht da ist · ca. 5–15 Cent</small></span><input type="checkbox" data-report-auto ${ls.get(LS.reportAuto, true) === false ? '' : 'checked'}><i></i></label>` : ''}
   </section>
 
   <section class="card"><h2>Essen</h2>
-    <p class="muted small">Mahlzeiten und Foto-Vorschauen bleiben nur auf diesem iPhone. Zur Analyse geht das Foto einmal an Claude (über deinen Schlüssel, ca. 2–4 Cent pro Foto mit Opus, mit Sonnet etwa die Hälfte).</p>
+    <p class="muted small">Mahlzeiten und Foto-Vorschauen bleiben nur auf diesem iPhone. Zur Analyse geht das Foto einmal an Claude: direkt über deinen Schlüssel (ca. 2–4 Cent pro Foto mit Opus, mit Sonnet etwa die Hälfte) oder über die Claude-App mit deinem Abo.</p>
     <div class="illq-btns"><button class="btn ghost" data-act="food-export">Exportieren</button><button class="btn ghost" data-act="food-wipe">Alles löschen</button></div>
   </section>
 
@@ -7217,8 +7428,9 @@ app.addEventListener('contextmenu', (e) => {
 });
 
 app.addEventListener('click', async (e) => {
-  const t = e.target.closest('[data-act],[data-tab],[data-range],[data-day],[data-goto],[data-info],[data-ask],[data-look],[data-coach-q]');
+  const t = e.target.closest('[data-act],[data-tab],[data-range],[data-day],[data-goto],[data-info],[data-ask],[data-look],[data-coach-q],[data-ai-mode]');
   if (!t) return;
+  if (t.dataset.aiMode) return setAiMode(t.dataset.aiMode);
   if (t.dataset.look) {
     Hud.setTheme(t.dataset.look);
     ls.forget(LS.theme); // setTheme schreibt selbst in den Speicher
@@ -7230,6 +7442,7 @@ app.addEventListener('click', async (e) => {
   if (t.dataset.tab) return setTab(t.dataset.tab);
   if (t.dataset.day) return selectDay(Number(t.dataset.day));
   if ((t.dataset.ask || t.dataset.coachQ) && !Coach.aiEnabled()) return toast(Coach.AI_OFF_MSG);
+  if ((t.dataset.ask || t.dataset.coachQ) && Coach.viaApp()) return chatViaApp(t.dataset.ask || t.dataset.coachQ);
   if (t.dataset.ask) return askCoach(t.dataset.ask);
   if (t.dataset.coachQ) {
     state.chatDraft = t.dataset.coachQ;
@@ -7385,7 +7598,7 @@ app.addEventListener('click', async (e) => {
       pickFoodPhoto(t.dataset.date);
       break;
     case 'food-text':
-      if (!state.demo && !Coach.coachConfig().apiKey) openSheet({ type: 'setup-coach' });
+      if (!state.demo && !Coach.viaApp() && !Coach.coachConfig().apiKey) openSheet({ type: 'setup-coach' });
       else openSheet({ type: 'food-text', date: t.dataset.date || todayIso() });
       break;
     case 'food-export': {
@@ -7422,11 +7635,12 @@ app.addEventListener('click', async (e) => {
       backupInput.click();
       break;
     case 'recipe-fridge':
-      if (!state.demo && !Coach.coachConfig().apiKey) openSheet({ type: 'setup-coach' });
+      if (Coach.viaApp() && !state.demo) startRecipeJob({ photoInApp: true });
+      else if (!state.demo && !Coach.coachConfig().apiKey) openSheet({ type: 'setup-coach' });
       else Cam.open({ mode: 'fridge', title: 'Kühlschrank', hint: 'Kühlschrank, Vorrat oder Zutaten fotografieren – gern mehrere Fotos.', onDone: ({ images }) => startRecipeJob({ images }) });
       break;
     case 'recipe-ideas':
-      if (!state.demo && !Coach.coachConfig().apiKey) openSheet({ type: 'setup-coach' });
+      if (!state.demo && !Coach.viaApp() && !Coach.coachConfig().apiKey) openSheet({ type: 'setup-coach' });
       else openSheet({ type: 'recipe-ask' });
       break;
     case 'recipe-last':
@@ -7648,7 +7862,6 @@ app.addEventListener('change', (e) => {
     toast(e.target.checked ? 'Tagesbericht kommt jeden Morgen automatisch.' : 'Tagesbericht nur noch auf Knopfdruck.');
   }
   if (e.target.matches('[data-setting]')) saveSetting(e.target);
-  if (e.target.matches('[data-ai-on]')) setAi(e.target.checked);
   if (e.target.matches('[data-coach-model]')) {
     Coach.saveCoachConfig({ model: e.target.value });
     toast('Coach-Modell gespeichert.');
